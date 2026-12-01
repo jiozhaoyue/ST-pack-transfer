@@ -103,3 +103,10 @@
     - **被动汇报**：所有 workflow 结束写回 `.github/run-report/log.md`（commit 带 `[skip ci]` 防递归），本地 pull 被动收到；日常严禁主动 `gh run list` 查 GitHub 状态（主人明令的一次性全域体检除外）。
     - **一切工作走 CreateWorkflow**：任何修复/勘察/文档/铁律落地一律 CreateWorkflow 派发；主代理只协调/派发/汇总/仲裁/进度勘察；**只有主人明确说「主代理干」才亲自动手**；禁裸 Agent/普通子代理；子代理模型唯一 hy4。
     - **hook 注入频率**：铁律 hook 每 3 条用户消息插入一次（`.claude/hooks/user-prompt-submit.py` 的 `INJECT_EVERY = 3`），会话启动强制注入不变；本文件是唯一注入源，新铁律必须同步写入本文件才会被注入。
+47. **绝对禁止一切阻塞式等待（主人明令，全 agent 全域生效）**：任务一律「启动即返回 + 完成通知驱动」，任何会挂起当前轮次的调用都禁止，无论工具名、参数名、别名、变体写法。穷举禁用清单如下，同类近似写法一并禁止：
+    - **任务输出读取类**：`TaskOutput(block=true)`、`block: true`、字符串 `"true"`、`block=1`、省略 block 走默认值、任何带超时的阻塞读取；`TaskOutput` 只允许 `block=false` 的一次性状态快照，且不得连续调用形成事实轮询。
+    - **前台命令类**：前台运行 Bash / PowerShell；`run_in_background` 缺省或 `false`；给命令设 10 秒以上 `timeout`；同步阻塞式执行命令并停在结果上。
+    - **睡眠 / 延迟类**：`sleep`、`Start-Sleep`、`timeout`、`ping -t`、`tail -f`、任何定时等待。
+    - **轮询类**：while/until 循环反复查状态、反复读取日志/文件大小当作进度探针、任何「隔一会儿再看」的循环。
+    - **子代理类**：同步派发子代理（`run_in_background=false`）、串行接力、「等 A 完成再派 B」、空等子代理返回。
+    - **正确做法**：长任务用后台方式启动后立即返回；进度只在收到完成通知后读取一次并清点；需要并发的独立任务同一轮一次性发出。判据：会话日志中不得出现任何阻塞读取或前台长命令。

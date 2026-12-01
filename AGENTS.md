@@ -54,6 +54,7 @@ Managed by mini-trellis. Edits outside this block are preserved.
 - **G-03** 多项改动先落计划文件；验收标准不得 TBD；执行中实时勾选。
 - **G-04** 用文件实时记录进度与交接；丢弃 AI IDE 上下文后可续跑。
 - **G-05** 独立任务并行发起；命令非阻塞；禁止空等与轮询。
+- **G-05b** 绝对禁止一切阻塞式等待（全 agent 全域）：`TaskOutput(block=true)` 及其全部变体（`block: true`/`"true"`/`1`/省略默认值/带超时阻塞读取）一律禁用，只允许 `block=false` 一次性快照；前台命令、`run_in_background=false`、>10 秒 `timeout`、`sleep`/`Start-Sleep`/`tail -f`、while 轮询、同步子代理派发、串行接力同样禁止。长任务后台启动即返回，完成通知驱动。穷举清单见 `.trellis/spec/guides/iron-rules.md` 第 47 条。
 - **G-06** 子代理任务自包含；模型与并发由用户裁定；阻塞宿主不开子代理。
 - **G-07** 删除、覆盖、装依赖、大重构、对外写操作前必须显式授权。
 - **G-08** 删除一律走回收站或归档；禁止用命令直接删除。
