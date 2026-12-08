@@ -5,6 +5,11 @@
  * DB_VERSION 2 (ui-unify)：files store 增加 origin/group 字段，
  * 支持统一工作区单列表按来源分类（上传/宿主导出/转换生成/增量补丁/分卷）。
  * 旧 v1 记录在 onupgradeneeded 中按 role 映射 origin，升级无损。
+ *
+ * DB_VERSION 3 (backup-plans)：新增 `backups` store（keyPath `id`）存放备份计划。
+ * v2 → v3 是**纯新增**：不触碰 files / workspace / preferences 的任何存量记录，
+ * 故 v1 → v2 的 origin 回填判据（`oldVersion < 2`）保持原样，绝不能被改成 `< 3`
+ * ——那会让 v1 老库升级到 v3 时丢失 origin/createdAt 回填。
  */
 
 import { SESSION_SCHEMA_VERSION } from '../core/migration-session.js';
@@ -12,13 +17,17 @@ import { opfsReadFile, opfsRemove, opfsClearDir } from './opfs-files.js';
 import { logger } from '../core/logger.js';
 
 const DB_NAME = 'st_zip_converter_db';
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 
 const STORES = {
   FILES: 'files',
   WORKSPACE: 'workspace',
   PREFERENCES: 'preferences',
+  BACKUPS: 'backups',
 };
+
+/** 全部 store 名（升级与清空路径引用同一份清单，避免漏项）。 */
+export const STORE_NAMES = Object.freeze(Object.values(STORES));
 
 /**
  * 数据包来源枚举（单列表来源徽标）
@@ -110,8 +119,13 @@ export async function openDb() {
       if (!db.objectStoreNames.contains(STORES.PREFERENCES)) {
         db.createObjectStore(STORES.PREFERENCES, { keyPath: 'key' });
       }
+      // v2 → v3：备份计划表（纯新增，不迁移任何存量记录）。
+      if (!db.objectStoreNames.contains(STORES.BACKUPS)) {
+        db.createObjectStore(STORES.BACKUPS, { keyPath: 'id' });
+      }
 
       // v1 → v2：为存量记录补 origin/createdAt（group 读取侧已用 `val.group || null` 兜底）
+      // ⚠ 判据必须保持 `< 2`：这是「历史数据格式迁移」的判据，与当前版本号无关。
       if (event.oldVersion < 2) {
         const store = event.target.transaction.objectStore(STORES.FILES);
         const cursorReq = store.openCursor();
@@ -138,8 +152,16 @@ export async function openDb() {
 
     request.onsuccess = () => {
       dbInstance = request.result;
+      // 两个失效回调都必须把单例置空：
+      // - onversionchange：别的标签页要升级 schema 时本连接必须让路（否则对方 blocked）；
+      // - onclose：浏览器在异常关闭（磁盘满、配额回收、隐私模式退出）时**直接关连接**，
+      //   若仍持有引用，后续 transaction() 会抛 InvalidStateError，且永远得不到新连接。
+      // 此前只处理 onversionchange，异常关闭后整个会话的存储读写全部失败（只能刷新页面）。
       dbInstance.onversionchange = () => {
-        dbInstance.close();
+        try { dbInstance?.close(); } catch { /* 已关闭 */ }
+        dbInstance = null;
+      };
+      dbInstance.onclose = () => {
         dbInstance = null;
       };
       resolve(dbInstance);
@@ -350,6 +372,17 @@ export async function listStoredFiles(roleFilter = null, originFilter = null) {
     const store = tx.objectStore(STORES.FILES);
     const list = [];
     const cursorReq = store.openCursor();
+    let settled = false;
+    const fail = (error) => {
+      if (settled) return;
+      settled = true;
+      reject(error || new Error('IndexedDB 读取清单失败'));
+    };
+    const done = () => {
+      if (settled) return;
+      settled = true;
+      resolve(list.sort((a, b) => b.createdAt - a.createdAt));
+    };
 
     cursorReq.onsuccess = (e) => {
       const cursor = e.target.result;
@@ -374,10 +407,18 @@ export async function listStoredFiles(roleFilter = null, originFilter = null) {
         }
         cursor.continue();
       } else {
-        resolve(list.sort((a, b) => b.createdAt - a.createdAt));
+        done();
       }
     };
-    cursorReq.onerror = () => reject(cursorReq.error);
+    cursorReq.onerror = () => fail(cursorReq.error);
+    // 游标成功不等于事务成功：浏览器可能在遍历中回收连接/中止事务（onabort），
+    // 只监听 cursor.onerror 会让 Promise **永不 settle**（初始化卡在「加载清单…」）。
+    // 真实 IDBTransaction 才有事件方法；单测桩没有，故做特性检测。
+    if (tx && typeof tx.addEventListener === 'function') {
+      tx.onabort = () => fail(tx.error);
+      tx.onerror = () => fail(tx.error);
+      tx.oncomplete = () => done();
+    }
   });
 }
 
@@ -514,6 +555,85 @@ export async function loadPreferences() {
   return runTransaction(STORES.PREFERENCES, 'readonly', (store) => store.get('user_preferences'));
 }
 
+/* ────────────────────── 备份计划（backups store，DB_VERSION 3） ────────────────────── */
+
+/**
+ * 保存（新增或覆盖）一条备份计划。
+ *
+ * 计划形状由 `src/core/backup-plans.js` 的 `normalizeBackupPlan` 定义；本层**不做归一**
+ * （存储层不替业务层猜语义），只校验主键存在并落盘。
+ *
+ * 无 IndexedDB（Node / 单测 / 隐私模式）⇒ 返回 `false` 并 warn，**绝不抛**：
+ * import 本模块不能因为环境缺存储而崩。
+ *
+ * @param {object} plan 归一化后的计划（必须带 `id`）
+ * @returns {Promise<boolean>} 是否真正落盘
+ */
+export async function saveBackupPlan(plan) {
+  if (!plan || typeof plan !== 'object' || Array.isArray(plan)) {
+    logger.warn('[db] saveBackupPlan 收到非法计划（非对象），已忽略');
+    return false;
+  }
+  const id = typeof plan.id === 'string' ? plan.id.trim() : '';
+  if (!id) {
+    logger.warn('[db] saveBackupPlan 缺少 id，已忽略（计划必须有稳定主键）');
+    return false;
+  }
+  if (!isStorageSupported()) {
+    logger.warn('[db] 当前环境无 IndexedDB，备份计划未持久化（仅本次会话有效）');
+    return false;
+  }
+  try {
+    await runTransaction(STORES.BACKUPS, 'readwrite', (store) => store.put({ ...plan, id }));
+    return true;
+  } catch (err) {
+    logger.warn('[db] 保存备份计划失败:', err);
+    return false;
+  }
+}
+
+/**
+ * 列出全部备份计划。
+ *
+ * 读不到（无 IndexedDB / 事务失败 / 库尚未升级）⇒ 返回 `[]`，**绝不抛**；
+ * 上层（runner）拿到空数组时按「无计划」处理，不会注册空定时器空转。
+ *
+ * @returns {Promise<Array<object>>}
+ */
+export async function listBackupPlans() {
+  if (!isStorageSupported()) return [];
+  try {
+    const rows = await runTransaction(STORES.BACKUPS, 'readonly', (store) => store.getAll());
+    if (!Array.isArray(rows)) return [];
+    return rows.filter((row) => row && typeof row === 'object' && !Array.isArray(row));
+  } catch (err) {
+    logger.warn('[db] 读取备份计划失败（按无计划处理）:', err);
+    return [];
+  }
+}
+
+/**
+ * 删除指定备份计划。
+ *
+ * @param {string} id
+ * @returns {Promise<boolean>} 是否真正执行了删除
+ */
+export async function removeBackupPlan(id) {
+  const key = typeof id === 'string' ? id.trim() : '';
+  if (!key) return false;
+  if (!isStorageSupported()) {
+    logger.warn('[db] 当前环境无 IndexedDB，备份计划删除被跳过');
+    return false;
+  }
+  try {
+    await runTransaction(STORES.BACKUPS, 'readwrite', (store) => store.delete(key));
+    return true;
+  } catch (err) {
+    logger.warn('[db] 删除备份计划失败:', err);
+    return false;
+  }
+}
+
 /**
  * 只清空暂存数据包（files store + OPFS packages），保留工作区会话、设置与偏好。
  * 供设置项「每次加载清空浏览器存储（暂存数据包）」使用。
@@ -537,6 +657,11 @@ export async function clearStoredFiles() {
 
 /**
  * 清空所有暂存文件与工作区数据
+ *
+ * ⚠ **有意不清 `backups`（备份计划）**：这是用户的调度配置，不是缓存数据。
+ * 本函数服务于「清空暂存/会话」，把自动化计划一并抹掉属于越权删除——用户下次打开
+ * 页面会发现自己建的备份计划无声消失，且没有任何恢复入口。计划只能经
+ * `removeBackupPlan(id)` 显式删除。
  */
 export async function clearAll() {
   if (!isStorageSupported()) return;

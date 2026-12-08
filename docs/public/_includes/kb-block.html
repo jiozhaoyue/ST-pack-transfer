@@ -1,0 +1,33 @@
+{%- comment -%}
+  kb-block.html —— 从 `src/shared/kb/features.json` 渲染单条功能说明（唯一真源，禁止手写第二份）。
+
+  用法（Markdown 里）：
+    {% include kb-block.html id="chart.overview" lang="zh" %}
+    {% include kb-block.html id="chart.overview" lang="zh" showPoints="true" %}
+
+  参数：
+    id         必填，features.json 里的 `id`（精确匹配；匹配不到就不渲染，绝不回退成错误内容）
+    lang       可选，`zh`（默认）或 `en`
+    showPoints 可选，`true` 时额外渲染 `points[]` 明细
+
+  数据路径：`docs/public/_data/kb/features.json` 是 `src/shared/kb/features.json` 的字节级副本
+  （由 `tooling/docs-kb-sync.mjs` 生成，CI 用 `--check` 校验零漂移）。
+  文件顶层有 `features` 数组，因此 Liquid 取值是 `site.data.kb.features.features`。
+{%- endcomment -%}
+{%- assign kb_lang = include.lang | default: 'zh' -%}
+{%- assign kb_match = site.data.kb.features.features | where: 'id', include.id | first -%}
+{%- if kb_match -%}
+{%- assign kb_title = kb_match.title[kb_lang] | default: kb_match.title.zh -%}
+{%- assign kb_summary = kb_match.summary[kb_lang] | default: kb_match.summary.zh -%}
+<div class="kb-block" data-kb-id="{{ kb_match.id }}">
+  <p class="kb-block-title"><strong>{{ kb_title }}</strong></p>
+  <p class="kb-block-summary">{{ kb_summary }}</p>
+  {%- if include.showPoints == 'true' and kb_match.points.size > 0 -%}
+  <ul class="kb-block-points">
+    {%- for point in kb_match.points -%}
+    <li>{{ point[kb_lang] | default: point.zh }}</li>
+    {%- endfor -%}
+  </ul>
+  {%- endif -%}
+</div>
+{%- endif -%}

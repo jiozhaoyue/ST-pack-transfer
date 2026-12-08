@@ -31,8 +31,13 @@ describe('Web模式扩展视图与分级日志契约', () => {
     expect(viewContent).toMatch(/logger\.warn\(.*extPkgReadEmpty/);
     // index.js 订阅 logger 时原样透传 SUCCESS，严禁降级为 INFO
     expect(indexContent).toMatch(/logger\.subscribe\(\(entry\)\s*=>\s*\{[\s\S]*?view\.pushLog\(entry\.level,\s*entry\.message/);
-    // 桥接必须透传完整 entry（detail / id / timeMs），否则导出后无法溯源
-    expect(indexContent).toMatch(/view\.pushLog\(entry\.level,\s*entry\.message,\s*\{\s*id:\s*entry\.id,\s*timeMs:\s*entry\.timeMs,\s*detail:\s*entry\.detail\s*\}/);
+    // 桥接必须透传完整 entry（detail / id / timeMs），否则导出后无法溯源。
+    // 2026-12-07 起还额外透传结构化诊断字段（correlationId / errorCode / stage / entryName），
+    // 让「看日志」能按关联 ID 定位；断言改为「包含原四字段」而不是「恰好只有四字段」，
+    // 否则每加一个字段都要改测试（契约是「不得丢字段」，不是「不得多字段」）。
+    expect(indexContent).toMatch(/view\.pushLog\(entry\.level,\s*entry\.message,\s*\{[\s\S]*?id:\s*entry\.id[\s\S]*?timeMs:\s*entry\.timeMs[\s\S]*?detail:\s*entry\.detail[\s\S]*?\}\)/);
+    // 结构化诊断字段必须继续随行透传（缺了就无法定位到具体日志行）。
+    expect(indexContent).toMatch(/correlationId:\s*entry\.correlationId/);
     expect(indexContent).not.toContain("entry.level === 'SUCCESS' ? 'INFO'");
   });
 

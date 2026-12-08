@@ -52,12 +52,8 @@ export function issueCoordsSnapshotSync() {
   };
 }
 
-/** 轻量 HTML 转义（表单渲染用），避免把 yml 文案里的尖括号注入 DOM。 */
-function escHtml(value) {
-  return String(value ?? '')
-    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
-}
+/** 表单渲染的 HTML 转义统一走 `escape.js`（G-35 单一实现）：本文件不再保留私有副本。 */
+import { escapeHtml as escHtml } from './escape.js';
 
 const UNAVAILABLE = 'unavailable';
 const DB_NAME = 'st_zip_converter_db';

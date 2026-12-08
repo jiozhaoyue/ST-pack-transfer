@@ -102,30 +102,203 @@ function relPathOf(path) {
   return idx >= 0 ? p.slice(idx + 1) : p;
 }
 
-/** 字节 → MB（保留三位小数，0 字节保持 0）。 */
-export function toMb(bytes) {
-  const n = Number(bytes) || 0;
-  return n > 0 ? Math.round((n / (1024 * 1024)) * 1000) / 1000 : 0;
-}
+/**
+ * 体积格式化：**实现唯一真源在 `format-model.js`**。
+ *
+ * ⚠️ 这里必须同时 `import` 一份本地绑定：`export { … } from` 只做转发、
+ * 不在本模块作用域创建绑定，而本文件内部的建树 / 分卷逻辑仍直接调用 `toMb` / `fmtMB`
+ * （首版只写重导出，导致 `toMb is not defined`，由 `test/demo-tree.test.js` 当场抓出）。
+ */
+import { fmtMB, toMb } from './format-model.js';
+
+export { fmtMB, toMb };
 
 /**
- * MB → 人类可读（**唯一真源**，包卡 `.pkg-meta` 的体积就来自这里）。
+ * 同构占用条模型（唯一计算源）。
  *
- * ⚠️ 铁律 5（数据正确性）：**禁止把非零字节显示成 0 KB**。
- * 旧实现 `< 1 KB` 一律 `Math.round(mb * 1000)` → `0 KB`，导致：
- *   - 真实 462 字节的包显示 `0 KB`，与真正 0 字节的空文件**无法区分**；
- *   - 用户在 TauriTavern 里看到 `0 KB`，误判为「导入失败 / 包是空的」。
- * 现约定：< 1 KB 一律用字节单位（含 0 → `0 B`），>= 1 KB 沿用 KB/MB/GB。
- * @param {number} mb 以 MB 为单位的体积
- * @returns {string}
+ * 为什么必须有它（2026-12-08 主人明令）：同一件事「已用 / 总量」在三个地方
+ * 各算了一套百分比与颜色分级 —— 工作台配额条 `#quota-head`、存储审查堆叠条
+ * `#si-bar`、数据包卡片 `.vol-chart`。三套实现必然漂移：同一份数据在配额条显示
+ * 82% 未告警、在审查面板却已红色。本函数把**占比 / 最小可视兜底 / 剩余段 /
+ * 告警级别 / Top-N 归并**收成一份纯逻辑，三处只负责把结果画成自己的 DOM。
+ *
+ * 语义约定（冻结）：
+ * 1. `pct` 之和（含 `remainder` 段）恒为 100（保留两位小数，末段吸收舍入误差）；
+ * 2. 极小项不消失：低于 `minSegmentPct` 的段按该下限绘制，但 `exactPct` 保留真实占比，
+ *    且 tooltip 用它 —— 视觉放大不得改变读数（G-34 数据同源）；
+ * 3. `totalBytes` 缺省或非正时：`denominator = 各项之和`，`unknownTotal = true`，
+ *    不输出剩余段（没有总量就没有「剩余」可言，禁止假 0）；
+ * 4. 告警级别只按**真实占比**判定（`usedPct`），与视觉放大无关；
+ * 5. Top-N 归并只影响 `segments` 的呈现粒度，`totals` 永远反映全部输入。
+ *
+ * @param {Array<{id?: string, label?: string, bytes?: number, value?: number, mb?: number}>} items
+ *   每项体积，`bytes` 优先；兼容 `value` / `mb`（MB）。
+ * @param {object} [options]
+ * @param {number} [options.totalBytes] 总量；<=0 或缺省视为未知
+ * @param {number} [options.minSegmentPct=0.6] 极小项最小可视占比（0 表示不兜底）
+ * @param {number} [options.topN=0] 只保留前 N 项，其余归并为 others（0 表示不归并）
+ * @param {number} [options.warnPct=80] 告警阈值（用于 level=warn）
+ * @param {number} [options.dangerPct=95] 危险阈值（用于 level=danger）
+ * @returns {{
+ *   segments: Array<{id: string, label: string, bytes: number, exactPct: number, pct: number,
+ *     kind: 'item'|'others'|'remainder', colorIndex: number}>,
+ *   totals: {usedBytes: number, totalBytes: number|null, freeBytes: number|null,
+ *     usedPct: number, unknownTotal: boolean},
+ *   level: 'ok'|'warn'|'danger'|'unknown',
+ *   hasRemainder: boolean,
+ * }}
  */
-export function fmtMB(mb) {
-  const n = Number(mb) || 0;
-  if (n >= 1024) return `${(n / 1024).toFixed(1)} GB`;
-  if (n >= 1) return `${Math.round(n * 10) / 10} MB`;
-  const bytes = n * 1024 * 1024;
-  if (bytes >= 1024) return `${Math.round(n * 1000)} KB`;
-  return `${Math.max(0, Math.round(bytes))} B`;
+export function buildUsageBarModel(items, options = {}) {
+  const opts = options && typeof options === 'object' ? options : {};
+  const minSegmentPct = Number.isFinite(opts.minSegmentPct) ? Math.max(0, opts.minSegmentPct) : 0.6;
+  const topN = Number.isFinite(opts.topN) ? Math.max(0, Math.trunc(opts.topN)) : 0;
+  const warnPct = Number.isFinite(opts.warnPct) ? opts.warnPct : 80;
+  const dangerPct = Number.isFinite(opts.dangerPct) ? opts.dangerPct : 95;
+
+  const bytesOf = (item) => {
+    if (!item || typeof item !== 'object') return 0;
+    if (Number.isFinite(item.bytes)) return Math.max(0, Number(item.bytes));
+    if (Number.isFinite(item.value)) return Math.max(0, Number(item.value));
+    if (Number.isFinite(item.mb)) return Math.max(0, Number(item.mb) * 1024 * 1024);
+    return 0;
+  };
+
+  const list = (Array.isArray(items) ? items : [])
+    .map((item, index) => ({
+      id: String(item?.id ?? index),
+      label: String(item?.label ?? item?.name ?? ''),
+      bytes: bytesOf(item),
+    }))
+    .filter((item) => item.bytes > 0)
+    .sort((a, b) => b.bytes - a.bytes);
+
+  const usedBytes = list.reduce((sum, item) => sum + item.bytes, 0);
+  const declared = Number(opts.totalBytes);
+  const unknownTotal = !Number.isFinite(declared) || declared <= 0;
+  const totalBytes = unknownTotal ? null : declared;
+  // 未知总量时以「各项之和」为分母：百分比在条内自洽，但不输出剩余段也不声称这是配额。
+  const denominator = unknownTotal ? usedBytes : totalBytes;
+  const freeBytes = unknownTotal ? null : Math.max(0, totalBytes - usedBytes);
+  const usedPct = denominator > 0 ? Math.min(100, (usedBytes / denominator) * 100) : 0;
+
+  // Top-N 归并：只影响呈现粒度。
+  let visible = list;
+  let othersBytes = 0;
+  let othersCount = 0;
+  if (topN > 0 && list.length > topN) {
+    visible = list.slice(0, topN);
+    const rest = list.slice(topN);
+    othersBytes = rest.reduce((sum, item) => sum + item.bytes, 0);
+    othersCount = rest.length;
+  }
+
+  const toExact = (bytes) => (denominator > 0 ? (bytes / denominator) * 100 : 0);
+
+  /** 视觉最小兜底：只放大显示宽度，不改 exactPct。 */
+  const withMinWidth = (rows, budget) => {
+    const out = rows.map((row) => ({ ...row, pct: row.exactPct }));
+    if (!(minSegmentPct > 0) || !(budget > 0)) return out;
+    // 逐轮提升低于下限的段，直到预算用尽（或全部达标），避免一次性抬升后总和超过 100。
+    for (let guard = 0; guard < out.length + 1; guard += 1) {
+      const deficit = out.reduce(
+        (sum, row) => sum + (row.pct < minSegmentPct ? minSegmentPct - row.pct : 0),
+        0,
+      );
+      if (deficit <= 0) break;
+      const donors = out.filter((row) => row.pct > minSegmentPct);
+      const donorExtra = donors.reduce((sum, row) => sum + (row.pct - minSegmentPct), 0);
+      if (donorExtra <= 0) break;
+      const take = Math.min(deficit, donorExtra);
+      for (const row of donors) {
+        const share = ((row.pct - minSegmentPct) / donorExtra) * take;
+        row.pct = Math.max(minSegmentPct, row.pct - share);
+      }
+      for (const row of out) {
+        if (row.pct < minSegmentPct) row.pct = Math.min(minSegmentPct, row.pct + take);
+      }
+      break;
+    }
+    return out;
+  };
+
+  const itemRows = visible.map((item, index) => ({
+    id: item.id,
+    label: item.label,
+    bytes: item.bytes,
+    exactPct: toExact(item.bytes),
+    pct: 0,
+    kind: 'item',
+    colorIndex: index + 1,
+  }));
+
+  const othersRow = othersBytes > 0
+    ? {
+      id: 'others',
+      label: '',
+      bytes: othersBytes,
+      exactPct: toExact(othersBytes),
+      pct: 0,
+      kind: 'others',
+      colorIndex: 0,
+      count: othersCount,
+    }
+    : null;
+
+  const remainderPct = freeBytes === null ? 0 : toExact(freeBytes);
+  // 空输入不产出剩余段：UI 要据此显示「空态引导」而不是一条 100% 的灰条
+  // （2026-12-08 明令：全部取消勾选时必须给清晰空态文案，不是空洞灰条）。
+  const hasAnyItem = list.length > 0;
+  const remainderRow = hasAnyItem && freeBytes !== null && freeBytes > 0
+    ? {
+      id: 'remainder',
+      label: '',
+      bytes: freeBytes,
+      exactPct: remainderPct,
+      pct: 0,
+      kind: 'remainder',
+      colorIndex: 0,
+    }
+    : null;
+
+  // 剩余段不参与最小宽度兜底：把「空」放大成有颜色的段会误导用户。
+  const itemBudget = itemRows.reduce((sum, row) => sum + row.exactPct, 0)
+    + (othersRow ? othersRow.exactPct : 0);
+  const scaled = withMinWidth(othersRow ? [...itemRows, othersRow] : itemRows, itemBudget);
+  const scaledById = new Map(scaled.map((row) => [row.id, row.pct]));
+  const segments = [
+    ...itemRows.map((row) => ({ ...row, pct: scaledById.get(row.id) ?? row.exactPct })),
+  ];
+  if (othersRow) segments.push({ ...othersRow, pct: scaledById.get('others') ?? othersRow.exactPct });
+  if (remainderRow) segments.push({ ...remainderRow, pct: remainderRow.exactPct });
+
+  // 末段吸收舍入误差：保证 pct 之和为 100（有剩余段时误差落在剩余段）。
+  if (segments.length) {
+    const sum = segments.reduce((acc, row) => acc + row.pct, 0);
+    const drift = Math.round((100 - sum) * 100) / 100;
+    if (drift !== 0) {
+      const target = [...segments].reverse().find((row) => row.kind === 'remainder')
+        || [...segments].reverse().find((row) => row.kind === 'others')
+        || segments[segments.length - 1];
+      target.pct = Math.max(0, Math.round((target.pct + drift) * 100) / 100);
+    }
+  }
+
+  const level = unknownTotal
+    ? 'unknown'
+    : (usedPct >= dangerPct ? 'danger' : (usedPct >= warnPct ? 'warn' : 'ok'));
+
+  return {
+    segments,
+    totals: {
+      usedBytes,
+      totalBytes,
+      freeBytes,
+      usedPct: Math.round(usedPct * 100) / 100,
+      unknownTotal,
+    },
+    level,
+    hasRemainder: Boolean(remainderRow),
+  };
 }
 
 /**

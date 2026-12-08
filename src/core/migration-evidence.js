@@ -10,6 +10,7 @@
  */
 
 import { isMigrationPlan } from './migration-plan.js';
+import { canRestoreLayout, assessDeltaPackage } from './restore-compat.js';
 
 /** 写入门拒绝码（字段与判定对齐 `.trellis/spec/frontend/migration-safety-and-evidence.md` §3.1/§4）。 */
 export const GATE_REASONS = Object.freeze({
@@ -26,6 +27,12 @@ export const GATE_REASONS = Object.freeze({
   PERMISSION_UNKNOWN: 'permission-unknown',
   PERMISSION_DENIED: 'permission-denied',
   CONFLICT_UNKNOWN_UNACKNOWLEDGED: 'conflict-unknown-unacknowledged',
+  /** 源 / 目标目录结构族不兼容（flat ↔ prefixed）：结构对不上，禁止写入。 */
+  LAYOUT_INCOMPATIBLE: 'layout-incompatible',
+  /** 同族但不同宿主：结构能落，但需要一次明确确认（≠ 回到原宿主）。 */
+  SAME_FAMILY_UNCONFIRMED: 'same-family-unconfirmed',
+  /** 增量补丁包不得当作完整包覆盖写入（只含变更项，会丢未包含的旧数据）。 */
+  PARTIAL_DELTA_UNSUPPORTED: 'partial-delta-unsupported',
 });
 
 /** 重试拒绝/放行码（对齐 spec §3.4）。 */
@@ -91,6 +98,37 @@ export function evaluateWriteGate(plan, evidence = {}) {
   const targetCell = plan.capabilities && plan.capabilities[plan.target?.layout];
   if (targetCell && targetCell.targetWrite === 'unavailable') {
     reasons.push(GATE_REASONS.TARGET_WRITE_UNSUPPORTED);
+  }
+
+  /* 5b. 布局隔离判据（2026-12-06 审计 C-1 / C-2：门禁只按「目录结构族」粗判，
+         `st↔luker` / `tt↔pt` 同族直接放行，且 `restoreToHost()` 自身零校验）。
+
+        兼容性说明（重要）：既有契约把 `source.layout='st' → target.layout='l'`
+        **和** `st → tt` 都视为可放行（`test/migration-write-gate.test.js` 的
+        基线即这两种形状，后者用于验证「`targetWrite=unknown` 不等于不支持」）。
+        因此本组判据做成**显式 opt-in**，不改变既有调用行为：
+        - 布局族判据只在 `evidence.layoutPolicy === 'strict'` 时启用：
+          跨族（flat ↔ prefixed）⇒ `LAYOUT_INCOMPATIBLE`；同族不同宿主 ⇒ 要求
+          `sameFamilyAcknowledged === true`（或
+          `confirmation.acknowledged.sameFamily === true`），否则
+          `SAME_FAMILY_UNCONFIRMED`；
+        - 增量补丁包禁止当整包覆盖：只在 `evidence.delta` 存在时生效（该字段
+          此前不存在，故对既有调用零影响）。 */
+  const layoutStrict = ev.layoutPolicy === 'strict';
+  const sourceLayout = plan.source?.layout;
+  const targetLayout = plan.target?.layout;
+  if (layoutStrict && sourceLayout && targetLayout) {
+    const layoutVerdict = canRestoreLayout(targetLayout, sourceLayout);
+    if (!layoutVerdict.ok) {
+      reasons.push(GATE_REASONS.LAYOUT_INCOMPATIBLE);
+    } else if (layoutVerdict.sameFamily && !layoutVerdict.hostMatch) {
+      const ack = ev.confirmation && ev.confirmation.acknowledged;
+      const acknowledged = (ack && ack.sameFamily === true) || ev.sameFamilyAcknowledged === true;
+      if (!acknowledged) reasons.push(GATE_REASONS.SAME_FAMILY_UNCONFIRMED);
+    }
+  }
+  if (ev.delta && assessDeltaPackage(ev.delta).bulkRestorable === false) {
+    reasons.push(GATE_REASONS.PARTIAL_DELTA_UNSUPPORTED);
   }
 
   // 6. 权限：仅 `granted` 放行；`unknown` 与 `denied` 分开报（unknown 不等于 granted）。

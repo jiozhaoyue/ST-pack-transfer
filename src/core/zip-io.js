@@ -16,16 +16,58 @@ import { logger } from './logger.js';
  * - Node 测试环境无 Worker 时 vendor 自动退化主线程，正确性等价。
  */
 
-const CONCURRENCY = Math.max(2, Math.min(8, (typeof navigator !== 'undefined' && navigator.hardwareConcurrency) || 6));
-// 262144: zip.js 默认 65536 偏小，大文件流式循环次数过多
-const CHUNK_SIZE = 262144;
-// vendor 压缩/解压线程池上限：默认仅 2，GB 级包是瓶颈；拉满到物理核心数（至少 4）
 const HW = (typeof navigator !== 'undefined' && navigator.hardwareConcurrency) || 4;
+
+/**
+ * 是否移动端 / 低内存设备（用于把并发与线程池压下来）。
+ *
+ * 判据刻意保守：只认**明确的移动信号**，不做「小屏 = 手机」这类猜测 ——
+ * 桌面窄窗口不该被降级。`deviceMemory` 是 Chromium 的低内存提示（GB 为单位），
+ * 部分浏览器不提供，缺省视为未知（不降级）。
+ */
+function isMobileOrLowMemory() {
+  try {
+    if (typeof navigator === 'undefined') return false;
+    const ua = String(navigator.userAgent || '');
+    if (/Android|iPhone|iPad|iPod|Mobile|HarmonyOS/i.test(ua)) return true;
+    const mem = Number(navigator.deviceMemory);
+    if (Number.isFinite(mem) && mem > 0 && mem <= 4) return true;
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 并发上限（同时**在写**的条目数）。
+ *
+ * 移动端必须收敛（2026-12-05 审计）：旧实现固定 `max(2, min(8, cores))`，
+ * 而手机上报的 `hardwareConcurrency` 常见 8；8 条流各自持有 256KB 缓冲 +
+ * 压缩器状态，在 4GB 手机上就是 OOM 的直接来源（实测大包在 45% 处失败）。
+ * 手机上改为 2：吞吐损失有限（瓶颈在 IO 与压缩比），换来的是**不崩**。
+ */
+const CONCURRENCY = isMobileOrLowMemory()
+  ? 2
+  : Math.max(2, Math.min(8, HW || 6));
+
+// 262144: zip.js 默认 65536 偏小，大文件流式循环次数过多。移动端减半以降低峰值。
+const CHUNK_SIZE = isMobileOrLowMemory() ? 131072 : 262144;
+
+/**
+ * vendor 压缩 / 解压线程池上限。
+ *
+ * 移动端**硬上限 4**（2026-12-05 审计）：请求「至少 4」在桌面上合理（GB 级包
+ * 需要它），但手机上每个 worker 都是一份独立的压缩器 + 输入缓冲；
+ * 8 核手机按 8 开线程会让 RSS 直接顶到配额上限。收敛到 ≤4 是安全取值。
+ */
+const MAX_WORKERS = isMobileOrLowMemory()
+  ? Math.max(1, Math.min(4, HW))
+  : Math.max(4, HW);
 
 zip.configure({
   useWebWorkers: true,
   chunkSize: CHUNK_SIZE,
-  maxWorkers: Math.max(4, HW),
+  maxWorkers: MAX_WORKERS,
 });
 
 /**
@@ -277,6 +319,8 @@ export const zipIo = {
      */
     let firstEntryClaimed = false;
     let releaseFirstEntry = null;
+    /** 已中止标记：`close()` 据此拒绝产出「看着完整、实则缺条目」的假包。 */
+    let aborted = false;
     const firstEntryGate = new Promise((resolve) => { releaseFirstEntry = resolve; });
     // Store 直存统计（report 消费）：命中已压缩扩展名而绕过 deflate 的条目数与字节量
     const storeStats = { count: 0, bytes: 0 };
@@ -503,6 +547,12 @@ export const zipIo = {
       getWritten: () => (counter ? counter.written() : -1),
 
       async close() {
+        /* 中止过的 writer 不可再 close（2026-12-05 审计）。
+           否则会产出「看着完整、实则缺条目」的包，把失败伪装成成功 ——
+           这比直接报错危险得多：用户会拿这份产物去做后续覆盖恢复。 */
+        if (aborted) {
+          throw new Error('writer 已被中止，不得 close()（中止后不得产出产物）');
+        }
         // 收齐**全部**未完成条目（含仍在排队的）再关闭 —— 只等 `inflight` 会漏掉排队者，
         // 产出「少了条目却看着完整」的包。收齐后中央目录才完整。
         // ⚠️ 绝不吞 rejected：任何条目写坏都必须**聚合失败条目名后抛错**，
@@ -529,11 +579,36 @@ export const zipIo = {
         return destination;
       },
 
-      async abort() {
-        /* 2026-11-18：abort 同时中止计数流——pipeTo 拒绝 → destination.abort(err)，
-           原生 writer 收到中止；此前 counter.abort 无调用方，abort 传播链半闭环。 */
-        if (counter) counter.abort(new Error('writer aborted'));
+      /**
+       * 中止并**彻底清理**（唯一中止出口）。
+       *
+       * 为什么必须补齐（2026-12-05 审计）：
+       * 1. 旧实现只中止计数流 + 等在飞条目，**没有清空 `pending` / `inflight`** ——
+       *    中止后若调用方（或后续误用）再调 `close()`，它会拿旧的 `pending` 快照
+       *    再等一遍，并且**照常 `writer.close()`**，产出一个「看着完整、实则缺条目」
+       *    的包。失败被伪装成成功是这条链上最危险的形态。
+       * 2. 没有「已中止」标记 ⇒ 并发中止/关闭竞态下可能重复执行中止逻辑
+       *    （二次 `counter.abort` 会抛，掩盖第一次的真实原因）。
+       * 3. 排队中的 `addLazy` 持有 `openFn` 闭包（可能已打开文件/流）——
+       *    不通知它们结束，引用会挂到 GC 才释放，大包上表现为内存迟迟不降。
+       *
+       * 现在：置标记 → 中止计数流 → 等在飞 settle（吞错，中止不报错）→ 清空登记。
+       * 之后 `close()` 会因 `aborted` 直接抛，绝不再产出假完整包。
+       */
+      async abort(reason) {
+        if (aborted) return;
+        aborted = true;
+        const cause = reason instanceof Error ? reason : new Error('writer aborted');
+        // 计数流先中止：pipeTo 拒绝 → destination.abort(err)，原生 writer 收到中止
+        if (counter) counter.abort(cause);
+        // 等在飞条目 settle；这里**必须吞错** —— 中止路径自身不抛，
+        // 否则会掩盖调用方真正的失败原因（例如磁盘满）。
         await Promise.allSettled([...pending].map((p) => p.catch(() => {})));
+        // 清空登记：避免 close() 复用陈旧快照，也尽快释放排队条目的闭包引用
+        pending.clear();
+        inflight.clear();
+        // 放行首条目闸门：任何仍在等闸门的任务必须立刻结束，否则悬空
+        try { releaseFirstEntry(); } catch { /* 已放行 */ }
       },
     };
   },

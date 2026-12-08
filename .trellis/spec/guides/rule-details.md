@@ -158,3 +158,11 @@
 | ID | 规则 | 细则 | 证据 |
 | --- | --- | --- | --- |
 | D-94 | R-02 | 对应铁律 40。验证守卫的标准流程（三选一）：① 把目标文件先复制到 `tmp/` 备份，在副本上做反例验证；② 把反例行写进**新建的临时文件**，不改被测文件；③ 就地改动后用 `Edit` 精确撤销那一处，禁止整文件回滚。任何回滚类命令执行前必须先 `git stash push -u -- <file>` 或复制备份，并在回复中报备备份路径。**绝对禁止**：`git checkout -- <file>`、`git checkout <ref> -- <file>`、`git restore <file>`、`git restore --worktree`、`git reset --hard`、`git clean -fd`——它们会把文件回滚到 HEAD，抹掉会话开始时 `git status` 中已标记为 `M` 的未提交改动，且通常无法从 `.history` / `git stash` / `git fsck` / 旧构建产物恢复 | 事故教训 |
+
+## L. 证据 / 单源 / 公开边界（自动门禁新增三判据）
+
+| ID | 规则 | 细则 | 证据 |
+| --- | --- | --- | --- |
+| D-98 | R-04 | **完成声明必须内嵌证据**：正文出现「已通过 / 已实测 / 已修复 / 已验证 / 全部通过」时，同一段落 12 行内必须有围栏代码块、Markdown 图片、或含 `passed` / `PASS` / `exit code` 的原始输出；禁止只给结论、禁止旧图冒充、禁止把证据藏进折叠块。判据：`npm run verify:rules --only=evidence-in-report` 通过 | 机器守卫 `evidence-in-report`（扫描 `.trellis/audit/handoff/**`） |
+| D-99 | R-11 | **知识库单一真源**：`src/shared/kb/*.json` 是唯一事实源；运行时 `?` 帮助、Docs 站点数据、错误码文案、能力矩阵、体积阈值必须全部从它派生。禁止在文档或代码里手写第二份表格。判据：`npm run verify:rules --only=kb-single-source` 通过（内含 `tooling/kb-verify.mjs` 与 `tooling/docs-kb-sync.mjs --check` 双重比对） | 机器守卫 `kb-single-source` |
+| D-100 | R-08 | **公开文档物理边界**：`docs/` 根只允许 `public/` 与 `dev/` 两个目录；`docs/public/**` 禁止出现日期、内部规则编号（`D-xx` / `R-xx` / `G-xx`）、源码行号锚点（`x.js:123`）、本机绝对路径、实例目录、环回地址、本机端口、邮箱、凭据；`docs/dev/**` 允许源码锚点但仍禁凭据。判据：`npm run verify:rules --only=docs-public-boundary` 与 `npm run check:docs-privacy` 均通过 | 机器守卫 `docs-public-boundary` + `docs-privacy-guard.js` |

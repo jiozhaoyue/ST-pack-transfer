@@ -249,32 +249,11 @@ export function readSignalPayload(raw = {}) {
 // 人读格式
 // ─────────────────────────────────────────────────────────────────────────────
 
-/** 字节数 → 可读体积（二进制单位）。 */
-export function formatBytes(bytes) {
-  const n = Number(bytes) || 0;
-  if (n < 1024) return `${Math.max(0, Math.round(n))} B`;
-  const units = ['KB', 'MB', 'GB', 'TB'];
-  let value = n / 1024;
-  let unit = 0;
-  while (value >= 1024 && unit < units.length - 1) { value /= 1024; unit += 1; }
-  return `${value >= 100 ? value.toFixed(0) : value.toFixed(1)} ${units[unit]}`;
-}
-
-/** 速率 → 可读文本。 */
-export function formatRate(bytesPerSecond) {
-  const n = Number(bytesPerSecond) || 0;
-  if (n <= 0) return '—';
-  return `${formatBytes(n)}/s`;
-}
-
-/** 毫秒 → 可读时长（`1分23秒` / `23秒`）。 */
-export function formatDuration(ms) {
-  const total = Math.max(0, Math.round((Number(ms) || 0) / 1000));
-  if (total < 60) return `${total}秒`;
-  const minutes = Math.floor(total / 60);
-  const seconds = total % 60;
-  return seconds ? `${minutes}分${seconds}秒` : `${minutes}分`;
-}
+/**
+ * 体积 / 速率 / 耗时格式化：**实现唯一真源在 `format-model.js`**，此处重导出
+ * 以保持既有调用方（UI 面板、单测）零改动。
+ */
+export { formatBytes, formatRate, formatDuration } from './format-model.js';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // 分块与进度
@@ -446,16 +425,26 @@ export function verifyTransfer(source = {}, received = {}) {
 }
 
 /**
- * 当前环境能否直连。
+ * 当前环境能否直连，以及**连不上时怎么办**。
  *
  * WebRTC 要求**安全上下文**：`https` 或 `localhost` 可用；
  * 用 `http://<局域网IP>` 访问酒馆时**不是**安全上下文，`RTCPeerConnection` 会被拒。
  * 这条不是猜测——浏览器规范如此，且必须**如实告诉用户**，不能假装能连。
  *
+ * ⚠️ 2026-12-08 实机截图反馈（主人明令）：旧实现只返回「当前地址不是安全上下文」
+ * 这类**纯状态**，用户看完仍然不知道该做什么。现在每条不可用结论都必须带：
+ * 1. `code`：稳定标识（供 UI 绑定 `?` 帮助 / 文档站 / 看日志三联引导）；
+ * 2. `route`：不可用原因的类别（`insecure-context` / `no-rtc`）；
+ * 3. `actions`：**可直接执行**的出路清单，`{ id, kind, target? }`——
+ *    `kind: 'how-to'` 表示按说明操作，`kind: 'switch'` 表示改走 active 指定的通道；
+ * 4. `detail`：给用户的一行「怎么办」，短句、无括号、无分号（G-16）。
+ *
  * @param {object} [env] 便于测试注入
  * @param {boolean} [env.isSecureContext]
  * @param {boolean} [env.hasRTC]
- * @returns {{direct: boolean, reason: string}}
+ * @param {string} [env.url] 当前页面地址（用于提示具体该换成什么）
+ * @returns {{direct: boolean, reason: string, code: string, route: string,
+ *   actions: Array<{id: string, kind: string, target?: string}>, detail: string}}
  */
 export function probeDirectCapability(env = {}) {
   const secure = env.isSecureContext !== undefined
@@ -465,9 +454,43 @@ export function probeDirectCapability(env = {}) {
     ? env.hasRTC
     : (typeof RTCPeerConnection === 'function');
 
-  if (!hasRtc) return { direct: false, reason: '本浏览器不支持直连' };
-  if (!secure) return { direct: false, reason: '当前地址不是安全上下文' };
-  return { direct: true, reason: '' };
+  if (!hasRtc) {
+    return {
+      direct: false,
+      reason: '本浏览器不支持直连',
+      code: 'LAN_NO_RTC',
+      route: 'no-rtc',
+      actions: [
+        { id: 'switch-cloud', kind: 'switch', target: 'cloud' },
+        { id: 'switch-qr', kind: 'switch', target: 'qr' },
+      ],
+      detail: '改用云端仓库或相册图片扫码传输',
+    };
+  }
+  if (!secure) {
+    return {
+      direct: false,
+      reason: '当前地址不是安全上下文',
+      code: 'LAN_INSECURE_CONTEXT',
+      route: 'insecure-context',
+      actions: [
+        { id: 'use-localhost', kind: 'how-to', target: 'localhost' },
+        { id: 'use-https', kind: 'how-to', target: 'https' },
+        { id: 'allow-origin', kind: 'how-to', target: 'browser-origin' },
+        { id: 'switch-cloud', kind: 'switch', target: 'cloud' },
+        { id: 'switch-qr', kind: 'switch', target: 'qr' },
+      ],
+      detail: '改用 localhost 或 HTTPS 打开，或放行此地址，或改走云端仓库与相册扫码',
+    };
+  }
+  return {
+    direct: true,
+    reason: '',
+    code: '',
+    route: '',
+    actions: [],
+    detail: '',
+  };
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -523,15 +546,35 @@ export function createPeerQueueManager({ now = () => Date.now() } = {}) {
       return rtt;
     },
 
+    /**
+     * 入队一个发送任务。
+     *
+     * `fileId` 是**稳定身份**（由调用方传入，或按 name+size+mtime 派生）：
+     * 断线重连/对端忙重排后仍是同一个包，接收端才能据此判断「这是同一份半成品」，
+     * 从而安全复用 `resumeFrom`。`id` 仍按时间+随机生成（每次尝试不同）。
+     *
+     * @param {object} file `{ name, size, blob, fileId?, lastModified?, resumeFrom? }`
+     * @returns {object} 任务记录
+     */
     enqueueSend(file) {
       const task = {
         id: `task_${now()}_${Math.random().toString(36).slice(2, 7)}`,
+        fileId: String(file?.fileId || fileIdentity({
+          name: file?.name,
+          size: file?.size,
+          lastModified: file?.lastModified,
+        })),
         file,
         name: file?.name || 'unnamed.zip',
         size: Number(file?.size) || 0,
         status: 'queued', // queued | active | done | failed
         progress: 0,
         sentBytes: 0,
+        // 续传起点：仅在对端确认「同一 fileId 的半成品」后才可能 >0。
+        offset: Math.max(0, Number(file?.resumeFrom) || 0),
+        // 重排退避：notBefore 之前 nextSend 不取它，避免 q_busy 后立刻重撞。
+        notBefore: 0,
+        attempts: 0,
         createdAt: now(),
       };
       sendQueue.push(task);
@@ -547,17 +590,89 @@ export function createPeerQueueManager({ now = () => Date.now() } = {}) {
       return null;
     },
 
+    /**
+     * 把某个任务标记为失败（可在任务仍是 currentSending、或已被 finishSend 收尾之后调用）。
+     *
+     * 存在理由（2026-12-06 审计 A.1）：对端的 `q_err` 可能在发送端已把任务标成功后
+     * 才到达（校验是接收端 finalize 后才做的）。此时仍必须把**失败事实**落到任务上，
+     * 而不是静默吞掉——否则 UI 显示「已完成」，实际对端判了内容损坏。
+     *
+     * @param {string} id
+     * @param {string} [errorMsg]
+     * @returns {object|null} 被标记的任务（找不到返回 null）
+     */
+    failSend(id, errorMsg = '') {
+      const task = sendQueue.find((t) => t.id === id);
+      if (!task) return null;
+      task.status = 'failed';
+      if (errorMsg) task.error = String(errorMsg);
+      if (currentSending && currentSending.id === id) {
+        currentSending = null;
+        turn = 'peer';
+      }
+      return task;
+    },
+
+    /**
+     * 队列补漏查询（只读）：返回「下次值得再调度」的延迟毫秒；无需补漏时 null。
+     *
+     * 存在理由（2026-12-06 审计 A.1 第 88 行）：`pumpPeerQueue` 原先在 `finally` 里
+     * 每 100ms 无条件空转，空闲时也持续 tick。改为事件驱动（q_turn / q_ready / 入队显式 kick）
+     * 之后，只剩一种情况需要定时补漏：**有 queued 任务，但因 notBefore 退避还没到点**
+     * （被对端 q_busy 重排）。此时给一次定向延迟，不轮询。
+     *
+     * @returns {number|null}
+     */
+    nextSendDelay() {
+      if (connState !== PEER_CONN_STATES.CONNECTED) return null;
+      // 正在发送 / 发言权在对端：由本任务收尾或 q_turn 驱动，不要外部补漏。
+      if (currentSending) return null;
+      if (turn !== 'self') return null;
+      const at = now();
+      let earliest = Infinity;
+      for (const t of sendQueue) {
+        if (t.status !== 'queued') continue;
+        const notBefore = Number(t.notBefore) || 0;
+        if (notBefore <= at) return 0;
+        if (notBefore < earliest) earliest = notBefore;
+      }
+      return earliest === Infinity ? null : Math.max(0, earliest - at);
+    },
+
     /** 调度下一个发送任务：需连接就绪、持有发言令牌、且无正在发送任务。 */
     nextSend() {
       if (connState !== PEER_CONN_STATES.CONNECTED) return null;
       // 交替调度：令牌在对端时本端不得抢发，否则双方同时占信道冲突。
       if (turn !== 'self') return null;
       if (currentSending) return null;
-      const next = sendQueue.find((t) => t.status === 'queued');
+      const at = now();
+      // 被对端拒绝（q_busy）而重排的任务带 notBefore，到点前跳过——不空转重撞。
+      const next = sendQueue.find((t) => t.status === 'queued' && (Number(t.notBefore) || 0) <= at);
       if (!next) return null;
       next.status = 'active';
+      next.attempts = (Number(next.attempts) || 0) + 1;
       currentSending = next;
       return next;
+    },
+
+    /**
+     * 把在途发送任务退回队列（对端忙重排）。
+     *
+     * 与 `finishSend` 的区别：**不** 把任务标成 done/failed，**不** 交出发言令牌——
+     * 只是让出这一次机会，稍后由 `nextSend` 重新调度。`offset` 保持已发偏移语义，
+     * 由调用方在收到 `q_ready.resumeFrom` 后决定实际起点（不允许自行假设）。
+     *
+     * @param {string} id 任务 id
+     * @param {number} [delayMs] 退避毫秒（默认 1500）
+     * @returns {object|null} 被重排的任务
+     */
+    requeueSend(id, delayMs = 1500) {
+      if (!currentSending || currentSending.id !== id) return null;
+      const task = currentSending;
+      task.status = 'queued';
+      task.notBefore = now() + Math.max(0, Number(delayMs) || 0);
+      currentSending = null;
+      return task;
     },
 
     finishSend(id, ok = true, errorMsg = '') {
@@ -573,10 +688,36 @@ export function createPeerQueueManager({ now = () => Date.now() } = {}) {
       return null;
     },
 
-    /** 登记对端开始传输任务。 */
+    /**
+     * 登记对端开始传输任务。
+     *
+     * ⚠️ **重入保护（2026-12-06）**：此前直接覆盖 `currentReceiving`，
+     * 对端发来第二条 `q_meta`（重连、重试、或恶意对端）时，前一条在途接收被**静默丢弃**：
+     * 它已写入的字节仍留在 sink 里、`advanceReceive` 却记到新任务上 ⇒ 进度与落盘数据错位，
+     * 且旧任务永远停在 active（UI 上是一条永不结束的接收）。
+     * 现在：同 taskId 重入 ⇒ 返回原任务（幂等，对端重发元数据不破坏进行中的接收）；
+     * 不同 taskId 而当前仍有 active 接收 ⇒ 拒绝并返回 `{ok:false, reason:'busy'}` 形状的标记，
+     * 由调用方告知对端「稍后重试」，绝不抢占。
+     * @param {object} meta `{ taskId, name, size, digest }`
+     * @returns {object} 任务记录（被拒时带 `rejected:true`）
+     */
     startReceive(meta) {
+      const id = String(meta?.taskId || `r_${now()}`);
+      if (currentReceiving) {
+        if (currentReceiving.id === id) return currentReceiving;
+        // 拒绝抢占：把拒绝事实写进返回值，调用方必须回报给对端，不得静默。
+        // 保留 `name` / `size` 字段形状：既有调用方会直接渲染它们，缺字段会显示 undefined。
+        return {
+          id,
+          name: String(meta?.name || 'incoming.zip'),
+          size: Number(meta?.size) || 0,
+          rejected: true,
+          reason: 'busy',
+          activeTaskId: currentReceiving.id,
+        };
+      }
       const task = {
-        id: String(meta?.taskId || `r_${now()}`),
+        id,
         name: String(meta?.name || 'incoming.zip'),
         size: Number(meta?.size) || 0,
         digest: String(meta?.digest || ''),
@@ -619,6 +760,232 @@ export function createPeerQueueManager({ now = () => Date.now() } = {}) {
 
     takeTurn() {
       turn = 'self';
+    },
+  };
+}
+
+/* ─────────────────────────────────────────────────────────────────────────────
+ * 接收侧「控制帧 vs 数据帧」顺序保证（2026-12-08 修复 q_done 早于末帧的竞态）
+ *
+ * 真实缺陷（HANDOFF §2.3 第 3 项 / `lan-author` #45）：
+ * 发送端发出最后一帧二进制数据后立刻发 `q_done`；接收端两条消息在同一个 DataChannel
+ * 上**顺序到达**，但处理却是**两套异步链**：
+ *   · 数据帧 → `recvBatcher.push()` → 攒批计时器/阈值 → `writeChain`
+ *   · `q_done` → `flush()` + `await writeChain`
+ * 一旦 `writeChain` 在 `q_done` 到达时还没把**最后一帧**排进去（例如该帧刚 push 完、
+ * 批次仍挂在 pending 里而 flush 的时序与 push 交错），finalize 就会读到残缺内容 ⇒
+ * 摘要校验必然失败 ⇒ 报 digest-mismatch 并删掉本来完好的半成品。
+ *
+ * 修法：接收端**只有一个权威的「已收字节」与「已入链尾部」**，控制帧必须先与数据帧
+ * 对齐再判定完成。本模块把这套顺序保证抽成纯逻辑，便于在 Node/Vitest 直接验证：
+ *   · `expectBytes`：`q_done` 声明的总字节；到达时若 `receivedBytes < expectBytes`，
+ *     判定为「数据尚未到齐」，**不得 finalize**，转入有界等待；
+ *   · `drain`：等待在途批写链清空并返回最终字节数；
+ *   · `settle`：只有 `receivedBytes === expectBytes` 才允许收尾，否则返回 `incomplete`。
+ * ──────────────────────────────────────────────────────────────────────────── */
+
+/** 接收完成判定的结果枚举（供 UI 映射文案，禁止用裸字符串散落各处）。 */
+export const RECV_SETTLE = Object.freeze({
+  /** 字节数与声明一致，可以 finalize + 校验。 */
+  COMPLETE: 'complete',
+  /** 声明字节还没到齐（末帧仍在途）：必须等待，不得 finalize。 */
+  INCOMPLETE: 'incomplete',
+  /** 实际字节多于声明：包体异常（对端重复发送 / 身份错配），必须拒绝。 */
+  OVERFLOW: 'overflow',
+});
+
+/**
+ * 创建一个接收顺序守卫。
+ *
+ * 用法（接线层）：
+ * ```js
+ * const guard = createReceiveGuard({ taskId });
+ * guard.onChunk(byteLength);                       // 每个数据帧
+ * const verdict = guard.onDone({ bytes, digest }); // q_done 到达
+ * if (verdict.state === RECV_SETTLE.INCOMPLETE) { …等待/超时… } else { finalize }
+ * ```
+ *
+ * @param {{taskId?: string}} [options]
+ */
+export function createReceiveGuard({ taskId = '' } = {}) {
+  let receivedBytes = 0;
+  let expectedBytes = null;
+  let doneSeen = false;
+  let settled = false;
+  let overflowed = false;
+  let lastDigest = '';
+
+  const snapshot = () => ({
+    taskId: String(taskId || ''),
+    receivedBytes,
+    expectedBytes,
+    doneSeen,
+    settled,
+    overflowed,
+    digest: lastDigest,
+    /** 还差多少字节（未声明总量时为 null，不编造 0）。 */
+    missingBytes: expectedBytes === null ? null : Math.max(0, expectedBytes - receivedBytes),
+  });
+
+  return {
+    /** 当前账本快照（只读）。 */
+    getState: snapshot,
+
+    /**
+     * 记录一个数据帧。
+     * @param {number} byteLength
+     * @returns {object} 快照
+     */
+    onChunk(byteLength) {
+      const size = Number(byteLength) || 0;
+      receivedBytes += Math.max(0, size);
+      // 已声明总量的情况下超量 ⇒ 记录溢出事实（不抛错：接线层要能回报对端并清理半成品）。
+      if (expectedBytes !== null && receivedBytes > expectedBytes) overflowed = true;
+      return snapshot();
+    },
+
+    /**
+     * 记录 `q_done` 控制帧并给出**是否允许收尾**的判决。
+     *
+     * 幂等：重复的 `q_done` 返回同一判决（对端重发不会把已 settled 的状态改写）。
+     *
+     * @param {{bytes?: number, digest?: string}} [done]
+     * @returns {{state: string, canFinalize: boolean, ...}}
+     */
+    onDone(done = {}) {
+      const declared = Number(done?.bytes);
+      if (Number.isFinite(declared) && declared >= 0) expectedBytes = declared;
+      if (typeof done?.digest === 'string' && done.digest) lastDigest = done.digest;
+      doneSeen = true;
+
+      // 未声明总量：无从对齐。此时**允许**收尾（旧版对端行为），但把缺失如实标出。
+      if (expectedBytes === null) {
+        settled = true;
+        return { ...snapshot(), state: RECV_SETTLE.COMPLETE, canFinalize: true, declaredKnown: false };
+      }
+      if (receivedBytes > expectedBytes) {
+        return { ...snapshot(), state: RECV_SETTLE.OVERFLOW, canFinalize: false, declaredKnown: true };
+      }
+      if (receivedBytes < expectedBytes) {
+        // 关键：**不 settle**。末帧可能仍在攒批器里，等它到达后由 onChunk 再次判定。
+        return { ...snapshot(), state: RECV_SETTLE.INCOMPLETE, canFinalize: false, declaredKnown: true };
+      }
+      settled = true;
+      return { ...snapshot(), state: RECV_SETTLE.COMPLETE, canFinalize: true, declaredKnown: true };
+    },
+
+    /**
+     * 数据帧晚于 `q_done` 到达时再次判定（这是竞态的主路径）。
+     * @returns {{state: string, canFinalize: boolean, ...}}
+     */
+    recheck() {
+      if (!doneSeen || expectedBytes === null) {
+        return { ...snapshot(), state: RECV_SETTLE.INCOMPLETE, canFinalize: false, declaredKnown: expectedBytes !== null };
+      }
+      if (receivedBytes > expectedBytes) {
+        return { ...snapshot(), state: RECV_SETTLE.OVERFLOW, canFinalize: false, declaredKnown: true };
+      }
+      if (receivedBytes < expectedBytes) {
+        return { ...snapshot(), state: RECV_SETTLE.INCOMPLETE, canFinalize: false, declaredKnown: true };
+      }
+      settled = true;
+      return { ...snapshot(), state: RECV_SETTLE.COMPLETE, canFinalize: true, declaredKnown: true };
+    },
+
+    /** 是否已经收尾过（防止重复 finalize 造成二次入库）。 */
+    isSettled() {
+      return settled;
+    },
+  };
+}
+
+/**
+ * 会话隔离账本（legacy 单次传输 vs peer 长连接）。
+ *
+ * 真实缺陷（HANDOFF §2.3 第 3 项）：legacy 与 peer 两条通道**共用**同一份
+ * `incoming` / `closeSession()`。任一侧结束时调 `closeSession()` 会把另一侧**仍在用**
+ * 的 sink 一起关掉（peer 模式下表现为「接收莫名其妙没了」）。
+ *
+ * 本原语把「谁的 sink」「谁的关闭」按会话 key 隔离，并保证：
+ * 1. `close(key)` 只关闭该 key 名下的资源，绝不误关别的会话；
+ * 2. `closeAll()` 是显式的全局收尾（页面隐藏/卸载），不是默认行为；
+ * 3. `sink(key)` 返回该会话自己的 sink，未知 key 返回 null（不回落成「当前那个」）。
+ *
+ * @param {{onClose?: (key: string, sink: any) => void}} [options]
+ */
+export function createSessionRegistry({ onClose = null } = {}) {
+  const sessions = new Map();
+  const notify = typeof onClose === 'function' ? onClose : () => {};
+
+  return {
+    /**
+     * 登记或更新一个会话的资源。
+     * @param {string} key `legacy` / `peer`
+     * @param {object} entry `{ sink?, sinkReady?, fileId?, ... }`
+     * @returns {object} 该会话条目
+     */
+    set(key, entry) {
+      const id = String(key);
+      const next = entry && typeof entry === 'object' ? { ...entry } : {};
+      sessions.set(id, next);
+      return next;
+    },
+
+    /** 读取某会话条目；未知 key 返回 null（不回落、不猜测）。 */
+    get(key) {
+      return sessions.get(String(key)) || null;
+    },
+
+    /** 该会话的 sink；条目或 sink 缺失时返回 null。 */
+    sink(key) {
+      const entry = sessions.get(String(key));
+      return entry && entry.sink ? entry.sink : null;
+    },
+
+    /** 清空某会话的 sink 引用（收尾后避免继续写入已关闭的 sink）。 */
+    detach(key) {
+      const entry = sessions.get(String(key));
+      if (!entry) return null;
+      const sink = entry.sink || null;
+      entry.sink = null;
+      return sink;
+    },
+
+    /**
+     * 关闭并移除**指定会话**。其它会话一律不动。
+     * @param {string} key
+     * @returns {boolean} 是否真的关闭了某个会话
+     */
+    close(key) {
+      const id = String(key);
+      const entry = sessions.get(id);
+      if (!entry) return false;
+      sessions.delete(id);
+      const sink = entry.sink || null;
+      try {
+        notify(id, sink);
+      } catch { /* 收尾回调失败不得阻断关闭 */ }
+      return true;
+    },
+
+    /**
+     * 关闭全部会话（仅限显式全局收尾：页面卸载 / 用户主动断开全部）。
+     * @returns {string[]} 被关闭的会话 key
+     */
+    closeAll() {
+      const keys = [...sessions.keys()];
+      for (const key of keys) this.close(key);
+      return keys;
+    },
+
+    /** 当前活跃会话 key 列表。 */
+    keys() {
+      return [...sessions.keys()];
+    },
+
+    /** 是否仍有活跃会话。 */
+    get size() {
+      return sessions.size;
     },
   };
 }

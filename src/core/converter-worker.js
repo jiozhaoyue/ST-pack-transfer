@@ -2,6 +2,7 @@ import * as zip from '../vendor/zip.js';
 import { convert } from './transform.js';
 import { generatePlan } from './plan-preview.js';
 import { zipIo, readZipEntryManifest } from './zip-io.js';
+import { serializeWorkerError, annotateEntryError } from './error-codec.js';
 
 /**
  * 协作式暂停：主线程收到 `PAUSE` 消息后转成本线程的 `controller.abort()`。
@@ -9,13 +10,51 @@ import { zipIo, readZipEntryManifest } from './zip-io.js';
  * 为什么必须由 worker 自持信号：`AbortSignal` **不可 `postMessage`**
  * （`worker-client.js` 侧同样注释过这一点），主线程送不进来，只能送「请求暂停」这条消息。
  * 于是暂停从「主线程 `terminate()` 直接丢弃半成品」变成「worker 自己收尾成合法 zip 再回报」。
+ *
+ * ⚠️ 必须是 **Map** 而不是单个 `activeId` / `activeController`（2026-12-05 审计）：
+ * 一个 Dedicated Worker 会串行处理多条消息，但**消息排队与执行并不互斥** ——
+ * 主线程连续发起两个任务时，两个 `CONVERT` 的 `onmessage` 会先后进入。
+ * 单一变量会让第二个任务覆盖第一个的 id 与 controller：此时针对第一个任务的
+ * `PAUSE` 会被判成「不是当前任务」而**完全失效**（用户点了暂停，任务继续跑到底），
+ * 而第一个任务 `finally` 里又把第二个任务的登记清掉 ⇒ 之后任何暂停都失效。
  */
-let activeId = null;
-let activeController = null;
+const activeControllers = new Map();
+
+/**
+ * Worker 侧统一错误回报：**完整透传结构化字段**。
+ *
+ * 为什么不能只发 `err.message`（2026-12-05 手机大包实测）：45% 中断时 Worker 抛的
+ * 是 `zip 写入失败（N 个条目）：…`，条目名与阶段全在字段里；压成字符串后主线程
+ * 只剩一句散文，队列只能显示「转换失败，详见日志」。`serializeWorkerError`
+ * 把 `code / stage / entryName / correlationId / context / causeChain / stack`
+ * 一并搬过去（可结构化克隆）。
+ *
+ * @param {unknown} err 原始异常
+ * @param {number|string} id 任务 id
+ * @param {object} [context] 额外上下文（stage / entryName / code / correlationId / context）
+ */
+function postError(err, id, context = {}) {
+  self.postMessage({
+    type: 'ERROR',
+    id,
+    ...serializeWorkerError(err, context),
+  });
+}
+
+/**
+ * 从消息里取关联 id：主线程按任务生成，Worker 只搬运不自造。
+ * 缺失时返回空串（不编造一个假的 id —— 假 id 会让界面上的过滤结果指向别的任务）。
+ * @param {unknown} value
+ * @returns {string}
+ */
+function correlationOf(value) {
+  return typeof value === 'string' ? value : '';
+}
 
 // Dedicated Worker 转换引擎线程
 self.onmessage = async (e) => {
-  const { type, id, sourceBlob, target, options = {} } = e.data || {};
+  const { type, id, sourceBlob, target, options = {}, correlationId = null } = e.data || {};
+  const cid = correlationOf(correlationId);
 
   if (type === 'PLAN') {
     try {
@@ -35,19 +74,18 @@ self.onmessage = async (e) => {
         plan,
       });
     } catch (err) {
-      self.postMessage({
-        type: 'ERROR',
-        id,
-        error: err?.message || String(err),
-      });
+      // 规划阶段也会读坏条目：保留 entryName / code / correlationId，
+      // 否则「规划失败」永远查不到原因、也无法与触发它的任务对应。
+      postError(err, id, { stage: 'worker-plan', correlationId: cid });
     }
   } else if (type === 'PAUSE') {
-    // 协作式暂停请求：只中止「当前这个」任务，别的 id 一律忽略
-    if (id === activeId && activeController) activeController.abort();
+    // 协作式暂停请求：只中止**这个 id** 对应的任务，别的任务一律不碰。
+    // 用 Map 查，故并发多任务时各自独立（旧单一变量会互相覆盖 ⇒ 暂停失效）。
+    const controller = activeControllers.get(id);
+    if (controller) controller.abort();
   } else if (type === 'CONVERT') {
     const controller = new AbortController();
-    activeId = id;
-    activeController = controller;
+    activeControllers.set(id, controller);
     const finalizeOnAbort = options.finalizeOnAbort === true;
     // ⚠️ **必须在 try 外声明**：`catch` 里要用它取半成品，而 `const` 是块级作用域 ——
     // 写在 try 内会让 catch 里变成 `ReferenceError: targetWriter is not defined`，
@@ -121,17 +159,14 @@ self.onmessage = async (e) => {
         }
         self.postMessage({ type: 'PAUSED', id, partialBlob, manifest, partialError });
       } else {
-        self.postMessage({
-          type: 'ERROR',
-          id,
-          error: err?.message || String(err),
-        });
+        // 非中止失败：结构化字段完整透传（含 stage / entryName / code / correlationId / stack）。
+        // `annotateEntryError` 只补仍缺的字段，绝不覆盖 `transform.js` 已标注的更精确值。
+        postError(annotateEntryError(err, null, 'worker-convert'), id, { correlationId: cid });
       }
     } finally {
-      if (activeId === id) {
-        activeId = null;
-        activeController = null;
-      }
+      // 只清**本任务**的登记：并发任务的 Map 条目互不干扰。
+      // 旧实现 `if (activeId === id)` 在覆盖场景下会把别人的登记清掉。
+      activeControllers.delete(id);
     }
   }
 };

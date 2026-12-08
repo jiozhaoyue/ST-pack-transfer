@@ -58,3 +58,16 @@
    紧凑文字按钮 ≥28px（`@media (pointer: coarse)` 兜底）。
 3. 验证方式：13 视口矩阵 `node tooling/ui-audit/matrix.cjs`，产出截图 + `probe.json`；
    重点看 `phone-320x568`、`fold-280x653`、`duo-unfolded-1114x705`。
+
+## 6. 防维护地狱与紧凑设计原则（架构升级新增）
+
+1. **图表微缩色带原则**：禁止因卡片高度或宽度偏小而把 `.vol-chart` 整块 `display:none` 隐藏。
+   空间受限时通过 `.is-tight` / `.is-band` 降级：条形占用图最小可拖至 **`12px` 单条色带**（隐藏内边距与装饰，保留各分类色彩比例与 tooltip 可读性）。
+2. **主/副导航槽位物理分离**：一级主导航 `.view-switch`（4 个视图按钮）与 `.help-btn` 必须独占顶栏 `.panel-head--switch` 安全宽度；
+   二级分段（如 `#transfer-tabs`）独立落在面板内次级槽位 `.transfer-subbar`，严禁在窄屏挤压裁掉主按钮；`.help-btn` 采用 `inline-flex` 双轴居中。
+3. **单一数据包列表投影**：全站只维持唯一的数据包工作区列表，所有转换、合并、局域网互传、云端备份与扩展扫描均投影自同一源集合，禁止在子面板重复堆叠第二个文件列表。
+4. **队列无腰斩与结构化错误直显**：纵向队列 `.lq-list` 内每一行 `.lq-row` 必须 `flex: 0 0 auto`（禁止 flex 垂直压缩裁字）；
+   失败条目自动展开 `.lq-error-box`，由 `src/core/task-diagnostics.js` 输出 `{ stage, code, reason, hint, entryName }`，禁止只给「失败，详见日志」。
+5. **双向 DOM 零幽灵原则**：静态守卫 `tooling/check-dom-refs.mjs`（`npm run check:dom-refs`）双向校验 JS 静态 `getElementById`/`querySelector('#...')` 必须存在且模板 ID 不留死骨架。
+6. **三形态双引擎 + 拍照扫码闭环**：扫码控制器 `src/ui/lan-scan-controller.js` 优先调用原生 `BarcodeDetector`，回退 `jsQR`；
+   `.scan-overlay` 层级（`z-index: 10050`）高于插件模态遮罩（`10000`）；非 HTTPS 局域网或权限受限时**禁止静默关闭扫码层**，一律切 `fallback` 态提供系统相机拍照/相册选图离线解码。

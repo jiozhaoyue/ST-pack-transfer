@@ -8,9 +8,13 @@ import { detectFromReader, LAYOUTS } from './detect.js';
 import { createPtNativeHubReader } from './pt-archive.js';
 import { CATEGORIES, CATEGORY_LABELS, categoryOfHubPath, isBackupChatOrSnapshot } from './inspect.js';
 import {
-  routeSource, targetEntryPath, scanExtensionScopes, TARGETS, isJunkOrDevFile, parseJsonSafe,
-  normalizeGitMode, isGitEntry, isGitMinimalKept, gitDropReason, GIT_KEEP_PLACEHOLDER,
+  routeSource, targetEntryPath, scanExtensionScopes, TARGETS, parseJsonSafe,
+  normalizeGitMode, gitDropReason, GIT_KEEP_PLACEHOLDER, isTtAppPrivateHubPath,
 } from './transform.js';
+import {
+  evaluateDropGates, isShadowedByUserScope, resolveGitEntryDisposition, isCategoryOff,
+  GIT_DISPOSITIONS,
+} from './entry-planner.js';
 import { EXTENSION_MODES, GIT_MODES } from './export-modes.js';
 import {
   extensionFolderName,
@@ -41,8 +45,11 @@ export const ACTIONS = Object.freeze({
  * `style.borderColor`——等于把一整套品牌色板藏在 core 里（2026-09-25 实测发现：
  * 它在宿主酒馆里根本不跟主题，且与 `style.css` 的令牌块构成了**第二套**配色来源）。
  *
- * 现在 core 只给语义 token，颜色由呈现层解析：`src/ui/action-colors.js` 的
- * `actionTokenVar()` 把 token 映射到 `style.css` 容器令牌块里的 `--st-action-*`。
+ * 现在 core 只给语义 token；具体颜色由**呈现层**解析——呈现层把 token 映射到
+ * `style.css` 容器令牌块里的 `--st-action-*` 变量即可。core 不认识颜色，
+ * 也不规定呈现层把映射函数放在哪个文件（2026-12-06：旧注释指名了
+ * `src/ui/action-colors.js`，而该文件在仓内并不存在，属「文档说有、代码没有」，
+ * 已改为不指名具体文件的描述，避免制造第二处断联引用）。
  */
 export const ACTION_TOKENS = Object.freeze({
   COPY: 'copy',
@@ -51,10 +58,23 @@ export const ACTION_TOKENS = Object.freeze({
   SYNTHESIZE: 'synth',
   DROP: 'drop',
   FILTER: 'filter',
+  /** 未知动作：与上面六个**平级**，语义独立，不得借用任何已有 token。 */
+  UNKNOWN: 'unknown',
 });
 
-/** 未知动作的兜底 token（原实现是散在 UI 里的 `color: '#9ca3af'` / `'#6b7280'` 字面色） */
-export const ACTION_TOKEN_FALLBACK = ACTION_TOKENS.FILTER;
+/**
+ * 未知动作的兜底 token。
+ *
+ * 2026-12-06 审计（A-2）实证的真实缺陷：此处原本赋 `ACTION_TOKENS.FILTER`，
+ * 而注释写的却是「未知动作」。两者语义**完全相反**——
+ * - `DROP`   = 平台不消费（用户是受害者）；
+ * - `FILTER` = 用户自己反选（用户是决策者）；
+ * - 「未知动作」既不是 DROP 也不是 FILTER，用 FILTER 上色会让用户误以为
+ *   「这个条目是我自己取消勾选的」，把系统缺陷伪装成用户决策。
+ *
+ * 现改为独立 `UNKNOWN` token：呈现层可给中性灰，不与任何真实动作混淆。
+ */
+export const ACTION_TOKEN_FALLBACK = ACTION_TOKENS.UNKNOWN;
 
 export const ACTION_LABELS = Object.freeze({
   [ACTIONS.COPY]: { label: '直通', token: ACTION_TOKENS.COPY, desc: '原样复制到目标包' },
@@ -70,6 +90,30 @@ export const SPECIAL_CATEGORIES = Object.freeze({
   CACHE: 'cache',
   BACKUPS: 'backups',
   APP_PRIVATE: 'appPrivate',
+});
+
+/**
+ * 在「原生处置」阶段生效的闸门子集。
+ *
+ * `excluded-path` / `selection` 刻意排除：它们是**用户反选**（FILTER），
+ * 必须在下方「用户选择状态」阶段处理；在这里判成 DROP 会让反选项在图表里
+ * 显示成「平台丢弃」，与用户的真实意图相反。
+ */
+const NATIVE_DROP_GATES = Object.freeze(new Set([
+  'builtin-asset', 'junk-dev', 'backup', 'sanitize-share',
+]));
+
+/**
+ * 准入闸门 → 预测侧可读理由（文案归表现层：这里只是给队列/图表的一句话）。
+ * 与实际产物侧 `transform.js` 报告里的理由保持同义，避免两侧说法打架。
+ */
+const GATE_REASON = Object.freeze({
+  'builtin-asset': '酒馆原生固定资产(默认背景/主题/预设)，已智能剔除',
+  'junk-dev': '开发/构建冗余或系统临时文件(安全清洗)',
+  'excluded-path': '单项穿透反选排除',
+  'backup': '备份聊天记录与快照(默认不包含)',
+  'selection': '所属类目未勾选',
+  'sanitize-share': '个人脱敏分发排除',
 });
 
 export const SPECIAL_LABELS = Object.freeze({
@@ -91,7 +135,15 @@ export function classifyItemCategory(hubPath, kind, extScope) {
   if (isBackupChatOrSnapshot(hubPath)) {
     return SPECIAL_CATEGORIES.BACKUPS;
   }
-  if (kind === 'tt-app-private' || kind === 'engine-dump' || hubPath.startsWith('_tauritavern/')) {
+  /* 应用私有配置识别（与产物侧 `transform.js` 的 `isTtAppPrivateHubPath`
+     保持**单一真源**：预测侧不得自己再写一份前缀表，否则预测说 DROP、
+     产物却保留，用户看到的两套结论互相矛盾（2026-12-06 审计 B-2 漂移风险）。
+
+     覆盖：`kind==='tt-app-private'`（由 routeSource 判定，含
+     `tauritavern-settings.json` / `user/lan-sync/**` / `_tauritavern/**`）、
+     `engine-dump`（L 引擎旁路数据），以及紧邻历史遗留的 `_tauritavern/` 前缀
+     兜底（防 routeSource 之外的路径写法漏判）。 */
+  if (kind === 'tt-app-private' || kind === 'engine-dump' || isTtAppPrivateHubPath(hubPath)) {
     return SPECIAL_CATEGORIES.APP_PRIVATE;
   }
   // 全局扩展的 hub 已归一为 `extensions/<n>`：类目必须按作用域还原，
@@ -131,6 +183,13 @@ export async function generatePlan(source, target, {
   keepDevFiles = false,
   pruneBuiltinAssets = false,
   filename = '',
+  /**
+   * 脱敏分发模式（与 `transform.js` 同名同义）。
+   *
+   * 预测侧必须接收它：否则 `sanitizeShare: true` 时预测仍显示角色卡「会打包」，
+   * 而产物里已被物理剔除 —— 用户会以为转换丢了数据。
+   */
+  sanitizeShare = false,
 } = {}) {
   const resolvedGitMode = normalizeGitMode(gitMode);
   const detector = await io.openReader(source);
@@ -147,6 +206,32 @@ export async function generatePlan(source, target, {
     ? await createPtNativeHubReader({ io, sourcePath: source, readBlobs: false })
     : await io.openReader(source);
   const routingLayout = detection.layout === LAYOUTS.PT_NATIVE ? LAYOUTS.ST : detection.layout;
+
+  /* 外层 try/finally（2026-12-05 审计）：`scanner` 在主循环之前就已经打开，
+     而「扩展作用域预扫」等同步步骤本身也会抛（源包截断 / 条目名非法）。
+     旧实现只在主循环外面包了 try/finally ⇒ 预扫抛错时 scanner 永不关闭，
+     重试几次后表现成「内存不足」。释放失败绝不掩盖原始错误（只记录）。 */
+  try {
+
+  /**
+   * 统一准入裁决的绑定器（把本次 `generatePlan` 的选项固定下来）。
+   * 与 `transform.js` 主循环调用**同一个函数**，故两侧判据不可能漂移。
+   * @param {{hubPath:string, kind?:string, extScope?:string}} routed
+   * @param {string} entryName
+   */
+  const gateFor = (routed, entryName) => evaluateDropGates({
+    routed,
+    entryName,
+    options: {
+      pruneBuiltinAssets,
+      keepDevFiles,
+      keepAll,
+      includeBackups,
+      sanitizeShare: sanitizeShare === true,
+      excludedPaths,
+      selection,
+    },
+  });
 
   // 预扫中央目录（不开数据流）：同名去重与自带插件剥离都需要先知道全包有哪些扩展名。
   // 与 `transform.js` 的 `convert` 同源，保证「预测」与「产物」不会各说各话。
@@ -213,8 +298,10 @@ export async function generatePlan(source, target, {
   const engineNames = [];
   let engineMeta = null;
 
-  try {
-    for await (const entry of scanner.entries()) {
+  /* 主循环不再自建 try/finally：`scanner` 的释放由**外层唯一 finally**负责。
+     那样「预扫 / 主循环 / 合成项」任一步抛错都走同一条释放路径，
+     不会出现「有的路径关了、有的没关」这种要靠逐处补丁维持的状态。 */
+  for await (const entry of scanner.entries()) {
       if (entry.isDirectory) {
         entry.skip();
         continue;
@@ -253,11 +340,23 @@ export async function generatePlan(source, target, {
         }
       }
 
-      // gitMode 策略（仅扩展包内的 .git 条目）：keep 下恒为 false → 现有行为零变化。
+      /* `.git` 条目处置（唯一真源：`entry-planner.resolveGitEntryDisposition`）。
+         顺序语义不可颠倒：**轻量清单模式优先于 gitMode** —— 旧预测侧先判 gitMode，
+         导致同一条目在预测里显示「按 git 策略剔除」、在产物里显示「清单模式已记录
+         不打包」，队列出现两条互相矛盾的说明。 */
       const gitRelPath = routed.kind === 'extension-pkg' ? extensionRelativePath(routed.hubPath) : '';
-      const gitDropByMode = gitRelPath !== '' && isGitEntry(gitRelPath)
-        && resolvedGitMode !== GIT_MODES.KEEP
-        && !(resolvedGitMode === GIT_MODES.MINIMAL && isGitMinimalKept(gitRelPath));
+      const extFolderForGit = routed.kind === 'extension-pkg' ? extensionFolderName(routed.hubPath) : '';
+      const gitDisposition = resolveGitEntryDisposition({
+        relPath: gitRelPath,
+        gitMode: resolvedGitMode,
+        /* 预测侧的「清单模式」判据与产物侧同义：整包清单模式
+           （`EXTENSION_MODES.MANIFEST`）下所有扩展都只出清单、不写实体。
+           逐扩展清单名单（`extensionManifestNames`）在预测输入里没有携带，
+           故此处只认整包模式；这也正是 `.git/**` 会被「清单模式」抢先拦截的场景。 */
+        manifestOnly: extensionMode === EXTENSION_MODES.MANIFEST,
+      });
+      const gitDropByMode = gitDisposition.disposition === GIT_DISPOSITIONS.DROP;
+      const gitManifestOnly = gitDisposition.disposition === GIT_DISPOSITIONS.MANIFEST_ONLY;
 
       let action = ACTIONS.ROUTE;
       let targetPath = null;
@@ -270,21 +369,25 @@ export async function generatePlan(source, target, {
         reason = routed.kind === 'builtin-ext'
           ? '宿主自带插件，目标宿主自有一套（不参与扩展打包）'
           : routed.reason;
-      } else if (routed.kind === 'extension-pkg' && routed.extScope === 'global'
-        && userExtFolders.has(extensionFolderName(routed.hubPath))) {
+      } else if (isShadowedByUserScope({
+        routed,
+        extFolder: extensionFolderName(routed.hubPath),
+        userExtFolders,
+      })) {
         // 同名去重：宿主加载语义是「用户级优先」，全局副本不写（与 transform 主循环同源）。
         action = ACTIONS.DROP;
         reason = `同名扩展已有用户级副本，全局副本跳过（宿主同样优先用户级）`;
-      } else if (pruneBuiltinAssets && isTavernBuiltinAsset(routed.hubPath)) {
+      } else if (NATIVE_DROP_GATES.has(gateFor(routed, entry.fileName).gate)) {
+        /* 通用准入闸门的**原生处置子集**（与 `transform.js` 同源：
+           `entry-planner.evaluateDropGates`）。
+
+           ⚠️ 只取「平台策略性剔除」的闸门（固定资产 / 开发垃圾 / 备份 / 脱敏）。
+           `excluded-path` 与 `selection` 属**用户反选**，必须落到 FILTER 而不是 DROP：
+           二者的 UI 语义完全不同（DROP = 平台不消费，FILTER = 用户不要），
+           混用会让「半选态 / 反选」在图表里显示成「平台丢弃」，用户以为包不兼容。 */
+        const nativeGate = gateFor(routed, entry.fileName);
         action = ACTIONS.DROP;
-        reason = '酒馆原生固定资产(默认背景/主题/预设)，已智能剔除';
-      } else if (isJunkOrDevFile(routed.hubPath, {
-        keepDevFiles,
-        keepAll,
-        isExtensionPkg: routed.kind === 'extension-pkg',
-      })) {
-        action = ACTIONS.DROP;
-        reason = '开发/构建冗余或系统临时文件(安全清洗)';
+        reason = GATE_REASON[nativeGate.gate] || '按准入规则剔除';
       } else if (extensionMode === EXTENSION_MODES.MANIFEST && routed.kind === 'extension-pkg') {
         action = ACTIONS.DROP;
         reason = '轻量清单模式：扩展代码由目标酒馆按清单下载';
@@ -329,14 +432,20 @@ export async function generatePlan(source, target, {
           reason = '备份聊天记录与快照(默认不包含)';
         }
       } else if (category === SPECIAL_CATEGORIES.APP_PRIVATE) {
-        // D3 对齐 transform.js:661-666：tauritavern-settings.json 在任意非 TT 目标下
-        // 都被强制 COPY 到 _compat/tt/ 沙箱（与 keepAll/includeAppPrivate 缺省无关）。
-        // 预测侧不能因默认选项把它报成 DROP，否则与产物漂移。targetEntryPath 给出正确落点。
-        if (target !== TARGETS.TT && routed.hubPath === 'tauritavern-settings.json') {
+        /* 与产物侧 `transform.js` 的三层语义**逐条镜像**（2026-12-06 审计 B-2）：
+           ① `tauritavern-settings.json` 是跨宿主必须回带的单例设置：任何非 TT
+              目标、任何选项组合都强制 ROUTE 到 `_compat/tt/`；
+           ② `user/lan-sync/**` 与 `_tauritavern/**`：默认（未勾全保留）同样 ROUTE
+              到 `_compat/tt/` 沙箱——这正是旧预测侧会误报 DROP、产物却保留的
+              漂移点；`keepAll`/`includeAppPrivate` 时按用户明确意图原位保留；
+           ③ TT 目标一律原位。 */
+        const isSingletonAppSettings = routed.hubPath === 'tauritavern-settings.json';
+        const wantsInPlace = (keepAll || includeAppPrivate) && !isSingletonAppSettings;
+        if (target !== TARGETS.TT && !wantsInPlace && isTtAppPrivateHubPath(routed.hubPath)) {
           targetPath = targetEntryPath(routed.hubPath, target);
           action = ACTIONS.ROUTE;
-          reason = 'TT 应用私有设置跨宿主回带至 _compat/tt/ 沙箱';
-        } else if (target === TARGETS.TT || keepAll || includeAppPrivate) {
+          reason = 'TT 应用私有内容跨宿主回带至 _compat/tt/ 沙箱';
+        } else if (target === TARGETS.TT || wantsInPlace) {
           targetPath = target === TARGETS.TT ? entry.fileName : routed.hubPath;
           action = targetPath === entry.fileName ? ACTIONS.COPY : ACTIONS.ROUTE;
           reason = '应用级私有配置';
@@ -369,17 +478,24 @@ export async function generatePlan(source, target, {
       if (action === ACTIONS.DROP) {
         isSelected = false;
       } else {
-        const isCategoryDeselected = (selection[category] === false);
-        const isPathExcluded = excludedPaths.has(entry.fileName) || excludedPaths.has(routed.hubPath);
+        /* 类目勾选判定必须走共享函数：`worlds` / `avatars` 是历史别名，
+           旧预测侧不识别它们 ⇒ 用户按别名关掉世界书时预测显示「会打包」，
+           与产物不符（被误认为丢数据）。`sanitizeShare` 同理必须参与预测。 */
+        const isCategoryDeselected = isCategoryOff(selection, category);
+        const selectionGate = gateFor(routed, entry.fileName);
 
         if (isCategoryDeselected) {
           isSelected = false;
           effectiveAction = ACTIONS.FILTER;
           reason = '所属类目未勾选';
-        } else if (isPathExcluded) {
+        } else if (selectionGate.drop && selectionGate.gate === 'excluded-path') {
           isSelected = false;
           effectiveAction = ACTIONS.FILTER;
           reason = '单项穿透反选排除';
+        } else if (selectionGate.drop && selectionGate.gate === 'sanitize-share') {
+          isSelected = false;
+          effectiveAction = ACTIONS.FILTER;
+          reason = `个人脱敏分发排除：${selectionGate.reason}`;
         }
       }
 
@@ -426,9 +542,6 @@ export async function generatePlan(source, target, {
       categories[category].items.push(planItem);
 
       entry.skip();
-    }
-  } finally {
-    await scanner.close();
   }
 
   // 3. 目标平台合成项预测
@@ -552,4 +665,10 @@ export async function generatePlan(source, target, {
       sourceRecord: extensionSources.get(name)?.record || {},
     })),
   };
+  } finally {
+    /* 唯一释放出口（覆盖预扫 / 主循环 / 合成项全部路径）。
+       关闭失败**只记录、不上抛**：它不得掩盖真正的失败原因 ——
+       诊断要能回答「为什么转换失败」，而不是「关闭时也出了个错」。 */
+    try { await scanner.close(); } catch { /* 关闭失败不得掩盖原始错误 */ }
+  }
 }

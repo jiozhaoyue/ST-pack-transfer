@@ -1,0 +1,66 @@
+{%- comment -%}
+  capability-matrix.html —— 四宿主能力矩阵唯一渲染入口，数据来自 `src/shared/kb/hosts.json`。
+
+  用法（Markdown 里）：
+    {% include capability-matrix.html scope="restore" lang="zh" %}
+    {% include capability-matrix.html scope="storage" lang="en" %}
+
+  参数：
+    scope  restore（默认）/ storage / transfer / all
+    lang   zh（默认）/ en
+
+  为什么必须走 include：`restore.md`、`form-factor-matrix.md` 与内部 spec 曾各自手写同一张表，
+  措辞已经漂移（版本口径、能力描述各不相同）。现在三处共用一份 JSON，并由
+  `tooling/kb-verify.mjs` 校验「每个能力格至少被一篇公开文档引用」。
+{%- endcomment -%}
+{%- assign kb_lang = include.lang | default: 'zh' -%}
+{%- assign kb_scope = include.scope | default: 'restore' -%}
+{%- assign hosts = site.data.kb.hosts.hosts -%}
+{%- if hosts and hosts.size > 0 -%}
+<div class="table-scroll">
+<table class="kb-capability-matrix" data-kb-scope="{{ kb_scope }}">
+  <thead>
+    <tr>
+      <th>{% if kb_lang == 'en' %}Host{% else %}宿主{% endif %}</th>
+      {%- if kb_scope == 'restore' or kb_scope == 'all' -%}
+      <th>{% if kb_lang == 'en' %}Bulk restore{% else %}整包恢复{% endif %}</th>
+      <th>{% if kb_lang == 'en' %}Item restore{% else %}分项回灌{% endif %}</th>
+      <th>{% if kb_lang == 'en' %}Granularity{% else %}粒度{% endif %}</th>
+      {%- endif -%}
+      {%- if kb_scope == 'storage' or kb_scope == 'all' -%}
+      <th>{% if kb_lang == 'en' %}Storage page{% else %}存储页{% endif %}</th>
+      <th>{% if kb_lang == 'en' %}Storage engines{% else %}存储引擎{% endif %}</th>
+      {%- endif -%}
+      {%- if kb_scope == 'transfer' or kb_scope == 'all' -%}
+      <th>{% if kb_lang == 'en' %}Backup selection{% else %}备份选择{% endif %}</th>
+      <th>{% if kb_lang == 'en' %}Server transfer{% else %}服务端传输{% endif %}</th>
+      {%- endif -%}
+      <th>{% if kb_lang == 'en' %}Notes{% else %}说明{% endif %}</th>
+    </tr>
+  </thead>
+  <tbody>
+    {%- for host in hosts -%}
+    {%- assign label = host.label[kb_lang] | default: host.id -%}
+    {%- assign note = host.notes[kb_lang] | default: '' -%}
+    <tr data-host="{{ host.id }}">
+      <th scope="row">{{ label }}</th>
+      {%- if kb_scope == 'restore' or kb_scope == 'all' -%}
+      <td class="kb-cell" data-field="bulkRestore">{% if host.bulkRestore %}✅{% else %}❌{% endif %}</td>
+      <td class="kb-cell" data-field="itemRestore">{% if host.itemRestore %}✅{% else %}❌{% endif %}</td>
+      <td class="kb-cell" data-field="granularity">{{ host.granularity }}</td>
+      {%- endif -%}
+      {%- if kb_scope == 'storage' or kb_scope == 'all' -%}
+      <td class="kb-cell" data-field="storagePage">{% if host.storagePage %}✅{% else %}❌{% endif %}</td>
+      <td class="kb-cell" data-field="storageEngines">{{ host.storageEngines | join: ' / ' }}</td>
+      {%- endif -%}
+      {%- if kb_scope == 'transfer' or kb_scope == 'all' -%}
+      <td class="kb-cell" data-field="backupSelection">{{ host.backupSelection }}</td>
+      <td class="kb-cell" data-field="serverTransfer">{% if host.serverTransfer %}✅{% else %}❌{% endif %}</td>
+      {%- endif -%}
+      <td class="kb-cell kb-note" data-field="notes">{{ note }}</td>
+    </tr>
+    {%- endfor -%}
+  </tbody>
+</table>
+</div>
+{%- endif -%}

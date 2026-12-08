@@ -35,6 +35,20 @@ let logCounter = 0;
 const logBuffer = [];
 const subscribers = new Set();
 
+/**
+ * 统一时间戳格式化：`YYYY-MM-DD HH:mm:ss.SSS`。
+ *
+ * 为什么导出（2026-12-08 去重归一）：`workbench-view.js` 里有一份同形的 `nowTime()`，
+ * 两处格式一旦漂移，日志面板与服务端/导出文本的时间就对不上（排序与对账都失效）。
+ * 现以本函数为**唯一实现**，视图层改为导入复用。
+ *
+ * @param {Date} [date]
+ * @returns {string}
+ */
+export function formatTimestamp(date = new Date()) {
+  return formatTime(date);
+}
+
 function formatTime(date = new Date()) {
   const pad = (n, len = 2) => String(n).padStart(len, '0');
   const y = date.getFullYear();
@@ -126,6 +140,124 @@ const SCRUB_CORE_WORDS = new Set([
   'token', 'secret', 'password', 'passwd', 'pwd',
   'credential', 'credentials', 'authorization', 'cookie', 'apikey',
 ]);
+
+/* ── 结构化诊断上下文（correlationId / stage / errorCode / context / causeChain） ──
+ *
+ * 为什么需要这一层（2026-12-07 审计 §3.1）：
+ * 用户可见的 i18n 小白摘要只回答「发生了什么、下一步做什么」，它**必须**与
+ * 真正能定位问题的结构化现场并存。旧实现只有 `detail` 一个自由字段，
+ * 于是「同一次失败在日志面板与任务队列行里对不上」「跨队列行与日志无法一键关联过滤」
+ * 全靠人肉比对 message 文本。
+ *
+ * 契约（字段名冻结，消费方按名读取）：
+ * - `correlationId`：按任务 / 请求生成，日志面板与队列行据此跨面板过滤；
+ * - `stage`：TASK_STAGES 之一或调用方自定义阶段名（原样保留，不猜）；
+ * - `errorCode`：DIAG_CODES 稳定码（未知值原样保留，由诊断层归一）；
+ * - `context`：结构化现场（HTTP status、entryName、partIndex/partTotal、target、durationMs…）；
+ * - `causeChain`：err.cause 链的 `{ name, message, code }` 数组，逐层保留到根因；
+ * - `stack`：原始堆栈（脱敏导出时仍走 redact，绝不外泄凭据）。
+ */
+const CONTEXT_MAX_DEPTH = 4;
+const CAUSE_CHAIN_MAX = 8;
+
+/** 合并诊断字段的唯一入口：只搬运**本层声明**的字段，不认识的一律不猜。 */
+function normalizeDiagFields(options) {
+  const opts = options && typeof options === 'object' ? options : {};
+  const out = {};
+  if (opts.correlationId !== undefined && opts.correlationId !== null && opts.correlationId !== '') {
+    out.correlationId = String(opts.correlationId);
+  }
+  if (typeof opts.stage === 'string' && opts.stage) out.stage = opts.stage;
+  if (typeof opts.errorCode === 'string' && opts.errorCode) out.errorCode = opts.errorCode;
+  if (opts.context !== undefined && opts.context !== null) out.context = opts.context;
+  if (typeof opts.stack === 'string' && opts.stack) out.stack = opts.stack;
+  const causeChain = normalizeCauseChain(opts.causeChain !== undefined ? opts.causeChain : opts.cause);
+  if (causeChain.length) out.causeChain = causeChain;
+  return out;
+}
+
+/**
+ * 把 `err.cause` 链摊平成数组：逐层保留 `{ name, message, code }`。
+ * 为什么不用嵌套对象：嵌套深度不可控（自引用 / 深链），数组天然有界且可直接渲染。
+ * 循环引用用 WeakSet 截断，最多 CAUSE_CHAIN_MAX 层，超出不再追加（不编造）。
+ */
+export function normalizeCauseChain(cause) {
+  const chain = [];
+  if (cause === undefined || cause === null) return chain;
+  const seen = new WeakSet();
+  let current = cause;
+  while (current !== undefined && current !== null && chain.length < CAUSE_CHAIN_MAX) {
+    if (typeof current === 'object') {
+      if (seen.has(current)) {
+        chain.push({ name: 'Circular', message: '[Circular]', code: '' });
+        break;
+      }
+      seen.add(current);
+    }
+    if (current instanceof Error || (typeof current === 'object' && typeof current.message === 'string')) {
+      chain.push({
+        name: String(current.name || 'Error'),
+        message: String(current.message || ''),
+        code: current.code === undefined || current.code === null ? '' : String(current.code),
+      });
+      current = current.cause;
+      continue;
+    }
+    // 非 Error 的 cause（字符串 / 数字）：是真实原因就保留，不静默丢弃。
+    chain.push({ name: 'Cause', message: String(current), code: '' });
+    break;
+  }
+  return chain;
+}
+
+/**
+ * 从异常本身抽取可用的诊断字段（调用方没显式给时兜底）。
+ * 只读已知字段，`stack` 取自 `err.stack`；不认识的字段不透传（避免把业务对象灌进日志）。
+ */
+export function diagFieldsFromError(err) {
+  if (!err || typeof err !== 'object') return {};
+  const out = {};
+  if (typeof err.code === 'string' && err.code) out.errorCode = err.code;
+  if (typeof err.stage === 'string' && err.stage) out.stage = err.stage;
+  if (typeof err.stack === 'string' && err.stack) out.stack = err.stack;
+  if (typeof err.correlationId === 'string' && err.correlationId) out.correlationId = err.correlationId;
+  // entryName 是排查关键（「卡在哪个文件」），逐字节保留；partIndex/partTotal 同理。
+  const context = {};
+  for (const key of ['entryName', 'entry', 'path', 'fileName', 'partIndex', 'partTotal', 'target', 'status', 'httpStatus', 'method']) {
+    const value = err[key];
+    if (value !== undefined && value !== null && value !== '') context[key] = value;
+  }
+  if (Object.keys(context).length) out.context = context;
+  const causeChain = normalizeCauseChain(err.cause);
+  if (causeChain.length) out.causeChain = causeChain;
+  return out;
+}
+
+/**
+ * context 归一：保证可 JSON 序列化且深度有界。
+ * 超过 CONTEXT_MAX_DEPTH 返回 '[DEEP]' —— 宁可有界截断，也不让一条日志撑爆导出文本。
+ */
+function normalizeContext(context, depth = 0, seen = new WeakSet()) {
+  if (context === undefined || context === null) return null;
+  const t = typeof context;
+  if (t !== 'object') return context;
+  if (depth > CONTEXT_MAX_DEPTH) return '[DEEP]';
+  if (seen.has(context)) return '[Circular]';
+  seen.add(context);
+  try {
+    if (Array.isArray(context)) {
+      return context.map((item) => normalizeContext(item, depth + 1, seen));
+    }
+    const out = {};
+    for (const key of Object.keys(context)) {
+      out[key] = normalizeContext(context[key], depth + 1, seen);
+    }
+    return out;
+  } finally {
+    seen.delete(context);
+  }
+}
+
 
 /** 明确非秘密的组合词：整体命中时不因含 key 子串而误伤。 */
 const SCRUB_SAFE_KEYS = new Set(['keyboard', 'monkey', 'keycode', 'keystroke', 'keyname', 'keypath']);
@@ -280,6 +412,12 @@ function buildExportText(applyRedact) {
   const lines = [environmentHeader()];
   for (const e of logBuffer) {
     let line = `[${e.timestamp}] [${String(e.level).padEnd(7)}] #${e.id} ${e.message} (t=${e.timeMs})`;
+    // 结构化诊断头：跨队列行与日志面板一键关联过滤靠这三个字段，缺一不可。
+    const tags = [];
+    if (e.correlationId) tags.push(`cid=${e.correlationId}`);
+    if (e.stage) tags.push(`stage=${e.stage}`);
+    if (e.errorCode) tags.push(`code=${e.errorCode}`);
+    if (tags.length) line += ` {${tags.join(' ')}}`;
     if (e.detail !== null && e.detail !== undefined) {
       const normalized = safeDetail(e.detail);
       // P1 双保险：JSON.stringify 之前按键名黑名单递归折叠秘密值，
@@ -293,6 +431,26 @@ function buildExportText(applyRedact) {
       }
       if (detailStr === undefined) detailStr = 'null';
       line += `\n  Detail: ${detailStr.replace(/\n/g, '\n  ')}`;
+    }
+    if (e.context !== null && e.context !== undefined) {
+      const scrubbed = scrubDetailKeys(safeDetail(e.context));
+      let contextStr;
+      try {
+        contextStr = JSON.stringify(scrubbed, null, 2);
+      } catch (err) {
+        contextStr = JSON.stringify({ unserializable: String(err) });
+      }
+      if (contextStr === undefined) contextStr = 'null';
+      line += `\n  Context: ${contextStr.replace(/\n/g, '\n  ')}`;
+    }
+    if (Array.isArray(e.causeChain) && e.causeChain.length) {
+      const chain = e.causeChain
+        .map((c) => `${c.name}${c.code ? `(${c.code})` : ''}: ${c.message}`)
+        .join(' ⇐ ');
+      line += `\n  CauseChain: ${chain}`;
+    }
+    if (e.stack) {
+      line += `\n  Stack: ${String(e.stack).replace(/\n/g, '\n    ')}`;
     }
     lines.push(line);
   }
@@ -328,13 +486,20 @@ export const logger = {
 
   /**
    * 记录一条日志
+   *
+   * 第 4 个参数 `options` 是结构化诊断上下文（字段名冻结，见 normalizeDiagFields）：
+   * `{ correlationId, stage, errorCode, context, causeChain | cause, stack }`。
+   * 省略时行为与旧实现逐字兼容（只写 detail），既有消费方零改动。
+   *
    * @param {'DEBUG'|'INFO'|'WARN'|'ERROR'|'SUCCESS'} level
    * @param {string} message
    * @param {any} [detail]
+   * @param {object} [options]
    * @returns {object}
    */
-  log(level, message, detail = null) {
+  log(level, message, detail = null, options = null) {
     const normalizedLevel = normalizeLevel(level);
+    const diag = normalizeDiagFields(options);
     const entry = {
       id: ++logCounter,
       level: normalizedLevel,
@@ -343,6 +508,13 @@ export const logger = {
       timestamp: formatTime(),
       timeMs: Date.now(),
     };
+    // 结构化诊断字段只在**真的存在**时出现：不给既有条目凭空添键（保持快照稳定）。
+    if (diag.correlationId) entry.correlationId = diag.correlationId;
+    if (diag.stage) entry.stage = diag.stage;
+    if (diag.errorCode) entry.errorCode = diag.errorCode;
+    if (diag.context !== undefined) entry.context = normalizeContext(diag.context);
+    if (diag.causeChain) entry.causeChain = diag.causeChain;
+    if (diag.stack) entry.stack = diag.stack;
 
     // **全部入账**：内存环形缓冲不做级别过滤，切到 debug 后能回看历史。
     logBuffer.push(entry);
@@ -353,14 +525,17 @@ export const logger = {
     // 控制台镜像只按阈值输出（默认 WARN；设置可切 DEBUG 看全部）。
     const prefix = `[ST-pack-transfer][${entry.timestamp}][${normalizedLevel}]`;
     if (shouldMirror(normalizedLevel)) {
+      const mirrorDetail = entry.context !== undefined
+        ? { detail: entry.detail, context: entry.context, causeChain: entry.causeChain, stack: entry.stack }
+        : (entry.detail ?? '');
       if (normalizedLevel === LOG_LEVELS.ERROR) {
-        console.error(prefix, message, detail ?? '');
+        console.error(prefix, message, mirrorDetail);
       } else if (normalizedLevel === LOG_LEVELS.WARN) {
-        console.warn(prefix, message, detail ?? '');
+        console.warn(prefix, message, mirrorDetail);
       } else if (normalizedLevel === LOG_LEVELS.DEBUG) {
-        console.debug(prefix, message, detail ?? '');
+        console.debug(prefix, message, mirrorDetail);
       } else {
-        console.log(prefix, message, detail ?? '');
+        console.log(prefix, message, mirrorDetail);
       }
     }
 
@@ -376,24 +551,47 @@ export const logger = {
     return entry;
   },
 
-  debug(message, detail) {
-    return this.log(LOG_LEVELS.DEBUG, message, detail);
+  debug(message, detail, options) {
+    return this.log(LOG_LEVELS.DEBUG, message, detail, options);
   },
 
-  info(message, detail) {
-    return this.log(LOG_LEVELS.INFO, message, detail);
+  info(message, detail, options) {
+    return this.log(LOG_LEVELS.INFO, message, detail, options);
   },
 
-  warn(message, detail) {
-    return this.log(LOG_LEVELS.WARN, message, detail);
+  warn(message, detail, options) {
+    return this.log(LOG_LEVELS.WARN, message, detail, options);
   },
 
-  error(message, detail) {
-    return this.log(LOG_LEVELS.ERROR, message, detail);
+  error(message, detail, options) {
+    return this.log(LOG_LEVELS.ERROR, message, detail, options);
   },
 
-  success(message, detail) {
-    return this.log(LOG_LEVELS.SUCCESS, message, detail);
+  success(message, detail, options) {
+    return this.log(LOG_LEVELS.SUCCESS, message, detail, options);
+  },
+
+  /**
+   * 记录一条**异常**，自动携带结构化诊断（errorCode / stage / context / causeChain / stack）。
+   *
+   * 为什么单独一个方法：全边界捕获点（worker / 网络 / 存储 / 宿主 API）都拿到的是
+   * 一个 err 对象，若让每个调用点手写五个字段，必然有遗漏 ⇒ 「什么问题都能抓得到」
+   * 就退化成了口号。这里统一从 err 抽取，调用方只补它知道的上下文。
+   *
+   * @param {unknown} err 任意异常
+   * @param {string} message 面向排障的标题（不是用户可见文案）
+   * @param {object} [options] 额外诊断字段；`context` 会与从 err 抽出的现场合并
+   * @returns {object} 日志条目
+   */
+  exception(err, message, options = null) {
+    const opts = options && typeof options === 'object' ? options : {};
+    const fromErr = diagFieldsFromError(err);
+    const merged = {
+      ...fromErr,
+      ...opts,
+      context: { ...(fromErr.context || {}), ...(opts.context || {}) },
+    };
+    return this.log(LOG_LEVELS.ERROR, message, err ?? opts.detail ?? null, merged);
   },
 
   /**
@@ -474,4 +672,121 @@ export const logger = {
   exportRaw() {
     return buildExportText(false);
   },
+
+  /**
+   * 订阅者数量（生命周期自检用；卸载后必须回到安装前的值）。
+   * @returns {number}
+   */
+  subscriberCount() {
+    return subscribers.size;
+  },
 };
+
+/* ── 全局致命错误捕获（全边界：什么问题都能抓得到） ───────────────────── */
+
+/**
+ * 全局错误码：不是任务诊断码，而是「进程级未捕获异常」这一层的稳定标识。
+ * 与 DIAG_CODES 分开命名，避免把「运行时崩溃」误当成某个数据包处理失败。
+ */
+export const GLOBAL_ERROR_CODES = Object.freeze({
+  /** `window.onerror`：同步未捕获异常。 */
+  UNHANDLED_RUNTIME: 'UNHANDLED_RUNTIME',
+  /** `window.onunhandledrejection`：未处理的 Promise 拒绝。 */
+  UNHANDLED_REJECTION: 'UNHANDLED_REJECTION',
+});
+
+/** 已安装的全局处理器（重复调用必须幂等；卸载时精确恢复，不误删别人的监听）。 */
+let installedGlobalCapture = null;
+
+/**
+ * 安装全局 `error` / `unhandledrejection` 捕获，把两个通道接进 `logger.error`。
+ *
+ * 为什么放在核心 logger 而不是 `index.js`：本仓有三条执行形态（独立 Web /
+ * 宿主插件 / 离线单文件），根控制器只覆盖其中一部分入口；把捕获器放在核心层，
+ * 任何入口调用一次 `installGlobalErrorCapture()` 即可，不用各自复制一份。
+ * **本函数只安装，不自动执行** —— 由根控制器在启动时显式调用一次（签名见下），
+ * 这样 Node / Vitest 环境不会凭空多出全局监听（避免污染测试）。
+ *
+ * 幂等：重复调用返回同一个卸载函数；`target` 不可用时返回 no-op 卸载函数（不抛）。
+ *
+ * @param {object} [options]
+ * @param {object} [options.target] 默认 `globalThis`（浏览器里即 window）
+ * @param {string} [options.correlationId] 可选：会话级关联 id，便于把崩溃归到一次导入
+ * @param {string} [options.stage] 可选：默认阶段名
+ * @returns {() => void} 卸载函数
+ */
+export function installGlobalErrorCapture(options = {}) {
+  if (installedGlobalCapture) return installedGlobalCapture.uninstall;
+
+  const target = options.target
+    || (typeof globalThis !== 'undefined' ? globalThis : null);
+  if (!target || typeof target.addEventListener !== 'function') {
+    return () => {};
+  }
+
+  const baseStage = typeof options.stage === 'string' ? options.stage : 'global';
+  const baseCid = typeof options.correlationId === 'string' ? options.correlationId : '';
+
+  /** `window.onerror` 的五参数形态：message / source / lineno / colno / error。 */
+  const onError = (event) => {
+    const err = event?.error || null;
+    const message = event?.message || err?.message || 'Uncaught error';
+    const source = event?.filename || err?.fileName || '';
+    const line = event?.lineno ?? err?.lineNumber ?? 0;
+    const column = event?.colno ?? err?.columnNumber ?? 0;
+    logger.error(`[global] 未捕获运行时异常: ${message}`, err || { message, source, line, column }, {
+      ...diagFieldsFromError(err),
+      errorCode: GLOBAL_ERROR_CODES.UNHANDLED_RUNTIME,
+      stage: baseStage,
+      correlationId: baseCid || undefined,
+      context: {
+        ...(diagFieldsFromError(err).context || {}),
+        source,
+        line,
+        column,
+        kind: 'window.error',
+      },
+      stack: typeof err?.stack === 'string' ? err.stack : undefined,
+    });
+  };
+
+  /** `unhandledrejection`：reason 可能不是 Error（字符串 / 任意值），形态必须兼容。 */
+  const onRejection = (event) => {
+    const reason = event?.reason;
+    const isErrorLike = reason && typeof reason === 'object';
+    const message = (isErrorLike ? (reason.message || reason.name) : String(reason)) || 'Unhandled rejection';
+    logger.error(`[global] 未处理的 Promise 拒绝: ${message}`, reason ?? null, {
+      ...diagFieldsFromError(isErrorLike ? reason : null),
+      errorCode: GLOBAL_ERROR_CODES.UNHANDLED_REJECTION,
+      stage: baseStage,
+      correlationId: baseCid || undefined,
+      context: {
+        ...(isErrorLike ? (diagFieldsFromError(reason).context || {}) : {}),
+        kind: 'unhandledrejection',
+      },
+      stack: isErrorLike && typeof reason.stack === 'string' ? reason.stack : undefined,
+    });
+  };
+
+  target.addEventListener('error', onError);
+  target.addEventListener('unhandledrejection', onRejection);
+
+  const uninstall = () => {
+    target.removeEventListener('error', onError);
+    target.removeEventListener('unhandledrejection', onRejection);
+    if (installedGlobalCapture && installedGlobalCapture.uninstall === uninstall) {
+      installedGlobalCapture = null;
+    }
+  };
+
+  installedGlobalCapture = { uninstall };
+  return uninstall;
+}
+
+/**
+ * 当前是否已安装全局捕获（供测试与自检断言「不重复安装」）。
+ * @returns {boolean}
+ */
+export function isGlobalErrorCaptureInstalled() {
+  return Boolean(installedGlobalCapture);
+}

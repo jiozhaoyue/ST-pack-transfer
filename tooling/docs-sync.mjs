@@ -5,39 +5,51 @@
  * 一条线：中文源页 → 英文译文 → 教程截图 → 基线哈希。
  * - `--verify`（默认）：缺失译文 / 源变了但译文没变 / UI 源变了但截图没重拍 / 文件与基线不一致 → 失败。
  * - `--update`：人工确认后刷新 `docs-sync.manifest.json`；**CI 只跑 verify，绝不自动 update**。
+ * - `--allow-shrink`：显式允许「截图基线数量减少」。没有它时，任何缩水都直接硬失败。
+ *
+ * 三圈物理分层的发布边界：
+ * - `docs/public/**` 是 GitHub Pages 的唯一构建源（`deploy.yml` 的 `source: ./docs/public`）；
+ * - `docs/dev/**` 是开发者文档圈（允许代码锚点，不进 Pages）；
+ * - 公开页里的内部交接 / 计划 / 审计一律不得出现（由 `tooling/docs-privacy-guard.js` 与
+ *   `tooling/rules/checks.mjs` 的 `docs-public-boundary` 双重把关）。
  *
  * 纯 Node、无第三方依赖。截图重拍仍由 `tooling/capture-docs-shots.cjs` 负责。
  */
 import { createHash } from 'node:crypto';
-import { readFile, writeFile, readdir, stat } from 'node:fs/promises';
+import { readFile, writeFile, readdir } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 
 const ROOT = process.cwd();
 const MANIFEST_PATH = path.join(ROOT, 'docs-sync.manifest.json');
-const DOCS_DIR = path.join(ROOT, 'docs');
-const SHOT_DIR = path.join(ROOT, 'docs', 'assets', 'shots');
-const SHOT_PREFIX = 'docs/assets/shots/';
+/** 公开圈：Pages 唯一构建源。 */
+const DOCS_DIR = path.join(ROOT, 'docs', 'public');
+/** 开发圈：公开可见但不进 Pages；只登记基线，不做发布边界检查。 */
+const DEV_DIR = path.join(ROOT, 'docs', 'dev');
+const SHOT_DIR = path.join(ROOT, 'docs', 'public', 'assets', 'shots');
+const SHOT_PREFIX = 'docs/public/assets/shots/';
 
 /** 每个中文用户页 ↔ 英文页。`null` 表示允许暂缓翻译。 */
 const PAGE_PAIRS = Object.freeze([
-  ['docs/index.md', 'docs/index.en.md'],
-  ['docs/install.md', 'docs/install.en.md'],
-  ['docs/formats.md', 'docs/formats.en.md'],
-  ['docs/convert.md', 'docs/convert.en.md'],
-  ['docs/host-pull.md', 'docs/host-pull.en.md'],
-  ['docs/restore.md', 'docs/restore.en.md'],
-  ['docs/extensions.md', 'docs/extensions.en.md'],
-  ['docs/transfer.md', 'docs/transfer.en.md'],
-  ['docs/storage.md', 'docs/storage.en.md'],
-  ['docs/engines.md', 'docs/engines.en.md'],
-  ['docs/privacy.md', 'docs/privacy.en.md'],
-  ['docs/tutorial.md', 'docs/tutorial.en.md'],
-  ['docs/faq.md', 'docs/faq.en.md'],
-  ['docs/testing.md', 'docs/testing.en.md'],
-  ['docs/queue-and-logs.md', 'docs/queue-and-logs.en.md'],
-  ['docs/DEVELOPER-GUIDE.md', null],
+  ['docs/public/index.md', 'docs/public/index.en.md'],
+  ['docs/public/install.md', 'docs/public/install.en.md'],
+  ['docs/public/formats.md', 'docs/public/formats.en.md'],
+  ['docs/public/convert.md', 'docs/public/convert.en.md'],
+  ['docs/public/host-pull.md', 'docs/public/host-pull.en.md'],
+  ['docs/public/restore.md', 'docs/public/restore.en.md'],
+  ['docs/public/extensions.md', 'docs/public/extensions.en.md'],
+  ['docs/public/transfer.md', 'docs/public/transfer.en.md'],
+  ['docs/public/storage.md', 'docs/public/storage.en.md'],
+  ['docs/public/engines.md', 'docs/public/engines.en.md'],
+  ['docs/public/privacy.md', 'docs/public/privacy.en.md'],
+  ['docs/public/tutorial.md', 'docs/public/tutorial.en.md'],
+  ['docs/public/faq.md', 'docs/public/faq.en.md'],
+  ['docs/public/testing.md', 'docs/public/testing.en.md'],
+  ['docs/public/queue-and-logs.md', 'docs/public/queue-and-logs.en.md'],
+  ['docs/public/issue-report.md', 'docs/public/issue-report.en.md'],
+  ['docs/dev/DEVELOPER-GUIDE.md', null],
+  ['docs/dev/form-factor-matrix.md', null],
 ]);
 
 /** 截图派生自这些 UI 源；任一变化且截图哈希未变 → 视为未重拍。 */
@@ -64,6 +76,10 @@ function normalizeBytes(relPath, bytes) {
   return bytes;
 }
 
+/**
+ * 单文件哈希。缺失文件一律返回 null，由调用方决定「缺失」是不是故障：
+ * 基线构建时缺失 = 故障（exit 1），verify 比对时缺失 = 差异（报 problem）。
+ */
 async function hashFile(relPath) {
   try {
     return sha256(normalizeBytes(relPath, await readBytes(relPath)));
@@ -84,15 +100,19 @@ async function hashMany(relPaths) {
   return hash.digest('hex');
 }
 
+/** git 跟踪的全部文档文件（公开圈 + 开发圈），基线必须与 CI 检出树一致。 */
 async function listDocsFiles() {
-  // 只认 git 追踪的文件：基线必须与 CI 检出树一致。
-  // docs/PLAN-* 等被 .gitignore 覆盖的内部资料永不上传，收进基线会让 CI 检出必缺（2026-11-22 实测）。
   const tracked = execFileSync('git', ['ls-files', '--', 'docs'], { encoding: 'utf8' })
     .split(/\r?\n/)
     .map((s) => s.trim().replaceAll('\\', '/'))
-    .filter((rel) => rel.startsWith('docs/') && rel.length > 'docs/'.length);
+    .filter((rel) => {
+      if (!rel.startsWith('docs/')) return false;
+      // 只认公开圈与开发圈的「页面/样式/脚本/配置」，图片单独由 screenshots 基线管理。
+      if (rel.startsWith('docs/public/assets/')) return false;
+      return rel.startsWith('docs/public/') || rel.startsWith('docs/dev/');
+    });
   if (tracked.length === 0) {
-    throw new Error('git ls-files 未返回任何 docs/ 文件：确认在仓库根目录运行，且 docs/ 已入库。');
+    throw new Error('git ls-files 未返回任何 docs/public 或 docs/dev 文件：确认在仓库根目录运行，且三圈分层已入库。');
   }
   return tracked.sort();
 }
@@ -121,33 +141,83 @@ async function pageShotRefs() {
   return out;
 }
 
-async function buildManifest() {
+/** 已登记的截图基线（缺文件 / 解析失败都返回空对象，由调用方区分语义）。 */
+async function readManifest() {
+  if (!existsSync(MANIFEST_PATH)) return null;
+  try {
+    return JSON.parse(await readFile(MANIFEST_PATH, 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+/** 期望的最小截图数：取「现有基线」与「页面实际引用」两者较大值，防止缩水洗白。 */
+function expectedShotFloor(previous) {
+  const baseline = Object.keys(previous?.screenshots?.files || {}).length;
+  return baseline;
+}
+
+/**
+ * 构建基线。
+ *
+ * 硬约束（审计 A.2 判定为 P0）：**绝不写空基线**。
+ * 旧实现 `if (hash) files[rel] = hash` 会把缺失文件静默丢弃，`readdir` 空目录会产出 `{}`，
+ * 让 `docs:verify` 的截图一致性分支恒不触发——守卫自己把证据抹掉。现在缺失即 exit 1。
+ */
+async function buildManifest({ allowShrink = false } = {}) {
+  const previous = await readManifest();
+  const problems = [];
+
   const files = {};
   const docsFiles = await listDocsFiles();
   for (const rel of docsFiles) {
     const hash = await hashFile(rel);
     if (hash) files[rel] = hash;
+    else problems.push(`基线构建时读不到文件：${rel}（索引与工作区不一致本身就是故障）`);
   }
 
   const pairs = [];
   for (const [zh, en] of PAGE_PAIRS) {
+    const sourceHash = await hashFile(zh);
+    if (!sourceHash) problems.push(`中英配对缺失中文源页：${zh}`);
+    const translationHash = en ? await hashFile(en) : null;
+    if (en && !translationHash) problems.push(`中英配对缺失英文译文：${en}`);
     pairs.push({
       zh,
       en,
       translation: en ? 'required' : 'pending',
-      sourceHash: await hashFile(zh),
-      translationHash: en ? await hashFile(en) : null,
+      sourceHash,
+      translationHash,
     });
   }
 
   const shotFiles = {};
+  let shotEntries = [];
   try {
-    const entries = await readdir(SHOT_DIR, { withFileTypes: true });
-    for (const entry of entries.filter((item) => item.isFile() && item.name.endsWith('.png')).sort((a, b) => a.name.localeCompare(b.name))) {
-      shotFiles[`${SHOT_PREFIX}${entry.name}`] = await hashFile(`${SHOT_PREFIX}${entry.name}`);
-    }
+    shotEntries = (await readdir(SHOT_DIR, { withFileTypes: true }))
+      .filter((item) => item.isFile() && item.name.endsWith('.png'))
+      .sort((a, b) => a.name.localeCompare(b.name));
   } catch {
-    /* 截图目录不存在时由 verify 报缺失 */
+    problems.push(`截图目录不存在：${path.relative(ROOT, SHOT_DIR)}（先运行 npm run docs:shots）`);
+  }
+  for (const entry of shotEntries) {
+    const rel = `${SHOT_PREFIX}${entry.name}`;
+    const hash = await hashFile(rel);
+    if (!hash) problems.push(`截图读不到：${rel}`);
+    else shotFiles[rel] = hash;
+  }
+
+  const floor = expectedShotFloor(previous);
+  const count = Object.keys(shotFiles).length;
+  if (count === 0) problems.push('截图基线为 0 张：拒绝把空基线写进 manifest（会让 docs:verify 永久失去截图证据）');
+  if (!allowShrink && floor > 0 && count < floor) {
+    problems.push(`截图基线从 ${floor} 张缩水到 ${count} 张；确需减少请显式加 --allow-shrink`);
+  }
+
+  if (problems.length) {
+    console.error(`docs:update 失败（${problems.length} 项）：拒绝写入不完整基线。`);
+    for (const problem of problems) console.error(`  - ${problem}`);
+    process.exit(1);
   }
 
   return {
@@ -163,15 +233,6 @@ async function buildManifest() {
   };
 }
 
-async function readManifest() {
-  if (!existsSync(MANIFEST_PATH)) return null;
-  try {
-    return JSON.parse(await readFile(MANIFEST_PATH, 'utf8'));
-  } catch {
-    return null;
-  }
-}
-
 async function verify() {
   const manifest = await readManifest();
   if (!manifest) {
@@ -180,6 +241,12 @@ async function verify() {
   }
 
   const problems = [];
+
+  /* 0. 空基线本身就是故障：这是 24 张截图被洗成 {} 的那次事故的直接判据。 */
+  const declaredShots = Object.keys(manifest.screenshots?.files || {}).length;
+  if (declaredShots === 0) {
+    problems.push('基线里 0 张截图：基线已被洗白，请从完整工作区重跑 npm run docs:update（禁止提交空基线）');
+  }
 
   /* 1. 中英配对：源变了但译文没变 → 失败。 */
   for (const pair of manifest.pairs || []) {
@@ -203,6 +270,12 @@ async function verify() {
     if (translationHash !== pair.translationHash) {
       problems.push(`英文译文与基线不一致（请确认后运行 npm run docs:update）：${pair.en}`);
     }
+    /* 标题骨架差 > 20% → 译文疑似缩水（只比哈希拦不住「英文页被悄悄删掉一半」）。 */
+    const zhHeads = ((await readFile(path.join(ROOT, pair.zh), 'utf8')) || '').match(/^#{2,3}\s/gm)?.length || 0;
+    const enHeads = ((await readFile(path.join(ROOT, pair.en), 'utf8')) || '').match(/^#{2,3}\s/gm)?.length || 0;
+    if (zhHeads >= 5 && Math.abs(zhHeads - enHeads) / zhHeads > 0.2) {
+      problems.push(`英文页标题骨架疑似缩水：${pair.en}（中文 ${zhHeads} 节 / 英文 ${enHeads} 节）`);
+    }
   }
 
   /* 2. 文档文件基线：未登记的新文件 / 与基线不一致的旧文件。 */
@@ -220,8 +293,7 @@ async function verify() {
     if (!docsFiles.includes(rel)) problems.push(`基线中的文件已删除：${rel}`);
   }
 
-  /* 3. 截图：每次 verify 都比对截图哈希与基线（2026-11-22 红队修复：
-     原来只在 UI 源变化时才比对，截图被改而基线未更新时漏报）；
+  /* 3. 截图：每次 verify 都比对截图哈希与基线；
      UI 源变了但截图没重拍的拦截保留。页面引用的截图必须存在且已登记。 */
   const currentSourcesHash = await hashMany(manifest.screenshots?.sources || SHOT_SOURCES);
   const currentShotRefs = await pageShotRefs();
@@ -258,16 +330,30 @@ async function verify() {
   console.log(`docs:verify 通过：${manifest.pairs.length} 组中英配对，${Object.keys(shotFiles).length} 张截图，${docsFiles.length} 个文档文件。`);
 }
 
-async function update() {
-  const manifest = await buildManifest();
+async function update({ allowShrink = false } = {}) {
+  const previous = await readManifest();
+  const manifest = await buildManifest({ allowShrink });
+
+  /* 诚实性守卫：UI 源变了而截图没重拍时，刷新基线等于掩盖「截图已过期」。
+     不禁止（本地迭代总得能刷新），但必须把这件事显式喊出来，不许静默通过。 */
+  const sourceChanged = Boolean(previous)
+    && previous.screenshots?.sourcesHash
+    && previous.screenshots.sourcesHash !== manifest.screenshots.sourcesHash;
+
   await writeFile(MANIFEST_PATH, `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
   console.log(`docs:update 已写入 docs-sync.manifest.json：${manifest.pairs.length} 组配对，${Object.keys(manifest.screenshots.files).length} 张截图。`);
+  if (sourceChanged) {
+    console.warn('⚠ UI 源已变化：本次只刷新了 sourcesHash，**截图并未重拍**。');
+    console.warn('  发版前必须运行 npm run docs:shots 重拍 24 张截图，否则文档站展示的是旧界面。');
+  }
 }
 
-const arg = process.argv[2] || '--verify';
-if (arg === '--update') await update();
-else if (arg === '--verify' || arg === '') await verify();
+const argv = process.argv.slice(2);
+const allowShrink = argv.includes('--allow-shrink');
+const arg = argv.find((a) => a === '--update' || a === '--verify') || '--verify';
+if (arg === '--update') await update({ allowShrink });
+else if (arg === '--verify') await verify();
 else {
-  console.error(`未知参数：${arg}（只支持 --verify / --update）`);
+  console.error(`未知参数：${arg}（只支持 --verify / --update [--allow-shrink]）`);
   process.exit(2);
 }

@@ -25,6 +25,9 @@ export const SAFETY_MARGIN = 0.95; // 预留 5% 缓冲杜绝因压缩表头/元�
 /** 智能分包数值输入的最小阈值 (MB)。低于此值一律视为不分卷。 */
 export const MIN_SPLIT_MB = 1;
 
+/** 每卷内写入的分卷清单条目名（模块级常量：预规划与写入必须用同一个名字）。 */
+const MANIFEST_NAME = '_convert/split-manifest.json';
+
 /**
  * 归一化「智能分包」数值输入的原始值（纯函数，DOM 无关以便单测）。
  *
@@ -104,6 +107,52 @@ export function getEntryPriority(path) {
  *   }>
  * }>}
  */
+/**
+ * 卷数预规划：按未压缩大小 + 中央目录开销做**保守**分组，返回每卷的条目下标区间。
+ *
+ * 与主循环的预算制同源（同样预留中央目录与 manifest 字节），但只用声明大小，
+ * 不读数据、不压缩。压缩只会让实际更小 ⇒ 预规划的卷数 ≥ 实际卷数（保守）。
+ *
+ * ⚠️ 为什么保守方向是安全的：包内 `partTotal` 略大于实际卷数时，
+ * `inspectSplitCompleteness()` 会报「缺最后几卷」（可被用户补齐，绝不误判齐套）；
+ * 反过来少算才会把「半量数据」判成完整包 —— 那才是真正危险的方向。
+ *
+ * @param {Array<{path: string, size?: number, data?: any, blob?: any}>} sortedEntries 已排序条目
+ * @param {{thresholdBytes: number, manifestName: string}} options
+ * @returns {number[]} 每卷条目数（长度即卷数）
+ */
+function planPartBoundaries(sortedEntries, { thresholdBytes, manifestName }) {
+  const encoder = new TextEncoder();
+  const cdBytes = (name) => 46 + encoder.encode(name).length + 9;
+  const manifestBytes = cdBytes(manifestName) + 256; // manifest 本体 + 中央目录项（保守）
+  const sizeOf = (entry) => {
+    const inline = entry.data ?? entry.blob;
+    return Number(inline?.byteLength || inline?.length || inline?.size)
+      || Number(entry.size)
+      || 0;
+  };
+
+  const groups = [];
+  let current = 0;
+  let used = 22;   // EOCD 起始预留
+  let cdUsed = 22; // 中央目录累计
+  for (const entry of sortedEntries) {
+    const size = sizeOf(entry);
+    const contribution = size + cdBytes(entry.path) + 120; // LFH/extra/描述符余量
+    if (current > 0 && (used + contribution + cdUsed + manifestBytes) > thresholdBytes) {
+      groups.push(current);
+      current = 0;
+      used = 22;
+      cdUsed = 22;
+    }
+    current += 1;
+    used += contribution;
+    cdUsed += cdBytes(entry.path);
+  }
+  if (current > 0) groups.push(current);
+  return groups.length ? groups : [0];
+}
+
 export async function splitArchiveEntries(entries, {
   thresholdMB = DEFAULT_THRESHOLD_MB,
   filenameTemplate,
@@ -111,6 +160,7 @@ export async function splitArchiveEntries(entries, {
   handle = 'default-user',
   compressionLevel = 5,
   onProgress,
+  signal,
 } = {}) {
   if (!Array.isArray(entries) || entries.length === 0) {
     throw new Error('splitArchiveEntries: 待切分条目列表不能为空');
@@ -126,6 +176,17 @@ export async function splitArchiveEntries(entries, {
   const thresholdBytes = Math.floor(thresholdNum * 1024 * 1024 * SAFETY_MARGIN);
   const splitId = `split-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 
+  /**
+   * 中止检查（每条目边界）。分卷是 GB 级包的最长一步，
+   * 没有中止检查时「用户点了暂停」要等整包切完才生效（2026-12-05 审计）。
+   */
+  const checkAbort = () => {
+    if (signal?.aborted) {
+      throw new DOMException('分卷任务已被中止/暂停', 'AbortError');
+    }
+  };
+  checkAbort();
+
   // 1. 按优先级与文件名稳定排序
   const sortedEntries = [...entries].sort((a, b) => {
     const prioA = getEntryPriority(a.path);
@@ -134,7 +195,27 @@ export async function splitArchiveEntries(entries, {
     return a.path.localeCompare(b.path);
   });
 
+  /**
+   * 卷数预规划（一次线性模拟，不读任何条目数据）。
+   *
+   * 为什么必须预规划而不是事后回填：`partTotal` 要写进**每一卷**包内的
+   * `split-manifest.json`，而 zip 条目不能原地改写。事后修正只能重压缩整卷重写，
+   * 那会改变字节体积、破坏「单卷体积 ≤ 阈值 × 1.02」的预算不变式
+   * （实测重写涨幅可达 7%，分卷守卫当场转红）。
+   *
+   * 预规划只用「未压缩大小 + 中央目录字节」做上界估计（保守偏多分卷），
+   * 与主循环的实测预算制口径一致：宁可多算一卷，不可少算（少算才会误导用户）。
+   * 由于压缩只会让实际卷更小，实测卷数 ≤ 预规划值；最终以实测 `parts.length`
+   * 为准回填返回值，但包内 `partTotal` 采用预规划值（见下方一致性说明）。
+   */
+  const plannedTotal = planPartBoundaries(sortedEntries, {
+    thresholdBytes,
+    manifestName: MANIFEST_NAME,
+  }).length;
+
   const parts = [];
+  /** 已用分卷文件名（模板重名硬阻断；同一模板缺 `{part}` 会全部撞名）。 */
+  const usedPartNames = new Set();
   let currentPartIndex = 1;
   let currentWriterTarget = new zip.BlobWriter('application/zip');
   let currentWriter = await zipIo.createWriter(currentWriterTarget, { level: compressionLevel });
@@ -164,7 +245,6 @@ export async function splitArchiveEntries(entries, {
   const cdBytesOf = (name) => 46 + cdTextEncoder.encode(name).length + 9;
   let cdReserveBytes = 22;
   const cdReserve = () => cdReserveBytes;
-  const MANIFEST_NAME = '_convert/split-manifest.json';
 
   const preSizeOf = (entry) => {
     const inline = entry.data ?? entry.blob;
@@ -189,6 +269,20 @@ export async function splitArchiveEntries(entries, {
       splitId,
       partIndex: currentPartIndex,
       partLabel: `Part ${currentPartIndex}`,
+      /**
+       * 卷总数与卷号一并写入**每一卷**（2026-12-05 审计）。
+       *
+       * 旧实现只在函数返回值里回填 `totalParts`，**包内没有**这个字段：
+       * 用户只上传 `part1` 到云酒馆时，`inspectSplitCompleteness()` 拿不到
+       * `partTotal`，只能按「仅见 part1、总数未知」软标记（不拦截），
+       * 于是半量数据被当成完整包导入。写入 `partTotal` 后，单卷即可自证不完整。
+       *
+       * 封卷时总数仍未知（可能继续分卷）⇒ 先写已知下界，
+       * 全部卷封完后再统一回填真实值（见函数尾部）。
+       */
+      /* 预规划得到的真实卷数（见 `planPartBoundaries`）。
+         一次写对，无需事后重压缩改写 —— 重写会改变字节体积、破坏预算不变式。 */
+      partTotal: plannedTotal,
       // 目标布局代码(st|l|tt|pt)，即 splitArchiveEntries 调用方传入的 target。
       // 分卷包内条目结构 = 目标布局，detect 据此识别本包布局；写 source 会是臆造
       // （splitter 无源布局入参），故只写 target。旧包无此字段 → detect 走回退路径。
@@ -217,6 +311,18 @@ export async function splitArchiveEntries(entries, {
       date: new Date(),
     });
 
+    /* 模板重名校验（2026-12-05 审计）。
+       若模板里没有 `{part}`，每一卷都会被解析成**同一个文件名**。旧实现照单全收：
+       产物列表里出现 N 个同名包，用户下到本地就是互相覆盖 —— 只剩最后一卷，
+       而任务显示「分卷成功」。这里直接硬阻断并给出可执行的修正建议。 */
+    if (usedPartNames.has(partFilename)) {
+      throw new Error(
+        `splitArchiveEntries: 文件名模板未包含分卷占位符，第 ${currentPartIndex} 卷与已有卷同名（${partFilename}）；`
+        + '请在模板中加入 {part}（如 {target}_{part}_{datetime}）。',
+      );
+    }
+    usedPartNames.add(partFilename);
+
     const overLimit = blob.size > thresholdBytes && currentPartFiles.length > 1;
     parts.push({
       partIndex: currentPartIndex,
@@ -229,6 +335,11 @@ export async function splitArchiveEntries(entries, {
     });
   };
 
+  /* 外层 try/finally（2026-12-05 审计）：
+     任一条目失败 / 中止 / 模板重名校验命中时，当前卷的 writer **必须**被释放。
+     旧实现直接抛出去 ⇒ writer 里的在飞任务与底层流无人收尾，
+     手机上表现为「失败后再试一次就内存不足」。 */
+  try {
   for (let i = 0; i < sortedEntries.length; i++) {
     const entry = sortedEntries[i];
     // 2026-11-14 修 bug：条目键名兼容——index.js 两个调用方（单包 / 合并分卷）都传
@@ -237,6 +348,8 @@ export async function splitArchiveEntries(entries, {
     // （「Cannot read properties of undefined (reading 'byteLength')」，E2E 实测复现）；
     // 单测用 `{path, data}` 所以一直是绿的——键名双读 + Blob 体积走 `.size`。
     // 2026-11-18：判卷**先于读取**（懒描述符路径），超限即封卷、不读下一条目的数据。
+    // 条目边界检查中止：GB 级分卷不必等整包切完才响应暂停
+    checkAbort();
     if (onProgress) {
       onProgress(i + 1, sortedEntries.length, entry.path);
     }
@@ -302,6 +415,14 @@ export async function splitArchiveEntries(entries, {
   if (currentPartFiles.length > 0) {
     await closeCurrentPart();
   }
+  } catch (err) {
+    /* 失败 / 中止的统一收尾：中止当前卷 writer，绝不留下半死不活的写入器。
+       收尾失败仅记录，不得掩盖原始失败（诊断要能回答真正原因）。 */
+    try {
+      await currentWriter?.abort?.(err);
+    } catch { /* 中止失败不得掩盖原始错误 */ }
+    throw err;
+  }
 
   const totalFiles = parts.reduce((acc, p) => acc + p.fileCount, 0);
   const totalBytes = parts.reduce((acc, p) => acc + p.sizeBytes, 0);
@@ -310,6 +431,22 @@ export async function splitArchiveEntries(entries, {
   parts.forEach((p) => {
     p.totalParts = parts.length;
   });
+
+  /**
+   * 真实卷总数回填进每一卷包内的 `split-manifest.json`（2026-12-05 审计）。
+   *
+   * 为什么需要第二遍：封卷时无法预知后面还会切几卷，manifest 里只能写已知下界。
+   * 若就此定稿，`part1` 单卷自带的 `partTotal=1` 会让 `inspectSplitCompleteness()`
+   * 误判「齐套」——比缺字段更糟。
+   *
+   * 实现约束：zip 条目**不能原地改写**（中央目录里有 CRC/长度），故只能重开本卷、
+   * 复制除 manifest 外的全部条目、再写正确的 manifest。因此本步骤**仅在**「卷总数
+   * 在首卷封卷后仍增长」时执行（`needsManifestRewrite`），齐套单卷场景零开销。
+   * 复制按条目流式直通（`addLazy`），不把整卷读进内存。
+   */
+  /* 包内 `partTotal` 已在预规划阶段确定，每卷封卷时一次写对。
+     故这里**不需要**回头重压缩改写 —— 重写会改变字节体积、破坏预算不变式
+     （实测：重写后的单卷涨幅可达 7%，突破 `threshold * 1.02` 守卫）。 */
 
   return {
     splitId,

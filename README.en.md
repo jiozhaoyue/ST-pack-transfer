@@ -2,6 +2,8 @@
 
 Move, convert, back up and restore data packs between **SillyTavern / Luker / TauriTavern / PureTavern**.
 
+> Restore is graded per host: **bulk restore only on Luker**; **SillyTavern has no bulk endpoint and uses per-category item restore**; TauriTavern / PureTavern expose no browser-reachable write endpoint and rely on the host's native import. See [Restore write-back](https://jiozhaoyue.github.io/ST-pack-transfer/docs/restore.en.html).
+
 Pure front end: inside a tavern it is a feature panel, and it also runs as a standalone web page with no backend of its own.
 
 [Online](https://jiozhaoyue.github.io/ST-pack-transfer/) · [Documentation](https://jiozhaoyue.github.io/ST-pack-transfer/docs/) · [GitHub](https://github.com/jiozhaoyue/ST-pack-transfer/)
@@ -25,7 +27,7 @@ All screenshots come from the tutorial demo mode and contain no real data.
 - **Git policy**: per extension, keep full history or manifest only; chart volume accounts for stripped content
 - **Luker engine conversion**: filesystem, PostgreSQL, MySQL and SQLite
 - **One-click auto backup**: manual trigger; automatically pulls from the host, converts and uploads to the cloud, then prunes old snapshots to the retention you set
-- **LAN transfer**: peer connections (pairing code / QR scan, persistent connection, bidirectional task queues) with a single-shot fallback mode
+- **LAN transfer**: peer connections (pairing code / QR scan, persistent connection, bidirectional task queues) with a single-shot fallback mode; **same L2 subnet only (no external STUN)** — both devices must share one router / Wi-Fi, and a router with AP isolation enabled hides them from each other
 - **Cloud channel**: S3 / WebDAV upload, listing and snapshot restore; credentials persist, nothing lost on reload
 - **Tutorial demo mode**: standalone placeholder data, zero real writes; "Skip" exits the demo and restores real data
 - **Storage inspector**: usage by category, drill down level by level
@@ -101,9 +103,16 @@ npm test                    # unit tests
 npm run verify:rules        # rule verification
 npm run check:css-scope     # CSS scope guard
 npm run check:dom-injection # DOM injection guard
+npm run check:dom-refs      # bidirectional DOM ref guard
 npm run check:i18n          # hardcoded-copy guard
 npm run docs:verify         # documentation sync check
 ```
+
+### Reliability & UI architecture highlights
+
+- **Dual-engine QR & photo fallback**: Native `BarcodeDetector` first with `jsQR` fallback; on non-HTTPS LAN URLs or camera-restricted environments, stays open and offers offline photo/album QR decoding.
+- **Split pre-flight & structured failure diagnostics**: Detects missing split parts before conversion when total/index metadata indicates missing volumes; surfaces stage, entry name, reason, and hint directly in the task queue.
+- **Decoupled mobile navigation & micro-strip bars**: Primary view switch and secondary transfer subbar use separate slots; queue rows resist flex clipping; bar charts shrink down to a `12px` color-preserving strip instead of vanishing.
 
 Architecture and change guidance: [docs/DEVELOPER-GUIDE.md](docs/DEVELOPER-GUIDE.md).
 

@@ -45,6 +45,7 @@ export const CONTROL_CONSUMERS = Object.freeze({
   'log-close': 'src/ui/workbench-view.js — 事件绑定 / 读取（log-close）',
   'log-copy': 'src/ui/workbench-view.js — 事件绑定 / 读取（log-copy）',
   'log-export': 'src/ui/workbench-view.js — 导出审计日志文件（log-export）',
+  'log-export-redacted': 'src/ui/workbench-view.js — 导出脱敏日志供反馈附送（log-export-redacted，复用 logger/issue-report 脱敏通道）',
   'settings-close': 'src/ui/workbench-view.js — 关闭设置视图（settings-close）',
   'settings-version': 'src/ui/workbench-view.js — 点击打开完整更新日志（openSettingsView 绑定 data-action=changelog）',
   'settings-cancel': 'src/ui/workbench-view.js — 放弃修改并返回工作台（settings-cancel）',
@@ -76,6 +77,15 @@ export const CONTROL_CONSUMERS = Object.freeze({
   'cloud-upload': 'src/ui/workbench-view.js — 上传侧栏当前选中的包（actions.backupSelectedToCloud mode=plain）',
   'cloud-backup-selected': 'src/ui/workbench-view.js — 把侧栏当前选中包按 full/set 模式备份到云端',
   'cloud-auto-backup': 'src/ui/workbench-view.js — 点击调用 actions.autoBackup（自动拉取→修剪→生成→上传→校验→按设置删除）',
+  /* 备份计划卡（2026-12-06）：每个**交互**控件都必须写明「谁读它的值」。
+     `bp-editor` / `bp-list` / `bp-open-note` 是容器与文本节点（非交互控件），
+     不在本表的管辖范围内，故不登记（登记反而会被判为僵尸条目）。 */
+  'bp-new': 'src/ui/workbench-view.js — 点击创建计划草稿（createBackupPlan）并展开编辑区',
+  'bp-name': 'src/ui/workbench-view.js — bp-save 读取计划名写入 createBackupPlan',
+  'bp-schedule-kind': 'src/ui/workbench-view.js — bp-save 读取 interval / daily 写入 schedule.kind',
+  'bp-every-min': 'src/ui/workbench-view.js — bp-save 读取间隔分钟并按 PLAN_LIMITS 夹取',
+  'bp-cancel': 'src/ui/workbench-view.js — 放弃草稿并收起编辑区',
+  'bp-save': 'src/ui/workbench-view.js — 归一化后调 actions.saveBackupPlan 持久化计划',
   'cloud-mode-select': 'src/ui/workbench-view.js — cloudConfigFromForm 读取备份方式（full / set）',
   'cloud-set-name': 'src/ui/workbench-view.js — cloudConfigFromForm 读取增量备份集名称',
   'cloud-retention': 'src/ui/workbench-view.js — cloudConfigFromForm 读取全量快照保留数',
@@ -118,6 +128,8 @@ export const CONTROL_CONSUMERS = Object.freeze({
   'lan-btn-copy-recv': 'src/ui/workbench-view.js — 读取 lan-recv-code 复制',
   'lan-btn-abandon': 'src/ui/workbench-view.js — 调 actions.lan.abandon',
   'lan-scan-cancel': 'src/ui/workbench-view.js — 停止相机并收起扫码区',
+  'lan-scan-pick-btn': 'src/ui/workbench-view.js — 触发扫码兜底：拍照或选图后交给 createLanScanController.pickImage()',
+  'lan-scan-file': 'src/ui/workbench-view.js — change 事件把图片交给 createLanScanController.acceptFile(file) 解码',
   'lan-peer-input': 'src/ui/workbench-view.js — 读取与展示对等互联码',
   'lan-peer-btn-generate': 'src/ui/workbench-view.js — 点击生成对等互联码',
   'lan-peer-btn-scan': 'src/ui/workbench-view.js — 点击开启摄像头扫码',

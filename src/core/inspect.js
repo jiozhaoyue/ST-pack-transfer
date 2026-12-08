@@ -1,42 +1,39 @@
 import { zipIo } from './zip-io.js';
 import { detectFromReader, LAYOUTS } from './detect.js';
+// 十六进制唯一真源：`codec-utils.js` 的查表实现（2026-12-06 审计 A-4 去重）。
+// 保留本地名 `bytesToHex` 以免改动调用点；语义与原逐字节 `padStart` 实现完全一致。
+import { toHex as bytesToHex } from './codec-utils.js';
 import * as zip from '../vendor/zip.js';
-import { ACTIONS, generatePlan } from './plan-preview.js';
 
-export const CATEGORIES = Object.freeze({
-  CHARACTERS: 'characters',
-  CHATS: 'chats',
-  LOREBOOKS: 'lorebooks',
-  PRESETS: 'presets',
-  SETTINGS: 'settings',
-  SECRETS: 'secrets',
-  ASSETS: 'assets',
-  EXTENSIONS: 'extensions',
-  GLOBAL_EXTENSIONS: 'globalExtensions',
-  VECTORS: 'vectors',
-
-  // 向后兼容别名
-  WORLDS: 'lorebooks',
-  AVATARS: 'assets',
-});
-
-export const CATEGORY_LABELS = Object.freeze({
-  [CATEGORIES.CHARACTERS]: '角色卡 (Characters)',
-  [CATEGORIES.CHATS]: '聊天记录 (Chats)',
-  [CATEGORIES.LOREBOOKS]: '世界书 (World Info)',
-  [CATEGORIES.PRESETS]: '预设配置 (Presets & Prompts)',
-  [CATEGORIES.SETTINGS]: '系统设置 (Settings)',
-  [CATEGORIES.SECRETS]: 'API 密钥 (Secrets)',
-  /* assets = **附件**（用户 2026-11-19 明令：不得叫成图片/素材）。
-     Luker 的 assets 下已按用途细分（bgm / ambient / blip / live2d / vrm / character / temp），
-     说明它是「附件桶」而非「图片桶」；图片只是其中一类。
-     细分类型（image / audio / video / document / model / database / archive /
-     other-binary / unknown）由体检与图表另行标注，不改这里的大类语义。 */
-  [CATEGORIES.ASSETS]: '附件 (Assets)',
-  [CATEGORIES.EXTENSIONS]: '用户扩展 (User Extensions)',
-  [CATEGORIES.GLOBAL_EXTENSIONS]: '第三方扩展 (3rd-party Extensions)',
-  [CATEGORIES.VECTORS]: '向量数据库 (Vectors)',
-});
+/**
+ * 类目常量与两个纯路径判据已下沉到 `categories.js`（纯数据 / 纯函数、零依赖）。
+ *
+ * 为什么必须这样做（2026-12-05 首次发现、2026-12-06 复核仍有 3 条环）：
+ * `inspect.js` 曾从 `plan-preview.js` 导入 `ACTIONS`/`generatePlan`，而
+ * `plan-preview.js` 依赖 `entry-planner.js`，`entry-planner.js` 又回导本文件的
+ * `CATEGORIES`/`categoryOfHubPath`/`isBackupChatOrSnapshot`：
+ *
+ *   inspect → plan-preview
+ *   transform → inspect → plan-preview
+ *   inspect → plan-preview → entry-planner → inspect
+ *
+ * 环形成后常量在初始化阶段为 `undefined`（实测
+ * `TypeError: Cannot read properties of undefined (reading 'LOREBOOKS')`），
+ * 整条转换链路加载即崩。单纯「把常量抽到环外」只解决了数据，**动作枚举与
+ * 计划函数仍在环上**，所以本次把最后一条边也切断：`inspect.js` 不再静态依赖
+ * `plan-preview.js`，改为由调用方通过 `opts.generatePlan` /
+ * `opts.actions` **注入**（`index.js` 已同时持有两者，接线一行即可）。
+ *
+ * 不采用 `await import()` 懒加载的原因：离线单文件产物用
+ * `inlineDynamicImports` 打成 IIFE，动态导入会带来代码分割 / chunk 时序风险，
+ * 而依赖注入零构建影响。
+ *
+ * `test/no-core-cycles.test.js` 用 DFS 静态扫描守卫这条边不得回归。
+ */
+export { CATEGORIES, CATEGORY_LABELS, categoryOfHubPath, isBackupChatOrSnapshot } from './categories.js';
+// 本文件内部也要用（`categoryOfEntry` / `CATEGORY_LABELS` 等），故单独导入一份。
+// 再导出与具名导入可以并存，且都指向同一份定义。
+import { CATEGORIES, CATEGORY_LABELS, categoryOfHubPath, isBackupChatOrSnapshot } from './categories.js';
 
 /* ============================================================================
  * 附件细分（attachment subkind）—— 新增的独立层
@@ -266,144 +263,6 @@ const TT_THIRD_PARTY_PREFIX = 'data/extensions/third-party/';
 const TT_SOURCES_PREFIX = 'data/_tauritavern/extension-sources/';
 
 /**
- * 判断指定 hub 路径所属的业务类目 (对齐 ST / Luker 10 大标准备份项)
- * @param {string} hubPath
- * @returns {string|null}
- */
-export function categoryOfHubPath(hubPath) {
-  if (hubPath === 'secrets.json') return CATEGORIES.SECRETS;
-  if (
-    hubPath === 'settings.json'
-    || hubPath === 'tauritavern-settings.json'
-    || hubPath === 'stats.json'
-    || hubPath === 'macros.json'
-    || hubPath === 'user_data.json'
-    || hubPath.startsWith('backups/')
-    || hubPath === 'backups'
-  ) {
-    return CATEGORIES.SETTINGS;
-  }
-  if (hubPath.startsWith('characters/') || hubPath === 'characters') return CATEGORIES.CHARACTERS;
-  if (
-    hubPath.startsWith('chats/')
-    || hubPath === 'chats'
-    || hubPath.startsWith('groups/')
-    || hubPath === 'groups'
-    || hubPath.startsWith('group chats/')
-    || hubPath === 'group chats'
-  ) {
-    return CATEGORIES.CHATS;
-  }
-  if (hubPath.startsWith('worlds/') || hubPath === 'worlds') return CATEGORIES.LOREBOOKS;
-  if (
-    hubPath.startsWith('OpenAI Settings/')
-    || hubPath.startsWith('NovelAI Settings/')
-    || hubPath.startsWith('presets/')
-    || hubPath.startsWith('instruct/')
-    || hubPath.startsWith('context/')
-    || hubPath.startsWith('sysprompt/')
-    || hubPath.startsWith('reasoning/')
-    || hubPath.startsWith('themes/')
-    || hubPath.startsWith('movingUI/')
-    || hubPath.startsWith('QuickReplies/')
-    || hubPath.startsWith('quick-replies/')
-    || hubPath.startsWith('quick_replies/')
-    || hubPath.startsWith('textgen_presets/')
-    || hubPath.startsWith('regex/')
-    || hubPath.startsWith('regex_scripts/')
-    || hubPath === 'custom_styles.css'
-    || hubPath === 'custom.css'
-  ) {
-    return CATEGORIES.PRESETS;
-  }
-  if (
-    hubPath.startsWith('User Avatars/')
-    || hubPath === 'User Avatars'
-    || hubPath.startsWith('backgrounds/')
-    || hubPath === 'backgrounds'
-    || hubPath.startsWith('assets/')
-    || hubPath === 'assets'
-    || hubPath.startsWith('user/')
-    || hubPath === 'user'
-    || hubPath.startsWith('expressions/')
-    || hubPath.startsWith('expression/')
-    || hubPath.startsWith('default_expressions/')
-    || hubPath.startsWith('sprites/')
-    || hubPath.startsWith('speech/')
-    || hubPath.startsWith('audio/')
-    || hubPath.startsWith('sounds/')
-    || hubPath.startsWith('voice/')
-  ) {
-    return CATEGORIES.ASSETS;
-  }
-  if (
-    hubPath.startsWith('extensions/third-party/')
-    || hubPath.startsWith('_tauritavern/extension-sources/')
-    || hubPath.startsWith('public/scripts/extensions/third-party/')
-  ) {
-    return CATEGORIES.GLOBAL_EXTENSIONS;
-  }
-  if (
-    hubPath.startsWith('extensions/')
-    || hubPath === 'extensions'
-    || hubPath.startsWith('scripts/')
-  ) {
-    return CATEGORIES.EXTENSIONS;
-  }
-  if (hubPath.startsWith('vectors/') || hubPath === 'vectors') {
-    return CATEGORIES.VECTORS;
-  }
-  return null;
-}
-
-/**
- * 判断指定路径是否属于历史备份快照或聊天备份文件
- * 涵盖：
- * 1. backups/ 或包含 backups/ 目录
- * 2. chats/ 或 group chats/ 下带备份特征的文件 (_backup, backup_, .bak, (backup), [backup])
- * @param {string} filePath
- * @returns {boolean}
- */
-export function isBackupChatOrSnapshot(filePath) {
-  if (!filePath || typeof filePath !== 'string') return false;
-  const norm = filePath.replace(/\\/g, '/');
-
-  // 1. 系统/用户级 backups 快照目录
-  if (
-    norm.startsWith('backups/')
-    || norm === 'backups'
-    || norm.includes('/backups/')
-  ) {
-    return true;
-  }
-
-  // 2. 聊天目录内的备份文件
-  const isChatPath = norm.startsWith('chats/')
-    || norm.includes('/chats/')
-    || norm.startsWith('groups/')
-    || norm.includes('/groups/')
-    || norm.startsWith('group chats/')
-    || norm.includes('/group chats/');
-
-  if (isChatPath) {
-    const filename = norm.split('/').pop() || '';
-    if (
-      /(?:^|[._\-\s])backup(?:[._\-\s]|$)/i.test(filename)
-      || /_backup/i.test(filename)
-      || /backup_/i.test(filename)
-      || /\.bak$/i.test(filename)
-      || /\.backup$/i.test(filename)
-      || /\(backup\)/i.test(filename)
-      || /\[backup\]/i.test(filename)
-    ) {
-      return true;
-    }
-  }
-
-  return false;
-}
-
-/**
  * 从原始 zip 条目名与所属布局识别类目
  * @param {string} entryName
  * @param {string} layout
@@ -549,10 +408,6 @@ const EOCD_LEN = 22;
 const EOCD_WINDOW = 65557;
 const SAMPLE_LIMIT = 20;
 
-function bytesToHex(bytes) {
-  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
-}
-
 function atSig(bytes, i, sig) {
   return bytes[i] === sig[0] && bytes[i + 1] === sig[1]
     && bytes[i + 2] === sig[2] && bytes[i + 3] === sig[3];
@@ -660,8 +515,25 @@ function applyVerdict(report, code) {
 
 /**
  * 离线包体检：A+B+C+D+E 五层
+ *
+ * E 层（可转换性）依赖 `plan-preview.js` 的 `generatePlan` / `ACTIONS`。为避免
+ * `inspect → plan-preview → entry-planner → inspect` 圆形依赖，这里**不静态导入**
+ * 规划器，改由调用方注入（见文件头注释与 `test/no-core-cycles.test.js`）：
+ *
+ * ```js
+ * import { generatePlan, ACTIONS } from './plan-preview.js';
+ * inspectPackage(blob, { targetLayout, generatePlan, actions: ACTIONS });
+ * ```
+ *
+ * 未注入时的行为是**显式降级**，不是静默成功：
+ * `report.convertible = { planOk:false, reason:'未注入规划器(plan-preview.generatePlan)' }`，
+ * 且 E 层结论**不参与**主 verdict 升级——`ALL_DROPPED` 只会由真正的计划得出，
+ * 不会因为「没跑规划器」被误判成「全部丢弃」。
+ *
  * @param {Blob|File} blob
- * @param {{targetLayout?: 'st'|'l'|'tt'|'pt'}} [opts]
+ * @param {{targetLayout?: 'st'|'l'|'tt'|'pt',
+ *   generatePlan?: (blob: Blob|File, target: string) => Promise<object>,
+ *   actions?: Record<string, string>}} [opts]
  * @returns {Promise<InspectReport>}
  */
 export async function inspectPackage(blob, opts = {}) {
@@ -821,39 +693,55 @@ export async function inspectPackage(blob, opts = {}) {
     isEmpty,
   };
 
-  // E 层：可转换性（generatePlan 独立扫描，不解压大文件）
+  // E 层：可转换性（规划器由调用方注入，本文件不静态依赖 plan-preview）
   const target = TARGET_MAP[opts.targetLayout] || 'st';
   try {
     await reader.close();
   } catch { /* 忽略关闭异常 */ }
-  let plan;
-  try {
-    plan = await generatePlan(blob, target);
-    let selectedEntries = 0;
-    let sourceOut = 0;
-    for (const cat of Object.values(plan.categories || {})) {
-      for (const item of (cat.items || [])) {
-        if (!item.selected) continue;
-        selectedEntries += 1;
-        if (item.action !== ACTIONS.SYNTHESIZE) sourceOut += 1;
+  const generatePlan = typeof opts.generatePlan === 'function' ? opts.generatePlan : null;
+  const synthesizedAction = opts.actions && typeof opts.actions.SYNTHESIZE === 'string'
+    ? opts.actions.SYNTHESIZE
+    : 'SYNTHESIZE';
+  if (!generatePlan) {
+    /* 显式降级：E 层没跑就是没跑，不伪装成「可转换」也不伪装成「全部丢弃」。
+       主 verdict 不受影响（下方 allDropped 分支要求 planOk===true）。 */
+    report.convertible = {
+      planOk: false,
+      sourceEntries: 0,
+      selectedEntries: 0,
+      outputEntries: 0,
+      allDropped: false,
+      reason: '未注入规划器(plan-preview.generatePlan)，E 层可转换性未评估',
+    };
+  } else {
+    try {
+      const plan = await generatePlan(blob, target);
+      let selectedEntries = 0;
+      let sourceOut = 0;
+      for (const cat of Object.values(plan.categories || {})) {
+        for (const item of (cat.items || [])) {
+          if (!item.selected) continue;
+          selectedEntries += 1;
+          if (item.action !== synthesizedAction) sourceOut += 1;
+        }
       }
+      const allDropped = sourceOut === 0 && plan.totalSourceFiles > 0;
+      report.convertible = {
+        planOk: true,
+        sourceEntries: plan.totalSourceFiles,
+        selectedEntries,
+        outputEntries: plan.expectedOutputFiles,
+        allDropped,
+        reason: allDropped ? '所有源条目都会被丢弃' : '',
+      };
+      if (allDropped) report.warnings.push('所有源条目都会被丢弃，转换后没有可导入内容');
+    } catch (err) {
+      report.convertible = {
+        planOk: false, sourceEntries: 0, selectedEntries: 0, outputEntries: 0,
+        allDropped: false, reason: err?.message || String(err),
+      };
+      report.warnings.push(`生成转换计划失败：${err?.message || err}`);
     }
-    const allDropped = sourceOut === 0 && plan.totalSourceFiles > 0;
-    report.convertible = {
-      planOk: true,
-      sourceEntries: plan.totalSourceFiles,
-      selectedEntries,
-      outputEntries: plan.expectedOutputFiles,
-      allDropped,
-      reason: allDropped ? '所有源条目都会被丢弃' : '',
-    };
-    if (allDropped) report.warnings.push('所有源条目都会被丢弃，转换后没有可导入内容');
-  } catch (err) {
-    report.convertible = {
-      planOk: false, sourceEntries: 0, selectedEntries: 0, outputEntries: 0,
-      allDropped: false, reason: err?.message || String(err),
-    };
-    report.warnings.push(`生成转换计划失败：${err?.message || err}`);
   }
 
   // ---- 结论映射（取最严重者）----

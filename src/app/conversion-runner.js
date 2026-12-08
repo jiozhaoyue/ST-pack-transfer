@@ -101,6 +101,38 @@ export function createConversionRunner({
   let paused = null;
   /** @type {{taskId:string,taskManager:object,state:'running'|'paused'}|null} */
   let current = null;
+  /**
+   * 最近一次进度回调节点（条目名 / 第几条 / 总条数 / 百分比）。
+   *
+   * 为什么要记：Worker 崩溃（OOM、脚本异常、`messageerror`）时异常里**没有**条目信息，
+   * 若不在主线程留一份「最后处理到哪」，用户只能看到「转换失败，详见日志」。
+   * @type {{file:string,current:number,total:number,pct:number,at:number}|null}
+   */
+  let lastActive = null;
+  /**
+   * 每个任务一条**收尾串行链**。
+   *
+   * 竞态现场（2026-12-06）：暂停后 Worker 进入 30 秒协作式收尾窗口，`onPaused` 正在写
+   * OPFS 半成品；此时用户再点「中止」，`abort()` 会立刻删除同名半成品。
+   * 两条路径都写同一个文件 ⇒ 删除可能先完成、写入后完成 ⇒ **中止后残留半成品**，
+   * 下次续传会拿它拼出一个「用户已放弃」的包。
+   * 故：暂停收尾与中止清理对同一 taskId 必须互斥且**按入口顺序**执行（后到者等前者）。
+   * @type {Map<string, Promise<void>>}
+   */
+  const settleChains = new Map();
+
+  /** 把收尾动作排进该任务的串行链；前序失败不阻断后续（错误各自在调用点处理）。 */
+  function enqueueSettle(taskId, action) {
+    const prev = settleChains.get(taskId) || Promise.resolve();
+    const run = prev.then(action, action);
+    const tail = run.catch(() => {});
+    settleChains.set(taskId, tail);
+    // 链尾完成后清理登记，避免长会话里按 taskId 累积（历史任务 id 不会复用）。
+    tail.then(() => {
+      if (settleChains.get(taskId) === tail) settleChains.delete(taskId);
+    });
+    return run;
+  }
 
   const opfsTmpHandle = opfs.tmpHandle;
   const opfsHandleToFile = opfs.handleToFile;
@@ -173,6 +205,7 @@ export function createConversionRunner({
     }
 
     current = { taskId, pkgId: pkg?.id || '', target, name: label, state: 'running' };
+    lastActive = null;
     view?.setTask?.({ state: 'running', label });
 
     try {
@@ -188,16 +221,22 @@ export function createConversionRunner({
         },
         onProgress: (currentCount, total, filename, crc32) => {
           trackProgress(currentCount, total, filename, crc32);
-          const pct = total > 0
-            ? pctBase + Math.round((currentCount / total) * pctSpan)
-            : pctBase;
-          view?.setProgress?.(pct, t('progress.convertingN', {
+          // 主线程留一份「最后处理到哪」：Worker 崩溃/超时时异常里没有条目信息，
+          // 只能靠这里还原现场（2026-12-06 接线，此前 lastActive 声明后从未赋值）。
+          lastActive = {
+            file: filename || '',
+            current: Number(currentCount) || 0,
+            total: Number(total) || 0,
+            pct: total > 0 ? pctBase + Math.round((currentCount / total) * pctSpan) : pctBase,
+            at: now(),
+          };
+          view?.setProgress?.(lastActive.pct, t('progress.convertingN', {
             current: currentCount,
             total,
             file: filename ? ` · ${filename}` : '',
           }));
         },
-        onPaused: async ({ partialBlob, manifest, partialError }) => persistPartial({
+        onPaused: async ({ partialBlob, manifest, partialError }) => enqueueSettle(taskId, () => persistPartial({
           partialBlob,
           manifest,
           partialError,
@@ -215,7 +254,7 @@ export function createConversionRunner({
             sourcePkgId: pkg?.id || '',
             sourceName: label,
           }),
-        }),
+        })),
       });
 
       await taskManager.complete(taskId);
@@ -229,6 +268,10 @@ export function createConversionRunner({
       const record = readRecord(taskManager, taskId);
       const exit = convertExitForAbort({ err, record });
       if (exit.action === 'paused') {
+        // ⚠️ 必须等收尾链落地再返回：调用方拿到 `{paused:true}` 后会立刻写暂停标记并允许用户点续传，
+        // 若半成品还在写（大包 OPFS 写入可达数秒），续传会读到**不完整的 zip** ⇒ 台账判空 ⇒ 整包重做
+        // （功能不坏但白写），极端情况下以损坏半成品作 appendFrom。
+        await enqueueSettle(taskId, async () => {});
         const marker = { taskId, pkgId: pkg?.id || '', target, name: label, at: now() };
         paused = marker;
         writePausedMarker(marker, storage);
@@ -239,8 +282,11 @@ export function createConversionRunner({
         return { paused: true };
       }
       if (exit.action === 'aborted') {
-        await taskManager.abort(taskId).catch?.(() => {});
-        cleanupPartial(partial.name);
+        // 先等暂停收尾落地，再删半成品：反过来的话「删除」可能先完成、写入后完成 ⇒ 中止后残留半成品。
+        await enqueueSettle(taskId, async () => {
+          await taskManager.abort(taskId).catch?.(() => {});
+          cleanupPartial(partial.name);
+        });
         clearPausedMarker(storage);
         paused = null;
         current = null;
@@ -248,6 +294,14 @@ export function createConversionRunner({
         view?.setProgress?.(0, t('progress.aborted'));
         logger?.info?.(t('log.taskAborted'));
         return { aborted: true };
+      }
+      // Worker 崩溃（OOM / 脚本异常 / messageerror）：异常本身不带条目信息，
+      // 用最后一次 onProgress 补齐 entryName 与阶段，让队列诊断能指出「崩在哪个条目」。
+      if (err && typeof err === 'object' && err.code === 'WORKER_CRASH' && lastActive?.file) {
+        err.entryName = err.entryName || lastActive.file;
+        err.lastProgress = { ...lastActive };
+        logger?.warn?.(`[转换] Worker 崩溃时最后处理条目：${lastActive.file}`
+          + `（${lastActive.current}/${lastActive.total}，约 ${lastActive.pct}%）`);
       }
       current = null;
       paused = null;
@@ -257,6 +311,8 @@ export function createConversionRunner({
         try { await taskManager.fail(taskId); } catch { /* 状态机失败不改写原始错误 */ }
       }
       throw err;
+    } finally {
+      lastActive = null;
     }
   }
 
@@ -280,6 +336,8 @@ export function createConversionRunner({
     convert,
     getPaused: () => paused,
     getCurrent: () => current,
+    /** 最近一次进度节点（崩溃诊断/排障用，只读快照）。 */
+    getLastActive: () => (lastActive ? { ...lastActive } : null),
     /** 暂停当前任务；返回是否真的触发了暂停。 */
     async pause() {
       if (!current || current.state !== 'running') return false;
@@ -299,7 +357,11 @@ export function createConversionRunner({
       const wasPaused = current.state === 'paused';
       const ok = await taskManager.abort(taskId);
       if (wasPaused) {
-        cleanupPartial(partialNameFor(taskId));
+        // 已暂停的任务没有在途收尾（暂停时已把 persistPartial 排进串行链并完成），
+        // 这里仍走同一条链，保证「写半成品」与「删半成品」永远不交叉。
+        await enqueueSettle(taskId, async () => {
+          cleanupPartial(partialNameFor(taskId));
+        });
         clearPausedMarker(storage);
         paused = null;
         current = null;

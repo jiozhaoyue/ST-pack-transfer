@@ -78,6 +78,14 @@ jobs:
       - name: Docs privacy guard
         run: npm run check:docs-privacy
 
+      # 三圈物理分层的闸门（2026-12-06）：公开圈与 KB 真源、搜索索引必须零漂移。
+      # 这一步放在 Jekyll 构建之前——副本漂移时宁可让发布红，也不要发出过期内容。
+      - name: Docs KB data in sync
+        run: node tooling/docs-kb-sync.mjs --check
+
+      - name: Docs search index in sync
+        run: node tooling/docs-search-index.mjs --check
+
       - name: Docs sync verify
         run: npm run docs:verify
 
@@ -86,10 +94,14 @@ jobs:
 
       # 文档站：纯 markdown + Jekyll（GitHub Pages 官方构建器），零手写前端。
       # 产物合并到 dist/docs，与插件 Web 版同站共存：/ 是插件，/docs/ 是文档。
+      #
+      # 三圈物理分层（2026-12-06 主人明令）：**构建源必须是 ./docs/public**。
+      # 这条一改，任何误放进 docs/ 根或 docs/dev/ 的文件物理上进不了 Pages——
+      # 只靠 gitignore 与守卫白名单都已被证明会漏（HANDOFF 曾被公开发布的事故）。
       - name: Build docs (Jekyll)
         uses: actions/jekyll-build-pages@v1
         with:
-          source: ./docs
+          source: ./docs/public
           destination: ./_site_docs
 
       - name: Merge docs into site

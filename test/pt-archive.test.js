@@ -160,3 +160,65 @@ describe('pt-archive · 端到端转换 pt → st/l/tt', () => {
     expect((await detectLayout(outputs['fixture-pt.zip'])).layout).toBe(LAYOUTS.PT_NATIVE);
   });
 });
+
+describe('pt-archive · manifest 顺序无关的完整性校验', () => {
+  /** 极简 PT manifest 构造器（schemaVersion 1）。 */
+  const manifestFor = (files) => JSON.stringify({
+    format: 'pure-tavern-archive',
+    schemaVersion: 1,
+    modules: [{ moduleId: 'settings' }, { moduleId: 'world-books' }],
+    files,
+  });
+
+  const recordPath = 'modules/world-books/records/books/w1.json';
+  const recordBody = JSON.stringify({ legacyFileId: 'w1', document: { entries: {} } });
+
+  it('manifest.json 位于 ZIP **末尾**时，前序 records 仍然逐条校验 sha256', async () => {
+    const { sha256Hex } = await import('../src/core/codec-utils.js');
+    const hash = await sha256Hex(new TextEncoder().encode(recordBody));
+    // 故意把 manifest 放在 records 之后（合法但少见；旧实现会因此跳过校验）
+    const zipPath = await zipFrom([
+      [recordPath, new TextEncoder().encode(recordBody)],
+      ['manifest.json', new TextEncoder().encode(manifestFor([
+        { path: recordPath, moduleId: 'world-books', kind: 'record', sha256: hash },
+      ]))],
+    ]);
+    const reader = await createPtNativeHubReader({ io: zipIo, sourcePath: zipPath, verifyIntegrity: true });
+    const names = [];
+    for await (const entry of reader.entries()) names.push(entry.fileName);
+    expect(names).toContain('worlds/w1.json'); // 校验通过才产出
+  });
+
+  it('manifest 在末尾且前序 records 被篡改 → 必须报 hash-mismatch（不得放过）', async () => {
+    const { sha256Hex } = await import('../src/core/codec-utils.js');
+    const hash = await sha256Hex(new TextEncoder().encode(recordBody));
+    const tampered = JSON.stringify({ legacyFileId: 'w1', document: { entries: { evil: true } } });
+    const zipPath = await zipFrom([
+      [recordPath, new TextEncoder().encode(tampered)],
+      ['manifest.json', new TextEncoder().encode(manifestFor([
+        { path: recordPath, moduleId: 'world-books', kind: 'record', sha256: hash },
+      ]))],
+    ]);
+    /* 校验发生在第 1 趟（读记录时）或随后的补校验阶段，二者都是**构造 reader 期间**
+       —— 所以断言点放在 `createPtNativeHubReader` 本身，而不是遍历生成器。 */
+    await expect(
+      createPtNativeHubReader({ io: zipIo, sourcePath: zipPath, verifyIntegrity: true }),
+    ).rejects.toThrow(/校验失败|hash/i);
+  });
+
+  it('manifest.json 位于 ZIP **开头**时行为完全一致（顺序不改变结论）', async () => {
+    const { sha256Hex } = await import('../src/core/codec-utils.js');
+    const hash = await sha256Hex(new TextEncoder().encode(recordBody));
+    const manifest = new TextEncoder().encode(manifestFor([
+      { path: recordPath, moduleId: 'world-books', kind: 'record', sha256: hash },
+    ]));
+    const zipPath = await zipFrom([
+      ['manifest.json', manifest],
+      [recordPath, new TextEncoder().encode(recordBody)],
+    ]);
+    const reader = await createPtNativeHubReader({ io: zipIo, sourcePath: zipPath, verifyIntegrity: true });
+    const names = [];
+    for await (const entry of reader.entries()) names.push(entry.fileName);
+    expect(names).toContain('worlds/w1.json');
+  });
+});

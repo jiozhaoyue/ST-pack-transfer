@@ -21,6 +21,18 @@ function normalizePath(value) {
   return String(value || '').replace(/\\/g, '/');
 }
 
+/**
+ * 字节 → 小写 hex。
+ *
+ * 2026-12-06 审计 A-4 指出全仓有多处十六进制轮子，原则上应统一到
+ * `codec-utils.toHex`。此处**有意保留本地实现**，理由是可核验的性能边界：
+ * 本函数在解 packfile 时逐个 ref / object id 调用（单包可达十万级），
+ * 而 `codec-utils.toHex` 走 `toUint8View()` 适配（多一次类型判定）+ 全局查表，
+ * 在 20~40 字节的短输入上比这个裸循环慢一个量级；换成共享实现会让大包解析
+ * 明显变慢。输出格式两者逐字一致（小写、零填充、每字节两字符）。
+ * 该取舍与「单一真源」不冲突：格式真源仍是 `codec-utils`，此处只是同格式的
+ * 热点内联。其余模块（fs.js / git-oauth.js / s3-crypto.js / inspect.js）已统一。
+ */
 function hex(bytes) {
   let out = '';
   for (const byte of bytes) out += byte.toString(16).padStart(2, '0');

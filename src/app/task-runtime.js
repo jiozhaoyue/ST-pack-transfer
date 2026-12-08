@@ -9,6 +9,8 @@ import { logger } from '../core/logger.js';
 import { TASK_STATES } from '../core/task-manager.js';
 import { supportsOpfs, opfsTmpHandle, getRestoreProbe } from '../ui/host-bridge.js';
 import { getChatStoreProbe } from '../ui/chat-store-bridge.js';
+/* 运行器层文案统一走 i18n（2026-12-08 守卫扩到 src/app/**）。 */
+import { t } from '../i18n/index.js';
 
 export const TASK_KINDS = Object.freeze({
   FETCH: 'fetch',
@@ -225,7 +227,8 @@ export function createCheckpointThrottle(onCheckpoint, doneEntries, {
  */
 export function resumedNote(report) {
   const n = report?.totals?.resumed ?? 0;
-  return n > 0 ? `（沿用断点跳过 ${n} 项）` : '';
+  // 文案唯一来源是 locale（E2E 断言「沿用断点」字样，故 key 内容必须含该词）。
+  return n > 0 ? `（${t('app.runner.resumeReused', { n })}）` : '';
 }
 
 /* ────────────────── 转换收尾出口的判定（单一入口） ────────────────── */
@@ -335,8 +338,10 @@ export function batchResumeVerdict({ expectedOutputs, productsPresent }) {
   if (expectedOutputs === productsPresent) return { valid: true, reason: '' };
   return {
     valid: false,
-    reason: `断点记 ${expectedOutputs} 个已完成产物，内存队列里只有 ${productsPresent} 个`
-      + '（产物已不在内存：可能被移除，或页面已重载过）',
+    // 两个数字必须都在原因里（调用方据此向用户说清「差多少」），
+    // 建议单独成句，避免把两条信息挤进一句长句（G-16）。
+    reason: `${t('app.runner.resumeMismatch', { expected: expectedOutputs, present: productsPresent })}`
+      + `（${t('app.runner.resumeMismatchHint')}）`,
   };
 }
 

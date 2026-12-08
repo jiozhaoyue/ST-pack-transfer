@@ -26,7 +26,14 @@ export const STAGE_LABELS = Object.freeze({
 
 const STAGE_ORDER = Object.freeze(Object.values(STAGE_LABELS));
 
-/** 毫秒 → 人类可读（`<1s` 用 ms，否则用两位小数的秒）。 */
+/**
+ * 毫秒 → 人类可读（`<1s` 用 ms，否则用两位小数的秒）。
+ *
+ * ⚠️ 与 `format-model.formatDuration` 的**刻意差异**（2026-12-08 去重审计结论）：
+ * 本函数服务于「分段计时读数表」，要的是**可对比的精度**（`812ms` / `1.23s`），
+ * 便于按毫秒比对各阶段；而 `formatDuration` 面向用户时长文案（`1分23秒`）。
+ * 两者语义不同、受众不同，合并会让计时读数失去精度，故保留并显式标注差异。
+ */
 function formatDuration(ms) {
   return ms < 1000 ? `${Math.round(ms)}ms` : `${(ms / 1000).toFixed(2)}s`;
 }

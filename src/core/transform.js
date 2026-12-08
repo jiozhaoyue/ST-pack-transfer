@@ -6,12 +6,12 @@ import { zipIo } from './zip-io.js';
 import { planEngineConversion } from './engine-bridge.js';
 import { loadSqlJs } from './sqlite-init.js';
 import { logger } from './logger.js';
-import { CATEGORIES, categoryOfHubPath, isBackupChatOrSnapshot } from './inspect.js';
-import { isTavernBuiltinAsset } from './builtin-assets.js';
+import { CATEGORIES } from './inspect.js';
 import {
-  shouldDropForSanitizedShare,
   sanitizeSettingsJson,
   generateWatermarkData,
+  isShareRedactableEntry,
+  redactShareTextBytes,
 } from './sanitize-share.js';
 import {
   buildExtensionManifest,
@@ -56,6 +56,40 @@ import {
   normalizeGitMode, isGitEntry, isGitMinimalKept, gitDropReason,
 } from './git-policy.js';
 import { EXT_PACK_MIXED } from './extension-pack-mode.js';
+import { isJunkOrDevFile, evaluateDropGates } from './entry-planner.js';
+import { annotateEntryError as annotateEntryErrorWith } from './error-codec.js';
+import { parseJsonSafe as parseJsonSafeShared, encodeJson as encodeJsonShared } from './codec-utils.js';
+
+/**
+ * 阶段 → 稳定错误码映射（唯一映射点）。
+ * 只给「尚无 code」的异常补一个可判定值，绝不覆盖底层更精确的 code。
+ *
+ * ⚠️ 真源已迁到 `error-codec.js` 的 `STAGE_ERROR_CODES`：Worker / Runner / 诊断层
+ * 必须与转换层看到同一张表，否则同一次失败会在两层被判成不同错误码。
+ * 本常量仅为向后兼容既有引用保留（浅引用同一冻结对象）。
+ */
+export { STAGE_ERROR_CODES } from './error-codec.js';
+
+/**
+ * 给转换异常补上「出错条目 + 出错阶段」，让 Worker / Runner / 队列逐层原样回传。
+ *
+ * 为什么必须补（2026-12-05 手机大包实测：104.7 MB / 解压 168.9 MB / `_part1_` 分卷，
+ * 转换到约 45% 中断）：底层失败常常只剩「zip 写入失败」这类不含条目名的消息，
+ * UI 只能显示「转换失败，详见日志」，排查者无从知道停在哪个条目、哪个阶段。
+ *
+ * 纪律：**只附加字段，绝不改 `name` / `message` / `stack`**。
+ * - `AbortError` 是用户意图（暂停/中止），原样返回，不挂失败上下文；
+ * - 先标注者优先：已有更精确的 `stage` / `entryName` 一律保留。
+ *
+ * 实现已迁到 `error-codec.js`（码表唯一真源），此处保留同名导出，
+ * 使既有 `annotateEntryError` 引用与行为零变化。
+ *
+ * @param {any} err 原始异常（可能不是 Error 实例）
+ * @param {{fileName?: string}|null} entry 当前条目 API
+ * @param {string} stage 阶段标识
+ * @returns {any} 同一个 err（便于 `throw annotateEntryError(...)`）
+ */
+const annotateEntryError = annotateEntryErrorWith;
 
 export { EXTENSION_MODES, GIT_MODES };
 
@@ -104,6 +138,30 @@ const TT_APP_PRIVATE_USER = ['tauritavern-settings.json', 'user/lan-sync/'];
 const TT_DERIVED_USER = ['content.log', 'user/cache/'];
 
 /**
+ * TT 应用私有件的 hub 路径判据（**唯一真源**，预测侧与执行侧共用）。
+ *
+ * 覆盖三类（2026-12-06 审计 B-2：旧实现只保护第一类里的单文件）：
+ * 1. `tauritavern-settings.json` —— TT 的应用设置；
+ * 2. `user/lan-sync/**` —— 局域网同步任务 / 自动化定义（用户真实配置，非缓存）；
+ * 3. `_tauritavern/**` —— TT 应用私有目录族（window-state / mcp / skills /
+ *    extension-store 等）。注意 `_tauritavern/extension-sources/**` 在
+ *    `routeSource` 里已被单独识别为 `extension-source`，不会走到这里。
+ *
+ * 判据必须"前缀 + 边界"匹配：`user/lan-sync-notes/` 不属于 lan-sync 族，
+ * 用 `startsWith('user/lan-sync/')` 而非 `startsWith('user/lan-sync')`。
+ *
+ * @param {string} hubPath
+ * @returns {boolean}
+ */
+export function isTtAppPrivateHubPath(hubPath) {
+  if (typeof hubPath !== 'string' || !hubPath) return false;
+  if (hubPath === 'tauritavern-settings.json') return true;
+  if (hubPath.startsWith('user/lan-sync/')) return true;
+  if (hubPath.startsWith('_tauritavern/')) return true;
+  return false;
+}
+
+/**
  * 投递侧背压的批次粒度：每累积这么多**已处理**源条目，就等一次 `writer.waitForRoom()`，
  * 把「已受理但未完成」的条目压回并发窗口量级。
  *
@@ -122,7 +180,11 @@ const WRITE_BATCH = 16;
 const FIXED_TIMESTAMP = '2020-01-01T00:00:00.000Z';
 
 /**
- * 判断条目是否属于开发垃圾、构建冗余或系统临时文件
+ * 判断条目是否属于开发垃圾、构建冗余或系统临时文件。
+ *
+ * 实现已下沉到 `entry-planner.js`（执行侧与预测侧共用的准入裁决唯一真源）：
+ * 若留在本文件，`entry-planner → transform → entry-planner` 会形成循环导入。
+ * 此处仅再导出，保持 `transform.js` 既有引用路径与语义零变化。
  * @param {string} hubPath hub 路径
  * @param {object} [options]
  * @param {boolean} [options.keepDevFiles] 是否保留开发与构建文件
@@ -130,78 +192,7 @@ const FIXED_TIMESTAMP = '2020-01-01T00:00:00.000Z';
  * @param {boolean} [options.isExtensionPkg] 是否扩展包路径（.git/node_modules 交还各自策略门）
  * @returns {boolean}
  */
-export function isJunkOrDevFile(hubPath, { keepDevFiles = false, keepAll = false, isExtensionPkg = false } = {}) {
-  if (keepAll) return false;
-
-  const fileName = hubPath.slice(hubPath.lastIndexOf('/') + 1);
-
-  // 1. 系统级垃圾文件（任何情况均默认剔除）
-  if (
-    fileName === '.DS_Store'
-    || fileName === 'Thumbs.db'
-    || fileName === 'desktop.ini'
-    || hubPath.startsWith('__MACOSX/')
-    || hubPath.includes('/__MACOSX/')
-    || fileName.endsWith('.tmp')
-  ) {
-    return true;
-  }
-
-  // 2. 开发与构建冗余（当 !keepDevFiles 时剔除）
-  if (!keepDevFiles) {
-    // 依赖目录与测试目录
-    // node_modules：扩展包内可能是随包发布的运行期依赖（如 src/iframe/node_modules/log.js），
-    //   默认丢弃会破坏扩展功能 ⇒ 扩展路径豁免，非扩展路径行为不变。
-    if (
-      (!isExtensionPkg && (hubPath.includes('/node_modules/') || hubPath.startsWith('node_modules/')))
-      || hubPath.includes('/test/')
-      || hubPath.includes('/tests/')
-      || hubPath.includes('/__tests__/')
-      || hubPath.includes('/coverage/')
-    ) {
-      return true;
-    }
-
-    // 构建与工程配置文件
-    if (
-      fileName.startsWith('webpack.config.')
-      || fileName.startsWith('vite.config.')
-      || fileName.startsWith('rollup.config.')
-      || fileName.startsWith('tsconfig.')
-      || fileName === 'tsconfig.json'
-      || fileName === '.babelrc'
-      || fileName.startsWith('babel.config.')
-    ) {
-      return true;
-    }
-
-    // 源码映射与测试脚本
-    if (
-      fileName.endsWith('.map')
-      || fileName.endsWith('.spec.js')
-      || fileName.endsWith('.test.js')
-      || fileName.endsWith('.spec.ts')
-      || fileName.endsWith('.test.ts')
-    ) {
-      return true;
-    }
-
-    // Git 运行时冗余 (logs/、hooks/、refs/original/)。
-    // 扩展包内路径豁免：.git/** 的去留整体交还 gitMode 策略门（KEEP 全留 / MINIMAL 按最小集 /
-    // STRIP 全去），避免「KEEP=全留」语义被此处先手清洗击穿；非扩展路径行为不变。
-    if (
-      !isExtensionPkg && (
-        hubPath.includes('/.git/logs/')
-        || hubPath.includes('/.git/hooks/')
-        || hubPath.includes('/.git/refs/original/')
-      )
-    ) {
-      return true;
-    }
-  }
-
-  return false;
-}
+export { isJunkOrDevFile };
 
 /**
  * ST 手动导入说明：凭据是否随包分发取决于 selection.secrets。
@@ -398,10 +389,18 @@ export async function convert(sourcePath, targetPath, {
   };
 
   // 检测用一次遍历,yauzl/zip.js 的游标不能倒回,主循环须重新打开。
-  const detector = await io.openReader(sourcePath);
+  // 打开失败/中央目录损坏也要带阶段上抛：否则只剩「Worker 加载失败」这类模糊消息可看。
+  let detector;
+  try {
+    detector = await io.openReader(sourcePath);
+  } catch (err) {
+    throw annotateEntryError(err, null, 'open-reader');
+  }
   let detection;
   try {
     detection = await detectFromReader(detector);
+  } catch (err) {
+    throw annotateEntryError(err, null, 'detect');
   } finally {
     await detector.close();
   }
@@ -419,17 +418,60 @@ export async function convert(sourcePath, targetPath, {
 
   let reader;
   if (isPtNative) {
-    reader = await createPtNativeHubReader({
-      io,
-      sourcePath,
-      onWarning: (message) => report.warn(message),
-      readBlobs: !dryRun,
-    });
+    try {
+      reader = await createPtNativeHubReader({
+        io,
+        sourcePath,
+        onWarning: (message) => report.warn(message),
+        readBlobs: !dryRun,
+      });
+    } catch (err) {
+      throw annotateEntryError(err, null, 'open-reader');
+    }
   } else {
-    reader = await io.openReader(sourcePath);
+    try {
+      reader = await io.openReader(sourcePath);
+    } catch (err) {
+      throw annotateEntryError(err, null, 'open-reader');
+    }
   }
   // writer 可被**重建**：半成品搬运失败时可能已写入部分字节，必须换一个干净的（见下方 catch）。
-  let writer = dryRun ? new NullZipWriter() : await io.createWriter(targetPath, { level: compressionLevel });
+  let writer;
+  try {
+    writer = dryRun ? new NullZipWriter() : await io.createWriter(targetPath, { level: compressionLevel });
+  } catch (err) {
+    // 大包在移动端/低内存浏览器里，创建写入器失败几乎都是配额或空间不足
+    //
+    // ⚠️ 此处必须显式释放 reader（2026-12-05 审计）：writer 创建失败在真实手机上
+    // 是高频路径（配额不足），而旧实现直接 `throw` ⇒ 已打开的源包 reader 永不关闭。
+    // 浏览器里 zip.js 的 BlobReader 持有对源文件的分片引用，累积后表现为
+    // 「重试几次就报内存不足」，与最初的真实原因（配额）完全不同。
+    try { await reader.close(); } catch { /* 关闭失败不得掩盖创建失败的原因 */ }
+    throw annotateEntryError(err, null, 'create-writer');
+  }
+
+  /**
+   * 提前失败时的资源释放（唯一出口）。
+   *
+   * 为什么需要它：reader / writer 创建之后、主循环 `try` 之前还有多个可能抛错的步骤
+   * （引擎规划、半成品同源校验、扩展预扫）。这些步骤在旧实现里直接 `throw`，
+   * 已打开的资源无人释放 —— 表现为「失败后重试越来越慢、最后内存不足」。
+   * 释放本身绝不允许抛：任何释放异常都只能被记录，不得掩盖原始失败。
+   */
+  const releaseOnEarlyFailure = async (stage) => {
+    if (writer) {
+      try { await writer.abort(); } catch (abortErr) {
+        logger.warn(`[convert] ${stage} 失败后 writer.abort() 未成功（原始失败继续上抛）:`, abortErr);
+      }
+      writer = null;
+    }
+    if (reader) {
+      try { await reader.close(); } catch (closeErr) {
+        logger.warn(`[convert] ${stage} 失败后 reader.close() 未成功（原始失败继续上抛）:`, closeErr);
+      }
+      reader = null;
+    }
+  };
   const totalEntries = reader.totalEntries ?? 0;
   let processedEntries = 0;
 
@@ -443,16 +485,21 @@ export async function convert(sourcePath, targetPath, {
     ? engine
     : (isPtNative ? '' : 'fs');
   if (!dryRun && enginePlanTarget) {
-    enginePlan = await planEngineConversion({
-      io,
-      sourcePath,
-      targetEngine: enginePlanTarget,
-      handle: engineHandle,
-      selection,
-      sqliteInit: sqliteInit || loadSqlJs,
-      mapPath: (path) => targetEntryPath(path, target),
-      onWarn: (message) => report.warn(message),
-    });
+    try {
+      enginePlan = await planEngineConversion({
+        io,
+        sourcePath,
+        targetEngine: enginePlanTarget,
+        handle: engineHandle,
+        selection,
+        sqliteInit: sqliteInit || loadSqlJs,
+        mapPath: (path) => targetEntryPath(path, target),
+        onWarn: (message) => report.warn(message),
+      });
+    } catch (err) {
+      await releaseOnEarlyFailure('engine-plan');
+      throw annotateEntryError(err, null, 'engine-plan');
+    }
     if (enginePlan.applicable) {
       logger.info(`[convert] 存储引擎互转：${enginePlan.sourceEngine} → ${enginePlan.targetEngine}（handle=${enginePlan.handle || '(未定)'}）`);
     }
@@ -498,9 +545,16 @@ export async function convert(sourcePath, targetPath, {
     }
 
     if (readable) {
-      const verdict = await verifyPartialSameSource({
-        io, sourcePath, partialEntries, target, layout: detection.layout,
-      });
+      let verdict;
+      try {
+        verdict = await verifyPartialSameSource({
+          io, sourcePath, partialEntries, target, layout: detection.layout,
+        });
+      } catch (err) {
+        // 校验本身抛错（源包在预扫时被截断/不可读）也必须释放已打开的 writer/reader
+        await releaseOnEarlyFailure('verify-partial');
+        throw annotateEntryError(err, null, 'scan-extensions');
+      }
       if (!verdict.ok) {
         logger.warn(`[convert] 半成品与当前源包不同源（${verdict.reason}）⇒ 作废并完整重做`);
         onDiscardPartial?.();
@@ -540,17 +594,54 @@ export async function convert(sourcePath, targetPath, {
   const lazyOpen = (entryApi) => (cb) => {
     entryApi.openStream().then((stream) => cb(null, stream), (err) => cb(err));
   };
+  /**
+   * 条目读取失败一律带 `entryName` + `stage` 上抛。
+   * 损坏条目 / 未知压缩方法 / 分卷截断都在这里暴露，最后只剩「zip 写入失败」的情况才不会发生。
+   * @param {{fileName:string, read:function():Promise<any>}} entryApi
+   * @param {string} [stage='entry-read']
+   */
+  const readEntry = async (entryApi, stage = 'entry-read') => {
+    try {
+      return await entryApi.read();
+    } catch (err) {
+      throw annotateEntryError(err, entryApi, stage);
+    }
+  };
+  // 从源条目派生的「一经读取就归纳错误」视图：流式打开(lazyOpen)与整条读取(readEntry)都走这里。
+  const annotatedEntry = (entryApi) => ({
+    get fileName() { return entryApi.fileName; },
+    get uncompressedSize() { return entryApi.uncompressedSize; },
+    get crc32() { return entryApi.crc32; },
+    get isDirectory() { return entryApi.isDirectory; },
+    skip: () => entryApi.skip?.(),
+    read: () => readEntry(entryApi),
+    openStream: async () => {
+      try {
+        return await entryApi.openStream();
+      } catch (err) {
+        throw annotateEntryError(err, entryApi, 'entry-open');
+      }
+    },
+  });
 
   // 预扫中央目录(不开文件流,开销可忽略):按**作用域**收集扩展目录名。
   //
   // 为什么对**所有**目标都扫（不再只在 PT 分支）：
   // 同名去重是四目标共同的前置条件 —— 旧实现只在 PT 目标预扫，
   // 于是 TT 目标的冲突判定恒失效，同名时两处各写一条、目标路径相同 ⇒ 产物里同路径重复。
-  const { global: thirdPartyFolders, user: userExtFolders } = await scanExtensionScopes({
-    io, sourcePath, layout: detection.layout, reader, isPtNative,
-  });
-  context.globalExtFolders = thirdPartyFolders;
-  context.userExtFolders = userExtFolders;
+  let scan;
+  try {
+    scan = await scanExtensionScopes({
+      io, sourcePath, layout: detection.layout, reader, isPtNative,
+    });
+  } catch (err) {
+    // 预扫只读中央目录：这里失败基本等于源包不可读/被截断，带阶段上抛才定位得动。
+    // 必须先释放 writer：它在 `create-writer` 之后就已打开，直接 throw 会泄漏。
+    await releaseOnEarlyFailure('scan-extensions');
+    throw annotateEntryError(err, null, 'scan-extensions');
+  }
+  context.globalExtFolders = scan.global;
+  context.userExtFolders = scan.user;
 
   try {
     for await (const entry of reader.entries()) {
@@ -568,6 +659,7 @@ export async function convert(sourcePath, targetPath, {
       // 统一在此登记「源条目已处理完」：循环体内各 continue（跳过/合成消费/直通）
       // 都会先走 finally 再进入下一轮，覆盖所有分支，无需逐个补回调。
       // checkAbort 在 try 之外 ⇒ 中止（AbortError）不会把未写出的条目误记为完成。
+      // 本条目处理失败（读取 / 写出 / 脱敏）一律带上条目名与阶段：这是「45% 中断」定位的关键。
       try {
       if (entry.isDirectory) {
         entry.skip();
@@ -606,76 +698,58 @@ export async function convert(sourcePath, targetPath, {
 
       let routed = routeSource(entry.fileName, routingLayout);
 
-      // 酒馆原生固定资产智能过滤 (剔除系统自带默认背景、默认主题等重复素材)
-      if (pruneBuiltinAssets && isTavernBuiltinAsset(routed.hubPath)) {
+      /* 通用准入闸门（唯一真源：`entry-planner.js` 的 `evaluateDropGates`）。
+         预测侧 `plan-preview.js` 调用同一个函数，故「预测说会打包」与「产物里真的
+         有这条」由同一套判据保证，不再靠两侧各自抄一遍顺序来对齐。
+
+         六道闸门顺序固定且**顺序本身是语义**：报告里出现哪条理由由它决定。
+         历史别名 `selection.worlds` / `selection.avatars` 与 `sanitizeShare` 都在
+         该函数内统一处理 —— 旧实现预测侧完全没有这两项，用户按别名关掉世界书时
+         预测显示「会打包」而产物里没有，被误认为丢数据。 */
+      const gate = evaluateDropGates({
+        routed,
+        entryName: entry.fileName,
+        options: {
+          pruneBuiltinAssets,
+          keepDevFiles,
+          keepAll,
+          includeBackups,
+          sanitizeShare,
+          excludedPaths,
+          selection,
+        },
+      });
+      if (gate.drop) {
         entry.skip();
-        report.dropped(routed.hubPath, '酒馆原生固定资产(默认背景/主题/预设)，已智能剔除');
-        continue;
-      }
-
-      // 垃圾文件与构建冗余过滤（清理开发垃圾、构建脚本与临时缓存）
-      // 扩展包路径传 isExtensionPkg：.git/** 与 node_modules/** 交还各自策略门，
-      // 其余设计内清洗（tsconfig/vite.config/babel.config/.map/test/ 等）维持不变。
-      if (isJunkOrDevFile(routed.hubPath, {
-        keepDevFiles,
-        keepAll,
-        isExtensionPkg: routed.kind === 'extension-pkg',
-      })) {
-        entry.skip();
-        report.dropped(routed.hubPath, '开发/构建冗余或系统临时文件(安全清洗)');
-        continue;
-      }
-
-      // 按单文件细粒度排除过滤 (可穿透树形勾选)
-      if (excludedPaths && (excludedPaths.has(entry.fileName) || excludedPaths.has(routed.hubPath))) {
-        entry.skip();
-        report.filtered(routed.hubPath, 'item-excluded');
-        continue;
-      }
-
-      // 按历史备份快照与备份聊天记录过滤 (默认不包含)
-      if (isBackupChatOrSnapshot(routed.hubPath)) {
-        if (!includeBackups && !keepAll) {
-          entry.skip();
-          report.dropped(routed.hubPath, '备份聊天记录与快照(默认不包含)');
-          continue;
+        switch (gate.gate) {
+          case 'builtin-asset':
+            report.dropped(routed.hubPath, '酒馆原生固定资产(默认背景/主题/预设)，已智能剔除');
+            break;
+          case 'junk-dev':
+            report.dropped(routed.hubPath, '开发/构建冗余或系统临时文件(安全清洗)');
+            break;
+          case 'excluded-path':
+            report.filtered(routed.hubPath, 'item-excluded');
+            break;
+          case 'backup':
+            report.dropped(routed.hubPath, '备份聊天记录与快照(默认不包含)');
+            break;
+          case 'selection':
+            report.filtered(routed.hubPath, gate.category || 'selection');
+            break;
+          case 'sanitize-share':
+            report.dropped(routed.hubPath, `个人脱敏分发排除: ${gate.reason}`);
+            break;
+          default:
+            report.dropped(routed.hubPath, '未命名的准入闸门');
+            break;
         }
-      }
-
-      // 按用户类目选择过滤（脱敏排除）
-      if (selection && typeof selection === 'object') {
-        // 全局扩展的 hub 路径已归一为 `extensions/<n>`（图表归并与产物平铺都依赖它），
-        // 因此类目不能只看路径 —— 必须按 `extScope` 还原，否则 `selection.globalExtensions`
-        // 会对全局扩展失效（用户关了「全局扩展」却仍被打包）。
-        const cat = (routed.kind === 'extension-pkg' && routed.extScope === 'global')
-          ? CATEGORIES.GLOBAL_EXTENSIONS
-          : categoryOfHubPath(routed.hubPath);
-        // 兼容旧版/别名：worlds / avatars 是 lorebooks / assets 的历史别名。
-        // 主循环必须与 emitSynthesized 的 L_SELECTION 合并同样识别，否则用户按别名
-        // 关掉世界书/头像，manifest 里是 false，条目却仍被打进产物（自相矛盾）。
-        const catOff = (key) => selection[key] === false
-          || (key === CATEGORIES.LOREBOOKS && selection.worlds === false)
-          || (key === CATEGORIES.ASSETS && selection.avatars === false);
-        if (cat && (catOff(cat) || (cat === 'extensions' && selection.extensions === false))) {
-          entry.skip();
-          report.filtered(routed.hubPath, cat);
-          continue;
-        }
-      }
-
-      // 个人脱敏分发模式过滤 (sanitizeShare: 物理剔除角色卡与凭据，放行聊天记录)
-      if (sanitizeShare) {
-        const shareVerdict = shouldDropForSanitizedShare(routed.hubPath);
-        if (shareVerdict.drop) {
-          entry.skip();
-          report.dropped(routed.hubPath, `个人脱敏分发排除: ${shareVerdict.reason}`);
-          continue;
-        }
+        continue;
       }
 
       // 元数据条目:体积小、内容被解析使用,走缓冲
       if (routed.kind === 'manifest') {
-        context.manifest = parseJsonSafe(await entry.read());
+        context.manifest = parseJsonSafe(await readEntry(entry));
         if (target !== TARGETS.L) {
           report.dropped(routed.hubPath, '源 manifest 为元数据,由转换器按目标重新合成');
         }
@@ -684,7 +758,7 @@ export async function convert(sourcePath, targetPath, {
       if (routed.kind === 'extension-source') {
         // 字节保真：parseJsonSafe 解析出 record 供清单合成使用，同时保留原始字节，
         // 让「源里已有记录」的条目在写出时原样带回（避免 4 空格缩进被重序列化成 2 空格）。
-        const raw = await entry.read();
+        const raw = await readEntry(entry);
         const record = parseJsonSafe(raw);
         context.extensionSources.set(routed.source.name, { ...routed.source, record, raw });
         continue;
@@ -693,7 +767,7 @@ export async function convert(sourcePath, targetPath, {
       if (routed.kind === 'engine-dump') {
         context.sawEngineDump = true;
         if (target === TARGETS.L) {
-          if (!dryRun) writer.addLazy(entry.fileName, lazyOpen(entry), entry.uncompressedSize);
+          if (!dryRun) writer.addLazy(entry.fileName, lazyOpen(annotatedEntry(entry)), entry.uncompressedSize);
           report.copied(routed.hubPath, entry.uncompressedSize);
         } else {
           entry.skip();
@@ -710,7 +784,7 @@ export async function convert(sourcePath, targetPath, {
           const outPath = (target === TARGETS.TT || target === TARGETS.PT)
             ? entry.fileName
             : routed.hubPath;
-          if (!dryRun) writer.addLazy(outPath, lazyOpen(entry), entry.uncompressedSize);
+          if (!dryRun) writer.addLazy(outPath, lazyOpen(annotatedEntry(entry)), entry.uncompressedSize);
           report.copied(routed.hubPath, entry.uncompressedSize);
         } else {
           entry.skip();
@@ -719,21 +793,37 @@ export async function convert(sourcePath, targetPath, {
         continue;
       }
       if (routed.kind === 'tt-app-private') {
-        // D3 修复:tauritavern-settings.json 与 L 的 stats.json/macros.json 同属
-        // 「跨宿主可回带的私有配置」。非 TT 目标必须落 _compat/tt/ 沙箱,
-        // 不再因 keepAll/includeAppPrivate 缺省而丢弃,也不写成 hub 根散文件。
-        // targetEntryPath 已按目标给出正确落点(L/ST: _compat/tt/<file>;
-        // PT: data/default-user/_compat/tt/<file>);TT 目标走下方原位分支,行为不变。
-        if (target !== TARGETS.TT && routed.hubPath === 'tauritavern-settings.json') {
+        /* D3 修复 + 2026-12-06 审计 B-2 扩面：
+           `tauritavern-settings.json` 与 L 的 stats.json/macros.json 同属
+           「跨宿主可回带的私有配置」。非 TT 目标必须落 `_compat/tt/` 沙箱,
+           不再因 keepAll/includeAppPrivate 缺省而丢弃,也不写成 hub 根散文件。
+           本次把保护从「单文件」扩到**整族**（`isTtAppPrivateHubPath`）：
+           `user/lan-sync/**`（局域网同步任务/自动化定义，是用户真实配置）
+           与 `_tauritavern/**`（window-state/mcp/skills/extension-store）
+           此前在非 TT 目标下默认丢弃，属不可逆数据损失。
+           targetEntryPath 已按目标给出正确落点(L/ST: _compat/tt/<path>;
+           PT: data/default-user/_compat/tt/<path>);TT 目标走下方原位分支,行为不变。 */
+        /* 三层语义（既有契约 + 审计 B-2 扩面，互不冲突）：
+           ① `tauritavern-settings.json` 是**跨宿主必须回带的应用设置**：
+              任何非 TT 目标、任何选项组合都强制落 `_compat/tt/`（既有测试
+              `test/convert.test.js:276` 与 `luker-tt-contract-fixes` 钉死该行为）。
+           ② `user/lan-sync/**` 与 `_tauritavern/**` 是用户真实配置/私有数据：
+              默认（未勾全保留）落 `_compat/tt/` 沙箱——这是审计 B-2 指出的
+              静默丢失点，旧实现直接 skip；而 `keepAll`/`includeAppPrivate`
+              是用户**明确要求全保留**，此时尊重既有「原地保留」语义。
+           ③ TT 目标一律原位（走上方分支）。 */
+        const isSingletonAppSettings = routed.hubPath === 'tauritavern-settings.json';
+        const wantsInPlace = (keepAll || includeAppPrivate) && !isSingletonAppSettings;
+        if (target !== TARGETS.TT && !wantsInPlace && isTtAppPrivateHubPath(routed.hubPath)) {
           const outPath = targetEntryPath(routed.hubPath, target);
-          if (!dryRun) writer.addLazy(outPath, lazyOpen(entry), entry.uncompressedSize);
+          if (!dryRun) writer.addLazy(outPath, lazyOpen(annotatedEntry(entry)), entry.uncompressedSize);
           report.copied(routed.hubPath, entry.uncompressedSize);
           continue;
         }
-        // 其余 TT 应用私有:TT 目标原位保留,其余目标沿用既有 keepAll/includeAppPrivate 语义
-        if (target === TARGETS.TT || keepAll || includeAppPrivate) {
+        // TT 目标原位保留；非 TT 但用户显式要求全保留时同样原位保留
+        if (target === TARGETS.TT || wantsInPlace) {
           const outPath = target === TARGETS.TT ? entry.fileName : routed.hubPath;
-          if (!dryRun) writer.addLazy(outPath, lazyOpen(entry), entry.uncompressedSize);
+          if (!dryRun) writer.addLazy(outPath, lazyOpen(annotatedEntry(entry)), entry.uncompressedSize);
           report.copied(routed.hubPath, entry.uncompressedSize);
         } else {
           entry.skip();
@@ -746,7 +836,7 @@ export async function convert(sourcePath, targetPath, {
       }
       if (routed.kind === 'derived') {
         if (keepAll || includeCache) {
-          if (!dryRun) writer.addLazy(targetEntryPath(routed.hubPath, target, routed.extScope), lazyOpen(entry), entry.uncompressedSize);
+          if (!dryRun) writer.addLazy(targetEntryPath(routed.hubPath, target, routed.extScope), lazyOpen(annotatedEntry(entry)), entry.uncompressedSize);
           report.copied(routed.hubPath, entry.uncompressedSize);
         } else {
           entry.skip();
@@ -803,7 +893,7 @@ export async function convert(sourcePath, targetPath, {
         // TT 亦为 local 优先。故用户级存在时，全局副本**不写**，避免同一扩展在产物里出现两份
         // （旧实现方向相反：丢弃用户级、保留第三方，且只在 PT 目标判定）。
         const extScope = routed.extScope || 'user';
-        if (extScope === 'global' && userExtFolders.has(extFolder)) {
+        if (extScope === 'global' && context.userExtFolders.has(extFolder)) {
           context.globalShadowedByUser.add(extFolder);
           context.globalShadowedEntries += 1; // D1: 显式警告需要精确的跳过条目数
           entry.skip();
@@ -823,7 +913,7 @@ export async function convert(sourcePath, targetPath, {
 
         // 1. 读取扩展清单 manifest.json
         if (relPath === 'manifest.json' || relPath.endsWith('/manifest.json')) {
-          const data = await entry.read();
+          const data = await readEntry(entry);
           noteExtensionPackage(context, routed.hubPath, data);
           if (!isManifestOnly(extFolder)) {
             const outPath = targetEntryPath(routed.hubPath, target, routed.extScope);
@@ -838,14 +928,20 @@ export async function convert(sourcePath, targetPath, {
         // 2. 解析 Git 仓库配置与指针 (.git/config, .git/HEAD 等)
         if (relPath === '.git/config' || relPath.endsWith('/.git/config')) {
           try {
-            const text = JSON_DECODER.decode(await entry.read());
+            const text = JSON_DECODER.decode(await readEntry(entry));
             const url = extractGitRemoteUrl(text);
             if (url && extFolder) {
               const current = context.extensionGitMeta.get(extFolder) || {};
               current.remoteUrl = url;
               context.extensionGitMeta.set(extFolder, current);
             }
-          } catch { /* 忽略读取错误 */ }
+          } catch (gitErr) {
+            /* 不静默（2026-12-05 审计）：`.git/config` 读失败本身不致命（扩展仍可打包），
+               但过去这里 `catch {}` 一律吞掉，于是「包里的扩展没有 remoteUrl」
+               在产物与报告里都毫无痕迹 —— 用户只看到目标平台的扩展无法更新，
+               却查不到原因。现在落一条警告，并保留原始错误摘要。 */
+            report.warn(`扩展 ${extFolder || routed.hubPath} 的 .git/config 读取失败，已跳过来源解析：${gitErr?.message ?? gitErr}`);
+          }
           // 解析在三档模式下都发生（extensionGitMeta 必须照常产出），只有写出与否受策略影响。
           if (isManifestOnly(extFolder)) {
             report.dropped(routed.hubPath, '轻量清单模式：已解析 Git Remote URL，实体文件不打包');
@@ -855,7 +951,7 @@ export async function convert(sourcePath, targetPath, {
             // 只有真正写出的扩展才登记合成目标——被同名冲突/散文件规则跳过的扩展不得产生孤儿 .keep。
             if (resolvedGitMode === GIT_MODES.MINIMAL) context.gitMinimalRoots.add(`extensions/${extFolder}`);
             const outPath = targetEntryPath(routed.hubPath, target, routed.extScope);
-            if (!dryRun) writer.addLazy(outPath, lazyOpen(entry), entry.uncompressedSize);
+            if (!dryRun) writer.addLazy(outPath, lazyOpen(annotatedEntry(entry)), entry.uncompressedSize);
             report.copied(routed.hubPath, entry.uncompressedSize);
           }
           continue;
@@ -863,14 +959,20 @@ export async function convert(sourcePath, targetPath, {
 
         if (relPath === '.git/HEAD' || relPath.endsWith('/.git/HEAD')) {
           try {
-            const text = JSON_DECODER.decode(await entry.read());
+            const text = JSON_DECODER.decode(await readEntry(entry));
             const branch = extractGitBranch(text);
             if (branch && extFolder) {
               const current = context.extensionGitMeta.get(extFolder) || {};
               current.branch = branch;
               context.extensionGitMeta.set(extFolder, current);
             }
-          } catch { /* 忽略读取错误 */ }
+          } catch (gitErr) {
+            /* 不静默（2026-12-05 审计）：`.git/config` 读失败本身不致命（扩展仍可打包），
+               但过去这里 `catch {}` 一律吞掉，于是「包里的扩展没有 remoteUrl」
+               在产物与报告里都毫无痕迹 —— 用户只看到目标平台的扩展无法更新，
+               却查不到原因。现在落一条警告，并保留原始错误摘要。 */
+            report.warn(`扩展 ${extFolder || routed.hubPath} 的 .git/HEAD 读取失败，已跳过分支解析：${gitErr?.message ?? gitErr}`);
+          }
           if (isManifestOnly(extFolder)) {
             report.dropped(routed.hubPath, '轻量清单模式：已解析 Git 分支，实体文件不打包');
           } else if (!gitKeep) {
@@ -879,7 +981,7 @@ export async function convert(sourcePath, targetPath, {
             // 只有真正写出的扩展才登记合成目标——被同名冲突/散文件规则跳过的扩展不得产生孤儿 .keep。
             if (resolvedGitMode === GIT_MODES.MINIMAL) context.gitMinimalRoots.add(`extensions/${extFolder}`);
             const outPath = targetEntryPath(routed.hubPath, target, routed.extScope);
-            if (!dryRun) writer.addLazy(outPath, lazyOpen(entry), entry.uncompressedSize);
+            if (!dryRun) writer.addLazy(outPath, lazyOpen(annotatedEntry(entry)), entry.uncompressedSize);
             report.copied(routed.hubPath, entry.uncompressedSize);
           }
           continue;
@@ -887,13 +989,19 @@ export async function convert(sourcePath, targetPath, {
 
         if (relPath.includes('/.git/refs/heads/') || relPath.startsWith('.git/refs/heads/')) {
           try {
-            const commit = JSON_DECODER.decode(await entry.read()).trim();
+            const commit = JSON_DECODER.decode(await readEntry(entry)).trim();
             if (commit && extFolder && /^[0-9a-f]{40}$/i.test(commit)) {
               const current = context.extensionGitMeta.get(extFolder) || {};
               current.commit = commit;
               context.extensionGitMeta.set(extFolder, current);
             }
-          } catch { /* 忽略读取错误 */ }
+          } catch (gitErr) {
+            /* 不静默（2026-12-05 审计）：`.git/config` 读失败本身不致命（扩展仍可打包），
+               但过去这里 `catch {}` 一律吞掉，于是「包里的扩展没有 remoteUrl」
+               在产物与报告里都毫无痕迹 —— 用户只看到目标平台的扩展无法更新，
+               却查不到原因。现在落一条警告，并保留原始错误摘要。 */
+            report.warn(`扩展 ${extFolder || routed.hubPath} 的 .git/refs/heads 读取失败，已跳过提交解析：${gitErr?.message ?? gitErr}`);
+          }
           if (isManifestOnly(extFolder)) {
             report.dropped(routed.hubPath, '轻量清单模式：已解析 Git Commit，实体文件不打包');
           } else if (!gitKeep) {
@@ -902,7 +1010,7 @@ export async function convert(sourcePath, targetPath, {
             // 只有真正写出的扩展才登记合成目标——被同名冲突/散文件规则跳过的扩展不得产生孤儿 .keep。
             if (resolvedGitMode === GIT_MODES.MINIMAL) context.gitMinimalRoots.add(`extensions/${extFolder}`);
             const outPath = targetEntryPath(routed.hubPath, target, routed.extScope);
-            if (!dryRun) writer.addLazy(outPath, lazyOpen(entry), entry.uncompressedSize);
+            if (!dryRun) writer.addLazy(outPath, lazyOpen(annotatedEntry(entry)), entry.uncompressedSize);
             report.copied(routed.hubPath, entry.uncompressedSize);
           }
           continue;
@@ -926,7 +1034,7 @@ export async function convert(sourcePath, targetPath, {
 
         // 4. 完整模式下直通写出
         const outPath = targetEntryPath(routed.hubPath, target, routed.extScope);
-        if (!dryRun) writer.addLazy(outPath, lazyOpen(entry), entry.uncompressedSize);
+        if (!dryRun) writer.addLazy(outPath, lazyOpen(annotatedEntry(entry)), entry.uncompressedSize);
         report.copied(routed.hubPath, entry.uncompressedSize);
         continue;
       }
@@ -937,7 +1045,7 @@ export async function convert(sourcePath, targetPath, {
         // 用空对象占位，字节统计仍是 sanitize 后的确定性结果。
         let rawText = '{}';
         if (!dryRun) {
-          const rawBytes = await entry.read();
+          const rawBytes = await readEntry(entry);
           rawText = rawBytes
             ? (typeof rawBytes === 'string' ? rawBytes : new TextDecoder('utf-8').decode(rawBytes))
             : '{}';
@@ -948,32 +1056,67 @@ export async function convert(sourcePath, targetPath, {
         report.copied(routed.hubPath, buf.byteLength);
         continue;
       }
-      if (!dryRun) writer.addLazy(outPath, lazyOpen(entry), entry.uncompressedSize);
+      /* 脱敏分发（`sanitizeShare`）下**保留下来的文本条目**也必须过 `logger.js` 的
+         `redact()` 管道。旧实现只清洗 settings.json，其余文本（世界书、预设、
+         聊天记录、扩展清单…）原样直通 —— 于是「包已脱敏」的水印与实际内容不符：
+         只要用户把 API key 写进世界书条目或聊天备注，它就会原样分发出去。
+
+         只对**确定是文本**的扩展名生效，二进制条目（图片/音频/数据库）保持
+         `addLazy` 流式直通：把 GB 级资源读进内存再判断是不是文本，等于自己制造 OOM。
+         `dryRun` 不读数据流（只产出报告），故跳过内容清洗——与 settings 分支同源语义。 */
+      const shareRedactable = sanitizeShare && !dryRun && isShareRedactableEntry(routed.hubPath);
+      if (shareRedactable) {
+        const rawBytes = await readEntry(entry, 'entry-process');
+        const buf = redactShareTextBytes(rawBytes);
+        await writer.add(outPath, buf);
+        report.copied(routed.hubPath, buf.byteLength);
+        continue;
+      }
+      if (!dryRun) writer.addLazy(outPath, lazyOpen(annotatedEntry(entry)), entry.uncompressedSize);
       report.copied(routed.hubPath, entry.uncompressedSize);
+      } catch (err) {
+        // 非中止失败：给异常补条目名与阶段；AbortError 原样穿透（用户意图，不算失败）。
+        throw annotateEntryError(err, entry, 'entry-process');
       } finally {
         noteEntryDone(entry);
       }
     }
 
     if (enginePlan?.applicable) {
-      const summary = await enginePlan.emit(writer, { onWarn: (message) => report.warn(message) });
+      let summary = null;
+      try {
+        summary = await enginePlan.emit(writer, { onWarn: (message) => report.warn(message) });
+      } catch (err) {
+        throw annotateEntryError(err, null, 'engine-emit');
+      }
       report.setEngine(summary);
     }
 
-    await emitSynthesized(writer, report, context, target, selection, {
-      extensionMode,
-      extensionManifestNames: [...manifestExtSet],
-      extensionFullNames: [...fullExtSet],
-      gitMode: resolvedGitMode,
-      dryRun,
-      sanitizeShare,
-    });
+    let synthesized = null;
+    try {
+      synthesized = await emitSynthesized(writer, report, context, target, selection, {
+        extensionMode,
+        extensionManifestNames: [...manifestExtSet],
+        extensionFullNames: [...fullExtSet],
+        gitMode: resolvedGitMode,
+        dryRun,
+        sanitizeShare,
+      });
+    } catch (err) {
+      // 合成条目（manifest / 扩展清单 / 水印）失败同样要带阶段，别混进「zip 写入失败」
+      throw annotateEntryError(err, null, 'synthesize');
+    }
     // Store 直存统计汇入报告（zip-io 按扩展名分流 level 0 的条目）
     if (!dryRun && typeof writer.getStoreStats === 'function') {
       const storeStats = writer.getStoreStats();
       report.setStoreBypass(storeStats.count, storeStats.bytes);
     }
-    await writer.close();
+    try {
+      await writer.close();
+    } catch (err) {
+      // 写入类失败（写出出错条目名由 zip-io 的 close() 汇总；这里补阶段供上层分类）
+      throw annotateEntryError(err, null, 'writer-close');
+    }
     return report;
   } catch (error) {
     // 中止（暂停）与真失败的收尾方式**必须不同**：
@@ -1123,15 +1266,27 @@ export function targetEntryPath(hubPath, target, extScope) {
     }
   }
 
-  // 3. 目标不是 TT 时，TT 专属私有文件转入 _compat/tt/
-  if (target !== TARGETS.TT) {
-    if (hubPath === 'tauritavern-settings.json') {
-      const compatPath = `_compat/tt/${hubPath}`;
-      if (target === TARGETS.PT) {
-        return `data/default-user/${compatPath}`;
-      }
-      return compatPath;
+  // 3. 目标不是 TT 时，**TT 专属私有件全族**转入 _compat/tt/ 沙箱
+  //
+  // 2026-12-06 审计 B-2 实证：旧实现只保护 `tauritavern-settings.json` 一个文件名，
+  // TT 的其它私有件（`user/lan-sync/**` 局域网同步状态、`_tauritavern/**`
+  // window-state / mcp / skills / extension-store）在非 TT 目标下**默认丢弃**。
+  // 这些不是派生缓存，而是用户真实配置（lan-sync 里存的是同步任务与自动化定义），
+  // 丢了就是不可逆的数据损失。
+  //
+  // 现在改为按前缀整族保护：
+  // - `tauritavern-settings.json`（单文件）
+  // - `user/lan-sync/**`（目录族）
+  // - `_tauritavern/**`（TT 应用私有目录族；extension-sources 已在上游单独处理）
+  //
+  // 落点规则与既有 `_compat/luker/` 一致：PT 需要 `data/default-user/` 前缀，
+  // ST/L/TT 用 hub 相对路径。TT 目标不走这里（target===TT 时原位保留）。
+  if (target !== TARGETS.TT && isTtAppPrivateHubPath(hubPath)) {
+    const compatPath = `_compat/tt/${hubPath}`;
+    if (target === TARGETS.PT) {
+      return `data/default-user/${compatPath}`;
     }
+    return compatPath;
   }
 
   // 4. 标准平台布局映射
@@ -1511,20 +1666,23 @@ function buildExtensionSources(context, report, target) {
 
 const JSON_DECODER = new TextDecoder();
 
-/** Buffer/Uint8Array 通用的 JSON 解析(浏览器插件路径没有 Buffer)。 */
-export function parseJsonSafe(data) {
-  try {
-    return JSON.parse(JSON_DECODER.decode(data));
-  } catch {
-    return null;
-  }
-}
+/**
+ * Buffer / Uint8Array 通用的 JSON 解析（浏览器插件路径没有 Buffer）。
+ *
+ * 实现已迁到 `codec-utils.js`（BOM 安全解析唯一真源）：旧实现直接
+ * `JSON.parse(decode(data))`，遇到 Windows 工具写出的 `EF BB BF` 前缀会抛错，
+ * 而调用方只能把它当成「包体损坏」。此处再导出保持既有引用路径不变。
+ */
+export const parseJsonSafe = parseJsonSafeShared;
 
 const JSON_ENCODER = new TextEncoder();
 
-/** 合成 JSON 条目统一走 TextEncoder,核心模块不依赖 node:buffer。 */
+/**
+ * 合成 JSON 条目统一走 TextEncoder，核心模块不依赖 `node:buffer`。
+ * 2 空格缩进 + 无尾随换行（与既有产物逐字节一致）。
+ */
 export function encodeJson(value) {
-  return JSON_ENCODER.encode(JSON.stringify(value, null, 2));
+  return encodeJsonShared(value, 2);
 }
 
 export function encodeText(text) {

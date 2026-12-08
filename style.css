@@ -222,8 +222,14 @@
   #app.app-container .panel-actions{display:flex;align-items:center;gap:6px;margin-left:auto;flex-wrap:nowrap;min-width:0;justify-content:flex-end}
   /* 动作行子项禁止收缩——收缩 + overflow 会剪字（2026-11-15：字必须显示全，宁可切行退化图标） */
   #app.app-container .panel-actions > *{flex:0 0 auto}
-  #app.app-container .help-btn{width:var(--ctl-h);height:var(--ctl-h);border-radius:8px;border:1px solid var(--border);
-    background:var(--panel-3);color:var(--muted);font-size:12px;line-height:1;padding:0}
+  /* `?` 帮助按钮：定宽定高方块内必须**几何居中**问号（2026-12-06 修复偏左上角）。
+     走 inline-flex + 两轴居中 + line-height:1 + padding:0 + box-sizing:border-box，
+     彻底消灭 a 元素默认基线/行高带来的偏移。 */
+  #app.app-container .help-btn{display:inline-flex;align-items:center;justify-content:center;
+    width:var(--ctl-h);height:var(--ctl-h);flex:0 0 auto;box-sizing:border-box;
+    border-radius:8px;border:1px solid var(--border);
+    background:var(--panel-3);color:var(--muted);font-size:12px;line-height:1;padding:0;
+    text-decoration:none;cursor:pointer;user-select:none}
   #app.app-container .help-btn:hover{color:var(--text);border-color:var(--accent);color:var(--accent)}
 
   /* 图表控制 */
@@ -305,9 +311,15 @@
   #app.app-container .storage-inspector-view{flex:1 1 auto;min-height:0;display:flex;flex-direction:column;overflow:hidden}
   #app.app-container #storage-inspector-view[hidden]{display:none!important}
   #app.app-container .si-body{flex:1 1 auto;min-height:0;display:flex;flex-direction:column;gap:8px;padding:8px 10px 10px;overflow:hidden}
+  /* 面包屑：契约 2 明令 `overflow-x` 一律 hidden（scroll-containers.md:20）。
+     旧实现的 `overflow-x:auto` 让极深路径出现第二条横向滚动条（手机尤其明显）。
+     改为**省略尾部**：`flex-wrap:nowrap` + 中间路径 shrink，当前层永远可见。 */
   #app.app-container .si-breadcrumbs{display:flex;align-items:center;gap:2px;flex-wrap:nowrap;min-height:20px;
-    min-width:0;max-width:100%;overflow-x:auto;overflow-y:hidden;white-space:nowrap;font-size:11.5px;
-    scrollbar-width:thin}
+    min-width:0;max-width:100%;overflow:hidden;white-space:nowrap;font-size:11.5px}
+  /* 中间层级可压缩成省略号；首尾（根与当前层）不可压缩，保证上下文不丢。 */
+  #app.app-container .si-breadcrumbs > *{min-width:0;flex-shrink:1;overflow:hidden;text-overflow:ellipsis}
+  #app.app-container .si-breadcrumbs > :first-child,
+  #app.app-container .si-breadcrumbs > :last-child{flex-shrink:0}
   #app.app-container .si-crumb{display:inline-flex;align-items:center;height:1.2em;line-height:1.2;
     appearance:none;-webkit-appearance:none;border:0;background:none;padding:0;margin:0;font:inherit;
     color:var(--muted);cursor:pointer;white-space:nowrap;flex:0 0 auto}
@@ -535,6 +547,22 @@
   #app.app-container .chart-stack{flex:1 1 auto;min-height:0;overflow:auto;padding:1px;display:block}
   #app.app-container .chart-canvas{display:grid;width:100%;height:100%;min-height:0;align-content:stretch;gap:0}
   #app.app-container .chart-canvas.is-max{height:100%}
+  /* 多行版式的行高：不再用 JS 硬算 `calc(rows*220px)`（它会与 height:100% 打架、
+     大屏留底白），改由 JS 写入 `--chart-min-row`，这里只给每行一个最小可读高度。
+     `grid-auto-rows` 兜住 n≥5 的越界行，避免新增行高度塌成 0。 */
+  #app.app-container .chart-canvas{
+    grid-auto-rows:minmax(var(--chart-min-row,0px),1fr)}
+  /* 窄容器自动降单列（2026-12-06）：三列版式在 560px 以下每张卡只剩不足 180px，
+     卷头按钮会折成 3 行把图挤没。用容器查询而不是媒体查询——插件模态可自由拉宽，
+     视口宽度与图表宽度并不等价（`.chart-card` 已声明 `container-type:inline-size`）。 */
+  @container (max-width:560px){
+    #app.app-container .chart-canvas{grid-template-columns:minmax(0,1fr) !important;
+      grid-template-rows:none !important;height:auto !important;min-height:0 !important}
+    #app.app-container .chart-canvas > .vol-card{grid-column:1 !important;grid-row:auto !important}
+    #app.app-container .chart-canvas .chart-split-v,
+    #app.app-container .chart-canvas .chart-split-h,
+    #app.app-container .chart-canvas .chart-split-x{display:none !important}
+  }
   /* 图表之间的拖拽条：列间一条，行间左右各一条，样式与主分栏一致 */
   #app.app-container .chart-split-v{position:relative;cursor:col-resize;touch-action:none;z-index:2;background:transparent}
   #app.app-container .chart-split-v::before{content:'';position:absolute;top:0;bottom:0;left:50%;width:2px;
@@ -548,15 +576,36 @@
     transition:background .15s ease}
   #app.app-container .chart-split-h:hover::before,
   #app.app-container .chart-split-h.is-dragging::before{background:var(--outline)}
-  /* 十字交界手柄：横竖分隔线的交点，一次同时改列宽与该行高度；所有交叉点都可拖。 */
-  #app.app-container .chart-split-x{position:relative;cursor:move;touch-action:none;z-index:3;background:transparent;margin:-8px}
+  /* 十字交界手柄：横竖分隔线的交点，一次同时改列宽与该行高度。
+     2026-12-06：命中区从 `margin:-8px`（约 26×26，且会盖住卡片内的
+     `.vol-chart-resize`）收为 18×18 的居中十字点，并让 `z-index` 低于
+     卡片内拖拽条——用户想拖图高时不再被十字手柄静默抢走 pointer。 */
+  #app.app-container .chart-split-x{position:relative;cursor:move;touch-action:none;z-index:1;
+    background:transparent;width:18px;height:18px;align-self:center;justify-self:center}
   #app.app-container .chart-split-x::before{content:'';position:absolute;left:50%;top:50%;width:10px;height:10px;
     transform:translate(-50%,-50%);border-radius:50%;border:1px solid var(--border);background:var(--panel-3);opacity:0;
     transition:opacity .12s,background .12s}
   #app.app-container .chart-split-x:hover::before,
   #app.app-container .chart-split-x.is-dragging::before{opacity:1;background:var(--outline)}
-  /* 空间不够时**优先**隐藏占用可视化（体积环/条），标题与勾选列表保持可见。 */
-  #app.app-container .vol-card.is-tight .vol-chart{display:none}
+  /* 卡片内的图表高度拖拽条必须压在十字手柄之上（见下方 .vol-chart-resize 定义的 z-index）。 */
+  /* 空间不够时的降级策略（2026-12-06 用户铁律：**禁止整块隐藏图表**）。
+     旧策略 `.vol-card.is-tight .vol-chart{display:none}` 已废除——图表一消失，
+     用户就完全看不到各分类的体积占比。现在只压高度：卡片变矮时占用条收缩成
+     一条 12px 极简色带，颜色与比例仍然可辨；圆环同理只缩不藏。 */
+  #app.app-container .vol-card.is-tight .vol-chart{min-height:12px;padding:4px 10px}
+  /* 条形图在紧凑态取消垂直 padding：12px 高的容器里若再扣 8px padding，
+     色带只剩 4px 甚至被 flex 溢出裁掉。水平 padding 保留，垂直归零。 */
+  #app.app-container .vol-card.is-tight .vol-chart.is-bar{padding:0 10px}
+  #app.app-container .vol-card.is-tight .vol-chart.is-bar .vc-stack{height:100%;min-height:12px}
+  /* 极小空间模式：卡片高度 <150 或可用高 <28 时由 JS 打 is-band。
+     此时只留一条贴着边框的 12px 色带，不保留内边距与圆环外框。 */
+  #app.app-container .vol-card.is-band .vol-chart{min-height:12px;padding:0 6px}
+  #app.app-container .vol-card.is-band .vol-chart.is-bar{padding:0 6px}
+  #app.app-container .vol-card.is-band .vol-chart.is-bar .vc-stack{height:12px;min-height:12px}
+  /* 圆环在色带档同样只缩不藏：只压 max-width 会让 svg 按 viewBox 保持横纵比但被父级
+     height 夹成椭圆，故 width/height 同步压到 12px，保持正圆且完整可见。 */
+  #app.app-container .vol-card.is-band .vol-chart.is-donut{min-height:12px;padding:0 6px}
+  #app.app-container .vol-card.is-band .vol-chart.is-donut .vc-donut{width:12px;height:12px;max-width:100%;max-height:100%}
 
   /* 数据包偏好：整列列表，像图表下的类目行，不挤在一侧 */
   #app.app-container .chart-prefs{display:flex;flex-direction:column;height:100%;min-height:0;padding:8px 10px;gap:8px}
@@ -655,18 +704,26 @@
   #app.app-container .vc-c12{--vc:var(--vc-c12)}
   #app.app-container .vol-chart{flex:0 0 auto;min-height:84px;padding:12px 14px;border-bottom:1px solid var(--border);
     display:flex;align-items:center;justify-content:center;box-sizing:border-box}
+  /* 条形图下限解除（2026-12-06 用户铁律）：拖到极限只剩一条 12px 色带也必须保留。
+     圆环保留 84px 下限（几何要求高度），条形只靠内部 .vc-stack 表达比例。 */
+  #app.app-container .vol-chart.is-bar{min-height:12px}
   #app.app-container .vol-chart.is-empty{display:none}
   /* 占用条 / 环形的高度可以上下拖动，不再写死（2026-11-17 用户裁定）。 */
   #app.app-container .vol-chart-resize{flex:0 0 9px;height:9px;cursor:row-resize;touch-action:none;
-    position:relative;background:transparent}
+    position:relative;z-index:2;background:transparent}
   #app.app-container .vol-chart-resize::before{content:'';position:absolute;left:12px;right:12px;top:50%;height:2px;
     transform:translateY(-50%);border-radius:2px;background:color-mix(in srgb,var(--outline) 28%,transparent);
     transition:background .15s ease}
   #app.app-container .vol-chart-resize:hover::before,
   #app.app-container .vol-chart-resize.is-dragging::before{background:var(--outline)}
   #app.app-container .vol-card:has(.vol-chart.is-empty) .vol-chart-resize{display:none}
-  #app.app-container .vc-stack{display:flex;width:100%;height:34px;border-radius:8px;overflow:hidden;
-    background:var(--panel-3);gap:1px}
+  /* 色带铺满可用高度：默认 34px 观感，但允许被压到 12px（2026-12-06 用户铁律）。
+     写死 34px 会把 12px 的容器顶破，故用 height:100% + min-height:12px，
+     由 .vol-chart 决定实际高度；各分类色块 flex-grow 比例自然缩短、颜色始终可辨。
+     注：普通卡片的 .vol-chart 有 84px 下限且减 padding，100% 仍落在 34px 内，
+     故同时用 max-height 保留既有观感。 */
+  #app.app-container .vc-stack{display:flex;width:100%;height:100%;min-height:12px;max-height:34px;
+    border-radius:8px;overflow:hidden;background:var(--panel-3);gap:1px;box-sizing:border-box}
   #app.app-container .vc-seg{display:block;height:100%;flex-basis:0;flex-shrink:0;min-width:3px;
     background:var(--vc,var(--accent));transition:filter .15s ease}
   #app.app-container .vc-seg:hover{filter:brightness(1.18)}
@@ -683,6 +740,24 @@
     max-width:min(96px,100%);max-height:100%;min-width:0;min-height:0;transform:rotate(-90deg)}
   #app.app-container .vc-arc{stroke:var(--vc,var(--accent))}
   #app.app-container .tree-dot{width:9px;height:9px;border-radius:50%;flex:0 0 auto;background:var(--vc,var(--accent))}
+  /* ── 图表内嵌最小图例（2026-12-06 P1） ──
+     此前颜色只靠下方树行的 `.tree-dot` 解释；树一折叠，`.vol-chart` 就退化成
+     「一条没有说明的彩色带」，触屏又没有 hover 可看 title。这里固定渲染
+     「前三类 + 其他 N 类」，与图表同源（`volChartData().items`），折叠与否都有解释。
+     `min-width:0` + `overflow:hidden` 保证窄卡单行省略，不撑破边贴边的卡片网格。 */
+  #app.app-container .vc-legend{display:flex;flex-wrap:wrap;align-items:center;gap:2px 10px;
+    padding:4px 14px 0;font-size:10px;line-height:1.5;color:var(--muted);min-width:0}
+  #app.app-container .vc-legend-item{display:inline-flex;align-items:center;gap:4px;min-width:0;max-width:100%}
+  #app.app-container .vc-legend-dot{width:7px;height:7px;border-radius:2px;flex:0 0 auto;
+    background:var(--vc,var(--accent))}
+  #app.app-container .vc-legend-dot.is-others{background:color-mix(in srgb,var(--muted) 55%,transparent)}
+  #app.app-container .vc-legend-label{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:11em}
+  #app.app-container .vc-legend-pct{color:var(--muted-2);font-variant-numeric:tabular-nums;flex:0 0 auto}
+  /* 色带档（卡片被压到极限）不再额外留白：图例本身已是 10px 小字，压 padding 即可，
+     绝不 display:none——那等于又回到「折叠后无解释」。 */
+  #app.app-container .vol-card.is-band .vc-legend{padding-top:2px}
+  /* 圆环卡：图例与圆环并排会挤扁圆环，故圆环下方整行排布（默认 flex-wrap 已保证）。 */
+  #app.app-container .vol-chart.is-donut + .vc-legend{padding-top:2px}
 
   /* 树行尾部占用条：宽度 = 该行字节 / 本卡总字节 */
   #app.app-container .tree-occ{flex:0 0 46px;height:4px;border-radius:2px;overflow:hidden;
@@ -896,8 +971,11 @@
 
   /* 面板头内的视图切换：桌面 2 个（图表 / 扩展管理），手机 3 个（图表 / 数据包 / 扩展管理）。
      任何视图宽度都与面板动作**同一行**（2026-11-15 裁定：面板头禁止换行成两行）；
-     放不下时本行退化为纯图标（见 .is-icon-only），不换行。 */
-  #app.app-container .view-switch{display:flex;flex-wrap:nowrap;align-items:center;gap:4px;min-width:0;flex:0 1 auto;overflow:hidden}
+     放不下时本行退化为纯图标（见 .is-icon-only），不换行。
+     2026-12-06 修复：一级主导航**优先占位**（flex:1 1 auto），二级分段已移出本行，
+     面板动作只剩定宽图标，4 个主按钮不再被挤掉；退化仍由 applySwitchDensity 按实测宽度决定。 */
+  #app.app-container .view-switch{display:flex;flex-wrap:nowrap;align-items:center;gap:4px;
+    min-width:0;flex:1 1 auto;overflow:hidden}
   /* 全部按钮统一可见边框底色、同一高度 --ctl-h：激活态只换配色、不换尺寸（2026-11-15 裁定，消灭“大按钮”） */
   #app.app-container .view-switch-btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;
     border:1px solid var(--border);background:var(--panel-3);color:var(--muted);padding:0 9px;border-radius:8px;
@@ -1415,7 +1493,10 @@
     white-space:nowrap}
   #app.app-container .lq-list{flex:1 1 auto;min-height:0;overflow:auto;display:flex;flex-direction:column;gap:6px;
     padding-right:2px;overscroll-behavior:contain}
-  #app.app-container .lq-row{border:1px solid var(--border-strong);border-radius:8px;background:var(--panel-3);
+  /* 任务队列行：纵向 flex 容器内**禁止收缩**（2026-12-06 修复「文字腰斩」）。
+     .lq-list 是 flex-direction:column，默认 flex-shrink:1 会把高行压扁，
+     文字被裁成半行；锁定 flex:0 0 auto 后每行按内容高度完整展开，滚动交给容器。 */
+  #app.app-container .lq-row{flex:0 0 auto;border:1px solid var(--border-strong);border-radius:8px;background:var(--panel-3);
     overflow:hidden}
   #app.app-container .lq-row.is-running{border-color:var(--accent)}
   #app.app-container .lq-row.is-paused{border-color:var(--optional)}
@@ -1444,6 +1525,56 @@
   #app.app-container .lq-detail{border-top:1px solid var(--border);padding:7px 9px;display:flex;flex-direction:column;
     gap:6px;background:var(--panel-2)}
   #app.app-container .lq-detail[hidden]{display:none !important}
+  /* 失败详情行：用色差把「原因 / 建议」从普通字段里拎出来（2026-12-06）。
+     只换浅染底 + 左强调边，不整块实色填充，也不引入硬编码颜色。 */
+  #app.app-container .lq-error-box{display:flex;flex-direction:column;gap:3px;
+    margin:2px 0 1px;padding:6px 8px;border-radius:6px;box-sizing:border-box;
+    border:1px solid var(--drop);border-left:3px solid var(--drop);
+    background:var(--drop-bg);font-size:10.5px;line-height:1.45;overflow-wrap:anywhere}
+  #app.app-container .lq-error-box .lqe-row{display:grid;grid-template-columns:auto minmax(0,1fr);gap:2px 8px;
+    align-items:start;font-size:10.5px;line-height:1.45}
+  #app.app-container .lq-error-box .lqe-k{color:var(--muted);font-size:10px;white-space:nowrap}
+  #app.app-container .lq-error-box .lqe-v{color:var(--text);font-weight:500;min-width:0;overflow-wrap:anywhere}
+  #app.app-container .lq-error-box .lqe-hint{color:var(--optional);min-width:0;overflow-wrap:anywhere}
+  /* 建议行是整句说明，占满两列；否则会被挤进 64px 的标签列换行成一字一行。 */
+  #app.app-container .lq-error-box .lqe-row.lqe-hint{grid-template-columns:minmax(0,1fr)}
+  /* 诊断六字段补齐（2026-12-07）：错误码 / 关联 ID / 原始明细用等宽字体，
+     便于用户照着念给他人或与日志面板逐字对照。 */
+  #app.app-container .lq-error-box .lqe-code,
+  #app.app-container .lq-error-box .lqe-corr,
+  #app.app-container .lq-error-box .lqe-detail{grid-template-columns:minmax(0,1fr)}
+  #app.app-container .lq-error-box .lqe-code .lqe-v,
+  #app.app-container .lq-error-box .lqe-corr .lqe-v,
+  #app.app-container .lq-error-box .lqe-detail .lqe-v{font-family:Consolas,"Cascadia Mono",monospace;font-size:10px}
+  #app.app-container .lq-error-box .lqe-detail .lqe-v{color:var(--muted);font-weight:400}
+  #app.app-container .lq-error-box .lqe-acts{display:flex;flex-wrap:wrap;align-items:center;gap:4px;margin-top:2px}
+  /* 失败三联引导：`?` / 文档 / 看日志 + 复制完整诊断，统一极小按钮。
+     只用浅染底 + 描边，禁整块实色（2026-11-17 用户裁定）。 */
+  #app.app-container .fguide{display:inline-flex;align-items:center;gap:4px;flex-wrap:wrap}
+  #app.app-container .fguide-btn{display:inline-flex;align-items:center;justify-content:center;gap:3px;
+    min-height:18px;padding:1px 7px;border:1px solid var(--border-strong);border-radius:6px;
+    background:var(--panel-3);color:var(--text);font:inherit;font-size:10px;line-height:1.4;
+    cursor:pointer;text-decoration:none;white-space:nowrap}
+  #app.app-container .fguide-btn:hover{border-color:var(--accent);color:var(--accent)}
+  #app.app-container .fguide-btn:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+  /* 日志定位提示条：告诉用户「当前只显示一条关联链」，并给出退出入口。 */
+  #app.app-container .log-focus-bar{flex:0 0 auto;display:flex;align-items:center;gap:6px;flex-wrap:wrap;
+    padding:4px 8px;border-radius:6px;border:1px solid var(--accent-line);background:var(--accent-soft);
+    font-size:10px;color:var(--text)}
+  #app.app-container .log-focus-bar[hidden]{display:none !important}
+  #app.app-container .log-focus-bar .lfb-text{min-width:0;overflow-wrap:anywhere;font-family:Consolas,"Cascadia Mono",monospace}
+  #app.app-container .log-line.is-focus{background:var(--accent-soft-2);border-left:2px solid var(--accent);
+    padding-left:5px}
+  #app.app-container .log-line .ec{color:var(--drop);font-weight:600}
+  #app.app-container .log-line .corr{color:var(--muted-2)}
+  /* 日志页脚：导出脱敏日志 + 反馈渠道。与滚动容器分离，永远看得见。 */
+  #app.app-container .log-feedback{flex:0 0 auto;display:flex;flex-direction:column;gap:4px;
+    padding:5px 8px;border-top:1px solid var(--border);background:var(--panel-2)}
+  #app.app-container .log-feedback[hidden]{display:none !important}
+  #app.app-container .log-feedback .lf-row{display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0}
+  #app.app-container .log-feedback .lf-note{font-size:10px;color:var(--muted);min-width:0;overflow-wrap:anywhere}
+  #app.app-container .log-feedback .lf-rec{font-size:10px;font-weight:600;color:var(--text)}
+  #app.app-container .log-feedback .lf-link{font-weight:600}
   #app.app-container .lq-detail-grid{display:grid;grid-template-columns:64px minmax(0,1fr);gap:2px 8px;font-size:10.5px;
     align-items:start}
   #app.app-container .lq-detail-grid span{color:var(--muted);white-space:nowrap}
@@ -1524,6 +1655,17 @@
   #app.app-container .help-view-body .help-sec{margin-bottom:14px}
   #app.app-container .help-view-body .help-sec:last-child{margin-bottom:0}
   #app.app-container .help-view-body .help-sec h4{margin:0 0 4px;font-size:12px;color:var(--text);font-weight:600}
+  /* 帮助主题导航（2026-12-06）：9 个主题此前有 6 个没有任何入口（P0 死主题）。
+     面板顶部常驻一行主题按钮，任何主题都能 1 次点击直达；窄屏允许换行，
+     不引入横向滚动（scroll-containers.md 契约 2）。 */
+  #app.app-container .help-view-body .help-nav{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 12px;
+    padding-bottom:10px;border-bottom:1px solid var(--border)}
+  #app.app-container .help-nav-btn{appearance:none;-webkit-appearance:none;cursor:pointer;font:inherit;
+    font-size:11px;line-height:1.4;padding:4px 9px;border-radius:999px;min-height:26px;
+    border:1px solid var(--border);background:var(--panel-3);color:var(--muted)}
+  #app.app-container .help-nav-btn:hover{color:var(--text);border-color:var(--accent)}
+  #app.app-container .help-nav-btn.is-active{background:var(--accent-soft);border-color:var(--accent);color:var(--accent)}
+  #app.app-container .help-view-body .help-intro{margin:0 0 8px !important}
   #app.app-container .view-body .check{display:flex;align-items:center;gap:6px;font-size:11px;color:var(--muted);margin:8px 0}
   #app.app-container .view-body .check-sub{padding-left:18px}
   #app.app-container .settings-grid{display:flex;flex-direction:column;gap:2px}
@@ -1642,6 +1784,21 @@
   /* 2026-11-18（G-27 折行落地）：说明类文案已按 G-16/G-27 用 \n 分行，
      容器必须保留换行（pre-line），否则 \n 折叠为空格、分行意图落空。 */
   #app.app-container .toast{white-space:pre-line}
+  /* 富结构失败提示（2026-12-07）：原因 + 怎么办 + 三联引导。
+     它必须**可点击**，因此取消 pointer-events:none，并给出关闭键。 */
+  #app.app-container .toast.is-rich{pointer-events:auto;display:flex;align-items:flex-start;gap:6px;
+    padding:8px 10px 8px 12px;text-align:left;white-space:normal;max-width:min(520px,calc(100% - 24px))}
+  #app.app-container .toast.is-rich .ts-body{display:flex;flex-direction:column;gap:5px;min-width:0}
+  #app.app-container .toast.is-rich .ts-msg{font-size:11.5px;font-weight:600;color:var(--text);overflow-wrap:anywhere}
+  #app.app-container .toast.is-rich .ts-hint{font-size:10.5px;line-height:1.5;color:var(--optional);
+    overflow-wrap:anywhere;white-space:pre-line}
+  #app.app-container .toast.is-rich .ts-close{flex:0 0 auto;width:18px;height:18px;padding:0;
+    display:inline-flex;align-items:center;justify-content:center;border:1px solid var(--border);
+    border-radius:5px;background:var(--panel-3);color:var(--muted);font-size:12px;line-height:1;cursor:pointer}
+  #app.app-container .toast.is-rich .ts-close:hover{color:var(--text);border-color:var(--border-strong)}
+  /* 失败级：左侧强调边用 drop 色区分，但不整块实色（禁大色块）。 */
+  #app.app-container .toast.is-rich[data-level="error"]{border-color:var(--drop);
+    box-shadow:var(--shadow),inset 3px 0 0 var(--drop)}
   #app.app-container .ext-note{white-space:pre-line}
   #app.app-container .cloud-note{white-space:pre-line}
   #app.app-container .pref-head span{white-space:pre-line}
@@ -1843,16 +2000,24 @@
   #app.app-container[data-view="mobile"] .chart-canvas > .vol-card{grid-column:1 !important;grid-row:auto !important;
     height:auto;min-height:0}
   #app.app-container[data-view="mobile"] .chart-split-v,
-  #app.app-container[data-view="mobile"] .chart-split-h{display:none !important}
+  #app.app-container[data-view="mobile"] .chart-split-h,
+  /* 2026-12-06：十字手柄此前**漏在移动端隐藏名单外**。触屏无 hover，
+     它既不可见（opacity:0）又占命中区，会静默吞掉本该滚动的 pointer 手势。 */
+  #app.app-container[data-view="mobile"] .chart-split-x{display:none !important}
   #app.app-container[data-view="mobile"] .vol-card{overflow:visible;resize:none}
   #app.app-container[data-view="mobile"] .vol-card .chart-tree{max-height:none;overflow:visible}
   /* 手机端保留占用条/环形与格式切换：高度可拖，信息不被省略。 */
   #app.app-container[data-view="mobile"] .vol-chart{min-height:64px;padding:8px 10px}
+  /* 手机端条形图同样允许压成 12px 极简色带（2026-12-06 用户铁律，圆环保留 64px）。 */
+  #app.app-container[data-view="mobile"] .vol-chart.is-bar,
+  #app.app-container[data-view="mobile"] .vol-card.is-band .vol-chart{min-height:12px;padding:0 8px}
   /* 手机端只收窄上限（72px 观感），尺寸仍由可用高度反推；写死 72×72 时
      min-height:64px + padding:8px 10px 的内容盒只有 47px ⇒ 溢出 25px，
      而手机 .vol-card 是 overflow:visible，会盖到相邻行。 */
   #app.app-container[data-view="mobile"] .vol-chart.is-donut .vc-donut{max-width:min(72px,100%)}
-  #app.app-container[data-view="mobile"] .vc-stack{height:24px}
+  /* 手机端色带默认 24px 观感；用 max-height 而非固定 height，
+     条形图压到 12px 时不会被 24px 顶破（2026-12-06 用户铁律）。 */
+  #app.app-container[data-view="mobile"] .vc-stack{height:100%;max-height:24px;min-height:12px}
   #app.app-container[data-view="mobile"] .vol-fmt{display:inline-flex}
   #app.app-container[data-view="mobile"] .tree-occ{display:none !important}
   /* 树行换行：名称完整换行；徽标/模式/批量/体积另起一行，不被裁切。 */
@@ -1890,6 +2055,10 @@
        本轮禁改）。这里仅对已有 <label> 包裹的复选框保证 label 自身 ≥32px 命中区。 */
     #app.app-container label:has(> input[type="checkbox"]),
     #app.app-container label:has(> input[type="radio"]){min-height:32px !important}
+    /* `?` 帮助按钮是 width=height=var(--ctl-h) 的正方形 `<a role="button">`：
+       上面 `[role="button"]{min-height:32px !important}` 只抬高度不抬宽度，
+       会把 28×28 的正方形拉成 28×32 的竖长方形。这里宽高同步抬到同一命中区。 */
+    #app.app-container .help-btn{width:32px;height:32px;min-height:32px !important}
     #app.app-container .tree-row .row-bulk{display:inline-flex}
   }
   #app.app-container[data-view="mobile"] .tree-ico{width:18px;height:18px}
@@ -2191,6 +2360,17 @@
 #app.app-container #transfer-view[hidden]{display:none}
 #app.app-container .transfer-body{flex:1 1 auto;min-height:0;display:flex;flex-direction:column;overflow-y:auto;overflow-x:hidden}
 #app.app-container .transfer-tabs{flex:0 0 auto}
+/* 二级分段独立槽位条（2026-12-06 用户裁定：主/副导航物理分离）。
+   二级分段不再待在 .panel-head--switch 的 .panel-actions 里，避免挤压裁掉一级主按钮；
+   独占一行、左对齐、自带分隔，窄屏允许自身横向滚动而不撑破页面。 */
+#app.app-container .transfer-subbar{flex:0 0 auto;display:flex;align-items:center;gap:8px;
+  min-width:0;padding:6px 10px;border-bottom:1px solid var(--border);
+  background:var(--panel-3);
+  background:color-mix(in srgb,var(--panel-3) 55%,transparent);
+  overflow-x:auto;overscroll-behavior-x:contain}
+/* 分段条不得被 `max-width:100%` 压回容器宽度：子栏自身横向滚动就是为了让整条分段
+   保持固有宽度、按钮文字不被压扁/裁掉。这里只固定 flex 收缩，不设宽度上限。 */
+#app.app-container .transfer-subbar .segmented{flex:0 0 auto}
 #app.app-container .transfer-subtabs{flex:0 0 auto;padding:6px 12px 0;display:flex;align-items:center;gap:8px}
 #app.app-container .transfer-subpane{flex:1 1 auto;min-height:0;display:flex;flex-direction:column}
 #app.app-container .transfer-subpane[hidden]{display:none}
@@ -2217,6 +2397,40 @@
   font-size:10.5px;line-height:1.35;color:var(--muted)}
 #app.app-container .cloud-note-box i{flex:0 0 auto;margin-top:2px;color:var(--accent);font-size:11px}
 #app.app-container .cloud-note{font-size:10.5px;line-height:1.35;color:var(--muted);margin:0}
+/* ── 备份计划卡（2026-12-06）──
+   卡片只做新建/启停/状态展示；「仅在页面打开期间生效」是 runner 的硬事实，
+   用独立 .bp-note 常驻显示，不塞进按钮 tooltip（否则等于隐藏关键限制）。 */
+#app.app-container .bp-card{margin-top:8px;padding:8px 10px;border-radius:8px;
+  background:color-mix(in srgb,var(--panel) 55%,transparent);
+  border:1px solid color-mix(in srgb,var(--border) 70%,transparent);
+  display:flex;flex-direction:column;gap:6px}
+#app.app-container .bp-head{display:flex;align-items:center;gap:8px}
+#app.app-container .bp-head .spacer{flex:1}
+#app.app-container .bp-title{font-size:11.5px;font-weight:600;color:var(--text)}
+#app.app-container .bp-note{margin:0;font-size:10px;line-height:1.4;color:var(--muted-2)}
+#app.app-container .bp-list{display:flex;flex-direction:column;gap:5px}
+#app.app-container .bp-row{display:flex;flex-direction:column;gap:4px;padding:6px 8px;
+  border-radius:6px;background:var(--panel-3);border:1px solid transparent}
+#app.app-container .bp-row.is-on{border-color:color-mix(in srgb,var(--accent) 45%,transparent)}
+#app.app-container .bp-toggle{display:flex;align-items:center;gap:6px;min-width:0;font-size:11.5px}
+#app.app-container .bp-row-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#app.app-container .bp-row-meta{display:flex;flex-wrap:wrap;gap:4px 10px;font-size:10px;color:var(--muted)}
+#app.app-container .bp-kv{display:inline-flex;align-items:center;gap:4px;font-variant-numeric:tabular-nums}
+#app.app-container .bp-kv b{font-weight:600;color:var(--muted-2)}
+#app.app-container .bp-status.is-success{color:var(--keep)}
+#app.app-container .bp-status.is-failed{color:var(--drop)}
+#app.app-container .bp-row-actions{display:flex;justify-content:flex-end;gap:6px}
+#app.app-container .bp-editor{display:flex;flex-direction:column;gap:6px}
+#app.app-container .bp-editor[hidden]{display:none}
+#app.app-container .bp-actions{display:flex;justify-content:flex-end;gap:6px}
+/* 布局隔离提示（2026-12-06）：导出区选中包的布局不属本宿主可恢复族时，
+   在动作行内就地显示原因；恢复按钮同时真禁用并给「转去导入区」入口。
+   用浅染底而非实色（G-18/实色守卫），不引入边框分割。 */
+#app.app-container .zone-eligibility{display:inline-flex;align-items:center;gap:4px;padding:2px 8px;
+  border-radius:999px;font-size:10.5px;line-height:1.5;min-width:0;
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#app.app-container .zone-eligibility.is-blocked{background:var(--drop-bg);color:var(--drop)}
+#app.app-container .zone-eligibility.is-warn{background:var(--accent-soft);color:var(--accent)}
 #app.app-container .cloud-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px 10px;align-items:end}
 #app.app-container .cloud-field.span-2{grid-column:span 2}
 #app.app-container .cloud-check.span-2{grid-column:span 2}
@@ -2347,22 +2561,68 @@
 #app.app-container .lan-detail{flex:1 0 100%;font-size:9px;color:var(--muted)}
 #app.app-container .lan-detail:empty{display:none}
 #app.app-container .lan-scan-error{margin:0;font-size:10px;color:var(--optional)}
-/* 全屏扫码覆盖层（2026-11-17 用户裁定：直接进摄像头，扫完跳出，带识别框三态提示） */
-#app.app-container .scan-overlay{position:fixed;inset:0;z-index:9000;display:flex;align-items:center;justify-content:center;background:var(--video-bg)}
+/* 全屏扫码覆盖层（2026-11-17 用户裁定：直接进摄像头，扫完跳出，带识别框三态提示）。
+   2026-12-06 修复：z-index 由 9000 抬到 10050，压在插件全屏模态 #st-converter-modal-overlay
+   （z-index:10000）之上——否则扫码层被宿主/插件模态遮罩盖住，只剩二维码看不到摄像头。
+   层级顺序：模态 10000 < 扫码层 10050。 */
+#app.app-container .scan-overlay{position:fixed;inset:0;z-index:10050;display:flex;flex-direction:column;
+  align-items:center;justify-content:center;gap:10px;background:var(--video-bg);
+  padding:max(14px,3vh) 10px;box-sizing:border-box;overflow-y:auto}
 #app.app-container .scan-overlay[hidden]{display:none}
-#app.app-container .scan-overlay video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;background:var(--video-bg)}
+#app.app-container .scan-overlay video{position:absolute;inset:0;z-index:0;width:100%;height:100%;object-fit:cover;background:var(--video-bg)}
 #app.app-container .scan-frame{position:relative;width:min(74vw,320px);aspect-ratio:1;pointer-events:none}
 #app.app-container .scan-corner{position:absolute;width:26px;height:26px;border:3px solid var(--accent,#4c9ffe)}
 #app.app-container .scan-corner.tl{top:0;left:0;border-right:0;border-bottom:0;border-top-left-radius:8px}
 #app.app-container .scan-corner.tr{top:0;right:0;border-left:0;border-bottom:0;border-top-right-radius:8px}
 #app.app-container .scan-corner.bl{bottom:0;left:0;border-right:0;border-top:0;border-bottom-left-radius:8px}
 #app.app-container .scan-corner.br{bottom:0;right:0;border-left:0;border-top:0;border-bottom-right-radius:8px}
-#app.app-container .scan-status{position:absolute;left:50%;bottom:max(64px,10vh);transform:translateX(-50%);max-width:86vw;
-  padding:8px 14px;border-radius:999px;background:rgba(0,0,0,.72);color:var(--qr-bg);font-size:12px;text-align:center;white-space:nowrap}
+/* 三态提示随遮罩纵排居中（2026-12-06：改回文档流，不再绝对定位盖住错误条与兜底按钮）。
+   文字允许换行：窄屏（≤360px）与超长本地化文案不能横向溢出被裁掉。 */
+#app.app-container .scan-status{flex:0 0 auto;position:relative;z-index:2;left:auto;bottom:auto;transform:none;
+  max-width:86vw;padding:8px 14px;border-radius:999px;box-sizing:border-box;
+  background:rgba(0,0,0,.72);color:var(--qr-bg);font-size:12px;text-align:center;
+  white-space:normal;overflow-wrap:anywhere}
 #app.app-container .scan-status[data-state="hit"]{background:var(--keep);color:var(--ink-on-accent)}
 #app.app-container .scan-status[data-state="other"]{background:var(--optional);color:var(--video-bg)}
 #app.app-container .scan-close{position:absolute;top:max(14px,3vh);right:max(14px,3vw);width:40px;height:40px;border:0;border-radius:50%;
-  background:rgba(0,0,0,.6);color:var(--qr-bg);font-size:24px;line-height:1;cursor:pointer}
+  background:rgba(0,0,0,.6);color:var(--qr-bg);font-size:24px;line-height:1;cursor:pointer;z-index:1}
+/* 扫码层内的错误说明：明确写出相机受限原因，不静默失败。
+   在文档流里位于识别框之下，因此不会被 video 覆盖，也不与右上角 × 重叠。 */
+#app.app-container .scan-overlay .lan-scan-error{flex:0 0 auto;position:relative;z-index:2;max-width:min(86vw,360px);margin:0;
+  padding:6px 12px;border-radius:8px;box-sizing:border-box;
+  background:color-mix(in srgb,var(--drop) 26%,transparent);border:1px solid var(--drop);
+  color:var(--text);font-size:11.5px;line-height:1.45;text-align:center;overflow-wrap:anywhere}
+#app.app-container .scan-overlay .lan-scan-error[data-state="error"]{color:var(--text)}
+#app.app-container .scan-overlay .lan-scan-error[hidden]{display:none}
+/* 兜底操作区：相机不可用时仍然留在扫码层里，用拍照或相册选图把码解出来。
+   纯 token 配色，无硬编码颜色；按钮高度跟随 --ctl-h，触屏可点。 */
+#app.app-container .scan-overlay .lan-scan-fallback{flex:0 0 auto;position:relative;z-index:2;display:flex;flex-direction:column;
+  align-items:center;gap:6px;max-width:min(86vw,360px)}
+#app.app-container .scan-overlay .lan-scan-fallback[hidden]{display:none}
+#app.app-container .scan-overlay .lan-scan-fallback .btn{display:inline-flex;align-items:center;
+  justify-content:center;gap:6px;flex:0 0 auto;min-height:var(--ctl-h);padding:6px 14px;
+  border:1px solid var(--accent-line);border-radius:8px;box-sizing:border-box;
+  background:var(--accent-soft);color:var(--accent);font-size:12px;line-height:1;cursor:pointer}
+#app.app-container .scan-overlay .lan-scan-fallback .btn:hover{background:var(--accent-soft-2);color:var(--text)}
+#app.app-container .scan-overlay .lan-scan-fallback .btn i{font-size:12px;line-height:1}
+#app.app-container .scan-overlay .lan-scan-fallback-hint{font-size:10.5px;line-height:1.4;
+  color:var(--muted);text-align:center;overflow-wrap:anywhere}
+#app.app-container .scan-overlay .lan-scan-fallback-hint:empty{display:none}
+/* 短屏横屏（手机横置，可用高 ≤ 520px）：`justify-content:center` 在内容高于容器时
+   会把溢出部分裁在**顶部**，用户永远看不到错误条与兜底按钮。改为 `flex-start` 滚动 +
+   内容块 `margin:auto 0`：放得下时 auto 边距自动居中，放不下时 auto 边距塌为 0，
+   内容从顶端开始、可正常滚动，绝不会被裁。 */
+@media (max-height:520px){
+  #app.app-container .scan-overlay{justify-content:flex-start}
+  #app.app-container .scan-overlay>.scan-status,
+  #app.app-container .scan-overlay>.lan-scan-error,
+  #app.app-container .scan-overlay>.lan-scan-fallback,
+  #app.app-container .scan-overlay>.scan-frame{margin:auto 0}
+  #app.app-container .scan-overlay>.scan-status{margin-bottom:0}
+  #app.app-container .scan-overlay>.lan-scan-error{margin-top:0}
+  #app.app-container .scan-overlay>.lan-scan-fallback{margin-top:0}
+  #app.app-container .scan-overlay>.scan-frame{width:min(46vw,200px);margin-top:4px}
+}
 @media (max-width:860px){
   #app.app-container .lan-body{max-height:none}
   #app.app-container .lan-recv{order:-1;border-top:0;border-bottom:1px dashed var(--border);padding-top:0;padding-bottom:8px}

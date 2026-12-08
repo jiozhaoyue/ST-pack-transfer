@@ -6,6 +6,9 @@
  * 因此可在 Node 里直接单测。
  */
 
+/* 格式化本体唯一真源在 `format-model.js`：本模块不再持有第二份格式化实现。 */
+import { formatBytes } from './format-model.js';
+
 /** 固定类目顺序 —— 配色按此顺序轮转，跨会话稳定，不随 entries 排列变化。 */
 export const SI_CATEGORY_ORDER = Object.freeze([
   'chats', 'characters', 'worlds', 'images', 'attachments', 'presets',
@@ -71,22 +74,25 @@ export function iconKey(raw) {
   return ICON_ALIAS[String(raw ?? '')] || 'file';
 }
 
-/** 字节数 → 人类可读。非有限值返回占位横线，由调用方决定是否显示 `?`。 */
+/**
+ * 字节数 → 人类可读。
+ *
+ * **格式化本体唯一真源在 `format-model.js`**（`formatBytes`）；此处只保留本模块
+ * 既有的**占位符语义**：`null` / 非有限值返回 `—`（未知读数），由调用方决定
+ * 是否改显 `?`。这不是第二份格式化实现，只是一层占位字符适配。
+ */
 export function formatSize(bytes) {
   if (bytes === null || bytes === undefined) return '—';
   const n = Number(bytes);
   if (!Number.isFinite(n)) return '—';
-  if (n >= 1073741824) return `${(n / 1073741824).toFixed(1)} GB`;
-  if (n >= 1048576) return `${(n / 1048576).toFixed(1)} MB`;
-  if (n >= 1024) return `${(n / 1024).toFixed(1)} KB`;
-  return `${Math.max(0, Math.round(n))} B`;
+  return formatBytes(n);
 }
 
 /** 单条大小：`null` 表示浏览器无法计算 ⇒ 显示 `?`，绝不显示假 0。 */
 export function formatSizeOrUnknown(bytes) {
   if (bytes === null || bytes === undefined) return '?';
   const n = Number(bytes);
-  return Number.isFinite(n) ? formatSize(n) : '?';
+  return Number.isFinite(n) ? formatBytes(n) : '?';
 }
 
 export function entriesTotal(entries) {

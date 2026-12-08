@@ -1,0 +1,153 @@
+{
+  "$schema": "./schema.json",
+  "version": 1,
+  "source": "src/core/host-capabilities.js :: HOST_MATRIX",
+  "notes": {
+    "zh": "四宿主能力矩阵唯一真源。字段与 HOST_MATRIX 逐字段一致，禁止在此处新增代码里没有的能力；新增宿主只加一行。",
+    "en": "Single source of truth for the four-host capability matrix. Fields mirror HOST_MATRIX one-for-one; never declare a capability the code does not implement."
+  },
+  "hosts": [
+    {
+      "id": "st",
+      "platform": "st",
+      "label": {
+        "zh": "SillyTavern",
+        "en": "SillyTavern"
+      },
+      "bulkRestore": false,
+      "itemRestore": true,
+      "granularity": "category",
+      "backupSelection": "full-only",
+      "accountWindow": false,
+      "storagePage": false,
+      "serverTransfer": false,
+      "userFiles": [
+        "characters/",
+        "chats/",
+        "group chats/",
+        "groups/",
+        "worlds/",
+        "OpenAI Settings/",
+        "NovelAI Settings/",
+        "KoboldAI Settings/",
+        "TextGen Settings/",
+        "instruct/",
+        "context/",
+        "sysprompt/",
+        "reasoning/",
+        "themes/",
+        "movingUI/",
+        "QuickReplies/",
+        "backgrounds/",
+        "User Avatars/",
+        "user/images/",
+        "settings.json",
+        "secrets.json"
+      ],
+      "storageEngines": [
+        "jsonl"
+      ],
+      "nativeExportTrigger": false,
+      "nativeBusyProbe": false,
+      "excludedCategories": [
+        "assets/",
+        "user/files/",
+        "thumbnails/",
+        "vectors/",
+        "extensions/",
+        "public/scripts/extensions/",
+        "backups/"
+      ],
+      "notes": {
+        "zh": "没有整包恢复端点。有覆盖 10 类数据的当前用户分项写入端点，普通用户即可调用。settings.json 是整文件覆盖，回灌必须先 GET 再深合并再 POST。",
+        "en": "No full-package restore endpoint. Per-category write endpoints cover 10 data kinds and work for normal users. settings.json is whole-file overwrite, so restore must GET, deep-merge, then POST."
+      }
+    },
+    {
+      "id": "luker",
+      "platform": "luker",
+      "label": {
+        "zh": "Luker",
+        "en": "Luker"
+      },
+      "bulkRestore": true,
+      "itemRestore": true,
+      "granularity": "file",
+      "backupSelection": "selective",
+      "accountWindow": true,
+      "storagePage": true,
+      "serverTransfer": false,
+      "userFiles": [
+        "*"
+      ],
+      "storageEngines": [
+        "jsonl",
+        "sqlite",
+        "postgres"
+      ],
+      "nativeExportTrigger": true,
+      "nativeBusyProbe": true,
+      "excludedCategories": [],
+      "notes": {
+        "zh": "整包恢复由服务端解包落盘，分片上传同样支持，包内任意路径都能落。备份端点接受类目选择，可透传勾选。",
+        "en": "Server-side unpack writes any path in the package; bulk restore supports chunked upload. The backup endpoint accepts category selection, so selections pass through."
+      }
+    },
+    {
+      "id": "tt",
+      "platform": "tt",
+      "label": {
+        "zh": "TauriTavern",
+        "en": "TauriTavern"
+      },
+      "bulkRestore": false,
+      "itemRestore": false,
+      "granularity": "none",
+      "backupSelection": "none",
+      "accountWindow": false,
+      "storagePage": false,
+      "serverTransfer": false,
+      "userFiles": [],
+      "storageEngines": [
+        "jsonl"
+      ],
+      "nativeExportTrigger": false,
+      "nativeBusyProbe": false,
+      "excludedCategories": [
+        "*"
+      ],
+      "notes": {
+        "zh": "桌面 WebView2 应用，没有浏览器可调用的写入端点。只能用宿主原生数据迁移人工导入。",
+        "en": "Desktop WebView2 app with no browser-reachable write endpoint; only native data migration can import."
+      }
+    },
+    {
+      "id": "pt",
+      "platform": "pt",
+      "label": {
+        "zh": "PureTavern",
+        "en": "PureTavern"
+      },
+      "bulkRestore": false,
+      "itemRestore": false,
+      "granularity": "none",
+      "backupSelection": "none",
+      "accountWindow": false,
+      "storagePage": false,
+      "serverTransfer": false,
+      "userFiles": [],
+      "storageEngines": [
+        "sqlite"
+      ],
+      "nativeExportTrigger": false,
+      "nativeBusyProbe": false,
+      "excludedCategories": [
+        "*"
+      ],
+      "notes": {
+        "zh": "原生归档是内部模块模型，没有写入端点。只能用数据管理面板人工导入。",
+        "en": "Native archive is an internal module model with no write endpoint; import via the data management panel only."
+      }
+    }
+  ]
+}

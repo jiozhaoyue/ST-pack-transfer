@@ -1,6 +1,8 @@
 import {
   resolveSite, authHeaders, withTokenQuery, contentEndpoint, contentAcceptHeader, remoteFileUrl,
 } from './git-site.js';
+/* 超时实现唯一真源（含 abort 传递与超时错误映射）。 */
+import { fetchWithTimeout } from './async-utils.js';
 
 /**
  * 仓库文件抓取（纯 IO）——给「Web 形态把扩展装进数据包」用。
@@ -22,13 +24,28 @@ export const MAX_BYTES = 80 * 1024 * 1024;
 /** 单个请求的超时（毫秒）——没有上限时一个卡住的连接会让整次安装永远 pending */
 export const REQUEST_TIMEOUT_MS = 20000;
 
-function withTimeout(fetchImpl, timeoutMs) {
-  return (url, init = {}) => {
-    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-    const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
-    const merged = controller ? { ...init, signal: controller.signal } : init;
-    return Promise.resolve(fetchImpl(url, merged)).finally(() => { if (timer) clearTimeout(timer); });
-  };
+/**
+ * 给单次请求加超时，并串联外部 `signal`。
+ *
+ * **超时实现唯一真源在 `async-utils.fetchWithTimeout`**（2026-12-08 去重归一）：
+ * 本函数只负责把「fetch 包装成固定超时的 fetchImpl」这一层适配，
+ * 超时定时器、abort 传递、AbortError → 超时错误的映射都由共享实现完成，
+ * 避免这里与其它三处 UI 版本各自演化出不同语义。
+ *
+ * 两个中止源语义不同，但都必须能打断底层请求：
+ * - 超时（共享实现的定时器）：到点即中止，避免一个卡住的连接让整次安装永远 pending；
+ * - 用户取消（`outerSignal`）：不依赖定时器，立即中止。
+ *
+ * @param {Function} fetchImpl
+ * @param {number} timeoutMs
+ * @param {AbortSignal|null} [outerSignal]
+ * @returns {(url: string, init?: object) => Promise<Response>}
+ */
+function withTimeout(fetchImpl, timeoutMs, outerSignal = null) {
+  return (url, init = {}) => fetchWithTimeout(fetchImpl, url, {
+    ...init,
+    signal: outerSignal || init.signal || null,
+  }, timeoutMs);
 }
 
 function joinQuery(url, params) {
@@ -83,7 +100,12 @@ export function normalizeTree(payload) {
  * 取单个文件。Gitee 没有内容 API（`contentEndpoint` 返回 null），走 raw + access_token。
  * @returns {Promise<{ok:boolean, data:Uint8Array|null, status:number, reason:string}>}
  */
-async function fetchOneFile(repo, ref, file, account, fetchImpl) {
+/**
+ * 取单个文件。Gitee 没有内容 API（`contentEndpoint` 返回 null），走 raw + access_token。
+ * @returns {Promise<{ok:boolean, data:Uint8Array|null, status:number, reason:string}>}
+ */
+async function fetchOneFile(repo, ref, file, account, fetchImpl, signal = null) {
+  if (signal?.aborted) return { ok: false, data: null, status: 0, reason: 'aborted' };
   const secret = account?.secret || '';
   const api = contentEndpoint(repo, ref, file);
   const url = api || remoteFileUrl(repo, ref, file);
@@ -94,8 +116,10 @@ async function fetchOneFile(repo, ref, file, account, fetchImpl) {
     if (!response.ok) return { ok: false, data: null, status: response.status, reason: `http-${response.status}` };
     const buffer = await response.arrayBuffer();
     return { ok: true, data: new Uint8Array(buffer), status: response.status, reason: '' };
-  } catch {
-    return { ok: false, data: null, status: 0, reason: 'network' };
+  } catch (error) {
+    // 外部取消与网络错误必须区分：取消不该被记进 skipped（用户主动放弃，不是文件坏了）。
+    if (signal?.aborted) return { ok: false, data: null, status: 0, reason: 'aborted' };
+    return { ok: false, data: null, status: 0, reason: 'network', message: String(error?.message || error) };
   }
 }
 
@@ -116,8 +140,9 @@ export async function downloadRepoFiles({
   const site = resolveSite(repo, account);
   if (!repo?.ok || !site) return { ok: false, files: [], reason: 'unsupported', skipped: [] };
   if (typeof fetchImpl !== 'function') return { ok: false, files: [], reason: 'unsupported', skipped: [] };
-  const timedFetch = withTimeout(fetchImpl, REQUEST_TIMEOUT_MS);
+  const timedFetch = withTimeout(fetchImpl, REQUEST_TIMEOUT_MS, signal);
 
+  if (signal?.aborted) return { ok: false, files: [], reason: 'aborted', skipped: [] };
   const treeUrl = withTokenQuery(site.site || repo.site, treeEndpoint(repo, ref), account?.secret || '');
   let payload;
   try {
@@ -130,7 +155,8 @@ export async function downloadRepoFiles({
     }
     payload = await response.json();
   } catch {
-    return { ok: false, files: [], reason: 'network', skipped: [] };
+    // 取消必须如实回报为 aborted：否则上层会把「用户点了取消」显示成网络失败。
+    return { ok: false, files: [], reason: signal?.aborted ? 'aborted' : 'network', skipped: [] };
   }
 
   const rows = normalizeTree(payload);
@@ -156,11 +182,14 @@ export async function downloadRepoFiles({
       if (signal?.aborted) return false;
       const row = rows[index];
       // eslint-disable-next-line no-await-in-loop —— 每个 worker 顺序处理自己的槽位
-      const one = await fetchOneFile(repo, ref, row.path, account, timedFetch);
+      const one = await fetchOneFile(repo, ref, row.path, account, timedFetch, signal);
       if (one.ok) {
         bytes += one.data.byteLength;
         if (bytes > MAX_BYTES) return false;
         files.push({ path: row.path, data: one.data });
+      } else if (one.reason === 'aborted') {
+        // 取消不是「文件缺失」：不再继续抢槽，也不把它记进 skipped。
+        return false;
       } else {
         skipped.push(row.path);
       }

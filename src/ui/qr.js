@@ -5,17 +5,54 @@
  * 不再向 `document.head` 注入 classic script——宿主里其它扩展可能占用 `window.qrcode`，
  * 或 CSP 拒绝动态脚本，旧实现会静默返回空串，导致局域网互传不显示二维码（2026-11-17 事故）。
  *
- * 解码：jsQR 仍是 UMD，只在扫码时以 classic `<script>` 注入；失败由调用方如实提示，
- * 不影响「生成二维码 / 复制取件码」主路径。
+ * 解码：**双引擎**。
+ *   1. 原生 `BarcodeDetector`（Chromium 系自带、GPU 加速）——可用时优先，连 jsQR 都不用加载；
+ *   2. 本地 `jsQR`（UMD，扫码时以 classic `<script>` 注入）——其它内核的通用回退。
+ *
+ * 图片解码（`decodeImageSource` / `decodeImageFile`）是**非安全上下文**的救命通道：
+ * 手机经 `http://192.168.x.x` 打开时浏览器禁用 `getUserMedia`，但「系统相机拍照 / 相册选图」
+ * 仍然可用，本模块把图片离线解成二维码文本，全程零网络。
  */
 
 import qrcodeFactory from '../vendor/qrcode-generator.js';
 import { t } from '../i18n/index.js';
 import { PICKUP_PREFIX } from '../core/lan-transfer.js';
 
+/** 不可见字符与全部空白：部分扫码器会给长码插换行，粘贴也可能带零宽字符。 */
+const INVISIBLE_AND_SPACE = /[\s\u200b-\u200d\ufeff]+/g;
+
+/**
+ * 归一化待识别文本：去 BOM、零宽字符与所有空白，并把**前缀**统一成大写。
+ *
+ * 为什么只大写前缀：base64url 负载大小写敏感，动它就把码改坏了；
+ * 而 `decodePickupCode` 要求 `parts[0] === PICKUP_PREFIX` 精确匹配，
+ * 所以「扫码器把前缀改写成小写」必须在归一化这一步修好，否则
+ * 识别成功却解析失败，用户只看到一句莫名其妙的错误。
+ */
+export function normalizeCodeText(text) {
+  if (typeof text !== 'string') return '';
+  const compact = text.replace(INVISIBLE_AND_SPACE, '');
+  if (!compact) return '';
+  const head = `${PICKUP_PREFIX}.`;
+  const lead = compact.slice(0, head.length);
+  if (lead.length === head.length && lead.toUpperCase() === head.toUpperCase()) {
+    return PICKUP_PREFIX + compact.slice(PICKUP_PREFIX.length);
+  }
+  return compact;
+}
+
+const PREFIX_PATTERN = String(PICKUP_PREFIX).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/**
+ * 合法负载：`<PREFIX>.<z|n>.<base64url>`。
+ * 前缀按**大小写不敏感**匹配——同一张码被不同扫码器/输入法改写大小写时不应被判成「别人的码」。
+ */
+const OUR_CODE = new RegExp(`^${PREFIX_PATTERN}\\.(?:z|n)\\.[A-Za-z0-9_\\-+/=]+$`, 'i');
+
 /** 扫码识别框判定：文本是否本工具的局域网取件码（`SZC1.<flag>.<body>`）。 */
 export function isOurCode(text) {
-  return typeof text === 'string' && text.startsWith(`${PICKUP_PREFIX}.`);
+  const normalized = normalizeCodeText(text);
+  return normalized.length > 0 && OUR_CODE.test(normalized);
 }
 
 const VENDOR = {
@@ -56,6 +93,262 @@ export function ready() {
   return loading;
 }
 
+/* ─────────────────────────────────────────────────────────────────────────────
+ * 引擎探测：原生 BarcodeDetector 优先，jsQR 兜底
+ * ───────────────────────────────────────────────────────────────────────────── */
+
+/** 原生 BarcodeDetector 构造器；不存在或不支持 `qr_code` 时为 null。 */
+function nativeDetectorCtor() {
+  const Ctor = typeof window !== 'undefined' ? window.BarcodeDetector : undefined;
+  if (typeof Ctor !== 'function') return null;
+  try {
+    /* 规范允许 `getSupportedFormats()` 缺席（旧实现），此时按「支持」处理，
+       真实能力在 `detect()` 抛错时由 `decodeWithNative` 如实降级。 */
+    if (typeof Ctor.getSupportedFormats === 'function') {
+      const formats = Ctor.getSupportedFormats();
+      if (Array.isArray(formats) && !formats.includes('qr_code')) return null;
+    }
+  } catch {
+    return null;
+  }
+  return Ctor;
+}
+
+/** 原生引擎是否可用（同步探测，不加载任何脚本）。 */
+export function nativeDecodeReady() {
+  return nativeDetectorCtor() !== null;
+}
+
+let detector = null;
+let detectorCtor = null;
+
+/**
+ * 惰性创建唯一 detector 实例：每帧新建会让原生实现反复初始化，拖慢检测。
+ *
+ * 缓存跟着**构造器**走：宿主后来才装上 polyfill、或页面切换实现时自动重建，
+ * 不会把「第一次探测到的空结果」永远钉死。
+ */
+function getDetector() {
+  const Ctor = nativeDetectorCtor();
+  if (!Ctor) {
+    detector = null;
+    detectorCtor = null;
+    return null;
+  }
+  if (detector && detectorCtor === Ctor) return detector;
+  try {
+    detector = new Ctor({ formats: ['qr_code'] });
+    detectorCtor = Ctor;
+  } catch {
+    detector = null;
+    detectorCtor = null;
+  }
+  return detector;
+}
+
+/** 从 detector 结果里取第一条非空文本。 */
+function firstResultText(results) {
+  if (!Array.isArray(results)) return '';
+  for (const item of results) {
+    const raw = typeof item?.rawValue === 'string' ? item.rawValue : '';
+    if (raw) return raw;
+  }
+  return '';
+}
+
+/** 用原生引擎解一张图源（ImageBitmap / canvas / video / img 皆可）。 */
+async function decodeWithNative(source) {
+  const det = getDetector();
+  if (!det) return '';
+  try {
+    return firstResultText(await det.detect(source));
+  } catch {
+    /* 图片过大或格式不受支持：交给 jsQR，不让一条异常打断解码链。 */
+    return '';
+  }
+}
+
+/** 用 jsQR 解一张 ImageData。库未加载时先按需加载，加载失败返回空串。 */
+async function decodeWithJsQr(imageData) {
+  if (!imageData) return '';
+  try {
+    await ready();
+  } catch {
+    return '';
+  }
+  const decode = typeof window !== 'undefined' ? window.jsQR : undefined;
+  if (typeof decode !== 'function') return '';
+  try {
+    const hit = decode(imageData.data, imageData.width, imageData.height, { inversionAttempts: 'attemptBoth' });
+    return typeof hit?.data === 'string' ? hit.data : '';
+  } catch {
+    return '';
+  }
+}
+
+/** 解码库失败后的退避截止时间：避免实时循环里每帧都重新注入一次 <script>。 */
+let decoderBackoffUntil = 0;
+const DECODER_RETRY_MS = 15000;
+
+/** 退避期内直接用 jsQR，不再尝试加载（返回 false 表示该跳帧）。 */
+async function decodeWithJsQrThrottled(imageData) {
+  if (Date.now() < decoderBackoffUntil) return '';
+  try {
+    await ready();
+  } catch {
+    decoderBackoffUntil = Date.now() + DECODER_RETRY_MS;
+    return '';
+  }
+  return decodeWithJsQr(imageData);
+}
+
+/* ─────────────────────────────────────────────────────────────────────────────
+ * 图片解码：非安全上下文（http 局域网 IP）的唯一可用通道
+ * ───────────────────────────────────────────────────────────────────────────── */
+
+/** 单边上限：超过就等比缩到这个尺寸内。手机原图 4000px 直接进 jsQR 会卡死主线程。 */
+export const IMAGE_MAX_SIDE = 1600;
+
+/** 计算等比缩放后的画布尺寸；取整后至少 1px。 */
+export function fitImageSize(width, height, maxSide = IMAGE_MAX_SIDE) {
+  const w = Math.max(0, Math.floor(Number(width) || 0));
+  const h = Math.max(0, Math.floor(Number(height) || 0));
+  if (!w || !h) return { width: 0, height: 0 };
+  const limit = Math.max(1, Math.floor(Number(maxSide) || IMAGE_MAX_SIDE));
+  const scale = Math.min(1, limit / Math.max(w, h));
+  return {
+    width: Math.max(1, Math.round(w * scale)),
+    height: Math.max(1, Math.round(h * scale)),
+  };
+}
+
+/**
+ * 把任意图片源绘制成缩放后的 ImageData 候选集。
+ *
+ * 单次解码对「拍歪的/带大留白的照片」容错有限，故额外产出一张中心裁切候选：
+ * 两轮解码都失败才判失败，避免用户重拍十几次。
+ */
+function toImageDataCandidates(source) {
+  if (typeof document === 'undefined') return [];
+  const width = Number(source?.width || source?.naturalWidth || source?.videoWidth) || 0;
+  const height = Number(source?.height || source?.naturalHeight || source?.videoHeight) || 0;
+  if (!width || !height) return [];
+  const target = fitImageSize(width, height);
+  if (!target.width || !target.height) return [];
+
+  const canvas = document.createElement('canvas');
+  canvas.width = target.width;
+  canvas.height = target.height;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  if (!ctx) return [];
+  try {
+    ctx.drawImage(source, 0, 0, target.width, target.height);
+  } catch {
+    return [];
+  }
+
+  const out = [];
+  try {
+    out.push(ctx.getImageData(0, 0, target.width, target.height));
+  } catch {
+    return [];
+  }
+
+  /* 中心裁切候选：边长取短边，覆盖用户「码没摆正/离太远」的常见情况。 */
+  const side = Math.min(target.width, target.height);
+  if (side > 0 && (target.width > side || target.height > side)) {
+    const x = Math.floor((target.width - side) / 2);
+    const y = Math.floor((target.height - side) / 2);
+    try {
+      out.push(ctx.getImageData(x, y, side, side));
+    } catch {
+      /* 第二个候选拿不到不影响第一个 */
+    }
+  }
+  return out;
+}
+
+/**
+ * 解码任意图片源（ImageBitmap / HTMLImageElement / HTMLCanvasElement / HTMLVideoElement）。
+ *
+ * 返回**归一化前**的原始文本（调用方负责 `isOurCode` 判定），识别不到返回 `null`。
+ * 全程离线：不联网、不上传、不写宿主存储。
+ *
+ * @param {*} source 图片源
+ * @returns {Promise<string|null>}
+ */
+export async function decodeImageSource(source) {
+  if (!source) return null;
+
+  /* 原生引擎直接吃图片源，不用先画布化——快一个数量级。 */
+  const nativeText = await decodeWithNative(source);
+  if (nativeText) return nativeText;
+
+  const candidates = toImageDataCandidates(source);
+  for (const imageData of candidates) {
+    const text = await decodeWithJsQr(imageData);
+    if (text) return text;
+  }
+  return null;
+}
+
+/** `createImageBitmap` 解出的位图用完必须释放，否则手机端连续拍照会暴涨内存。 */
+function releaseBitmap(bitmap) {
+  try { bitmap?.close?.(); } catch { /* 已释放或不支持 */ }
+}
+
+/** 用 `<img>` + ObjectURL 读图（`createImageBitmap` 缺失或失败时的回退）。 */
+function loadImageElement(file) {
+  return new Promise((resolve, reject) => {
+    if (typeof document === 'undefined') { reject(new Error(t('qr.noDocument'))); return; }
+    if (typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') {
+      reject(new Error(t('qr.imageUnsupported')));
+      return;
+    }
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    const cleanup = () => { try { URL.revokeObjectURL(url); } catch { /* 已释放 */ } };
+    img.onload = () => { cleanup(); resolve(img); };
+    img.onerror = () => { cleanup(); reject(new Error(t('qr.imageDecodeFailed'))); };
+    try {
+      img.src = url;
+    } catch (err) {
+      cleanup();
+      reject(err);
+    }
+  });
+}
+
+/**
+ * 解码用户选的图片文件（系统相机拍的照片或相册里的二维码截图）。
+ *
+ * @param {Blob|File} file 图片文件
+ * @returns {Promise<string|null>} 识别到的原始文本；非图片/读不出/无码时抛错或返回 null
+ */
+export async function decodeImageFile(file) {
+  if (!file) return null;
+  if (typeof document === 'undefined') throw new Error(t('qr.noDocument'));
+
+  if (typeof createImageBitmap === 'function') {
+    let bitmap = null;
+    try {
+      bitmap = await createImageBitmap(file);
+    } catch {
+      bitmap = null;
+    }
+    if (bitmap) {
+      try {
+        return await decodeImageSource(bitmap);
+      } finally {
+        releaseBitmap(bitmap);
+      }
+    }
+  }
+
+  const img = await loadImageElement(file);
+  return decodeImageSource(img);
+}
+
 /** 同步生成 SVG；编码失败返回空串，调用方据此显示明确占位（粘贴始终可用）。 */
 export function encodeSvg(text) {
   if (typeof qrcodeFactory !== 'function') return '';
@@ -71,32 +364,74 @@ export function encodeSvg(text) {
 }
 
 /**
+ * 把 `getUserMedia` 的异常翻译成**结构化原因**，供控制器决定兜底通道文案。
+ *
+ * 返回 `{ reason, detail }`：`reason` 是稳定枚举，`detail` 是原始可读信息。
+ * 不在这里拼中文提示——文案一律走 i18n，本函数只负责归因。
+ */
+export function classifyCameraError(err) {
+  const name = String(err?.name || '');
+  const message = String(err?.message || '');
+  if (name === 'NotAllowedError' || name === 'SecurityError') return { reason: 'permission', detail: message };
+  if (name === 'NotFoundError' || name === 'OverconstrainedError') return { reason: 'nocamera', detail: message };
+  if (name === 'NotReadableError' || name === 'AbortError') return { reason: 'busy', detail: message };
+  if (name === 'TypeError') return { reason: 'insecure', detail: message };
+  return { reason: 'unknown', detail: message || name };
+}
+
+/**
+ * 摄像头是否可能可用（安全上下文 + mediaDevices 齐备）。
+ *
+ * 注意：**返回 false 不是错误**，调用方应切兜底通道（拍照/选图），不要关掉扫码层。
+ */
+export function cameraSupported() {
+  if (typeof window !== 'undefined' && window.isSecureContext === false) return false;
+  if (typeof navigator === 'undefined') return false;
+  return typeof navigator.mediaDevices?.getUserMedia === 'function';
+}
+
+/**
  * 调摄像头扫二维码。返回停止函数；任何失败都经 `onError` 如实上报，
  * 粘贴输入不受影响。所有等待/循环都有明确出口。
+ *
+ * `onError` 第一个参数是**可读文案**（向后兼容旧调用方），第二个参数是结构化原因。
  */
 export async function scan({ video, canvas, onResult, onError, onDetect, signal } = {}) {
   if (signal?.aborted) return () => {};
-  try {
-    await ready();
-  } catch (err) {
-    onError?.(err?.message || t('qr.unavailable'));
+  if (!video) {
+    onError?.(t('qr.canvasUnavailable'), { reason: 'nocanvas', detail: '' });
     return () => {};
   }
-  if (signal?.aborted) return () => {};
-  if (!video || !canvas) {
-    onError?.(t('qr.canvasUnavailable'));
-    return () => {};
-  }
-  if (!navigator.mediaDevices?.getUserMedia) {
-    onError?.(t('qr.cameraUnsupported'));
+  if (!cameraSupported()) {
+    const insecure = typeof window !== 'undefined' && window.isSecureContext === false;
+    onError?.(t('qr.cameraUnsupported'), { reason: insecure ? 'insecure' : 'nocamera', detail: '' });
     return () => {};
   }
 
+  /* 原生引擎可用时省掉 jsQR 预加载（少一个 257KB 脚本）；
+     但**不能省掉 jsQR 兜底本身**：原生 detector 对图片源尺寸/格式挑剔，实时帧也可能连续抛错。
+     因此只在原生不可用时预加载，原生可用时仍保留「已就绪则兜这一帧」的懒加载回退路径。 */
+  const nativeDetector = getDetector();
+  if (!nativeDetector) {
+    /* 只有必须走 jsQR 时才需要画布：缺画布就如实报错，不静默卡死。 */
+    if (!canvas) {
+      onError?.(t('qr.canvasUnavailable'), { reason: 'nocanvas', detail: '' });
+      return () => {};
+    }
+    try {
+      await ready();
+    } catch (err) {
+      onError?.(err?.message || t('qr.unavailable'), { reason: 'decoder', detail: String(err?.message || '') });
+      return () => {};
+    }
+    if (signal?.aborted) return () => {};
+  }
   let stream = null;
   try {
     stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
   } catch (err) {
-    onError?.(t('qr.cameraFailed', { msg: err?.message || t('qr.permissionDenied') }));
+    const info = classifyCameraError(err);
+    onError?.(t('qr.cameraFailed', { msg: info.detail || t('qr.permissionDenied') }), info);
     return () => {};
   }
 
@@ -131,30 +466,80 @@ export async function scan({ video, canvas, onResult, onError, onDetect, signal 
     signal.addEventListener('abort', stop, { once: true });
   }
 
-  const tick = () => {
+  /** 原生引擎可用时直接吃 video 元素，省掉每帧 canvas 读回（手机端最贵的一步）。 */
+  const tryNativeFrame = async () => {
+    if (!nativeDetector) return '';
+    try {
+      return firstResultText(await nativeDetector.detect(video));
+    } catch {
+      /* 单帧失败不致命：下一帧再试，必要时交给 jsQR */
+      return '';
+    }
+  };
+
+  /** 把当前帧读成 ImageData（只在真要用 jsQR 时调用）。 */
+  const grabFrame = () => {
+    const width = video.videoWidth;
+    const height = video.videoHeight;
+    if (!width || !height) return null;
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return null;
+    ctx.drawImage(video, 0, 0, width, height);
+    return ctx.getImageData(0, 0, width, height);
+  };
+
+  let ticking = false;
+  /* 原生引擎连续空帧计数：达到阈值就懒加载一次 jsQR 兜底。
+     原生 detector 在某些机型/光照下会长期返回空数组却不抛错，此时只有 jsQR 能救；
+     预加载会白付 257KB，故按帧数触发，且只尝试一次。 */
+  let nativeMisses = 0;
+  let jsQrFallbackTried = !nativeDetector;
+  const NATIVE_MISS_LIMIT = 30;
+  const tick = async () => {
     if (stopped) return;
+    if (ticking) {
+      raf = requestAnimationFrame(tick);
+      return;
+    }
     if (video.readyState >= 2) {
-      const width = video.videoWidth;
-      const height = video.videoHeight;
-      if (width && height) {
-        canvas.width = width;
-        canvas.height = height;
-        const ctx = canvas.getContext('2d', { willReadFrequently: true });
-        ctx.drawImage(video, 0, 0, width, height);
-        const image = ctx.getImageData(0, 0, width, height);
-        const hit = window.jsQR(image.data, width, height, { inversionAttempts: 'dontInvert' });
-        if (hit?.data) {
-          /* 每帧命中都上报，驱动识别框三态提示。onDetect 返回 false 表示"非本工具码，继续扫"；
-             未传 onDetect 或返回非 false 则接受：停流 + onResult（保持旧行为的即时跳出）。 */
-          const accept = onDetect ? onDetect(hit.data) !== false : true;
-          if (!accept) {
-            raf = requestAnimationFrame(tick);
-            return;
+      ticking = true;
+      let raw = '';
+      try {
+        raw = await tryNativeFrame();
+        if (!raw && nativeDetector) {
+          nativeMisses += 1;
+          if (!jsQrFallbackTried && nativeMisses >= NATIVE_MISS_LIMIT) {
+            jsQrFallbackTried = true;
+            /* 加载失败不抛：`decodeWithJsQrThrottled` 自带退避与空串回退。 */
+            ready().catch(() => {});
           }
-          stop();
-          onResult?.(hit.data);
+        } else if (raw) {
+          nativeMisses = 0;
+        }
+        /* 原生没命中也别急着注入脚本：只在 jsQR 已就绪时兜这一帧。 */
+        if (!raw && typeof window.jsQR === 'function') {
+          const imageData = grabFrame();
+          if (imageData) raw = await decodeWithJsQrThrottled(imageData);
+        }
+      } catch {
+        raw = '';
+      } finally {
+        ticking = false;
+      }
+      if (stopped) return;
+      if (raw) {
+        /* 每帧命中都上报，驱动识别框三态提示。onDetect 返回 false 表示"非本工具码，继续扫"；
+           未传 onDetect 或返回非 false 则接受：停流 + onResult（保持旧行为的即时跳出）。 */
+        const accept = onDetect ? onDetect(raw) !== false : true;
+        if (!accept) {
+          raf = requestAnimationFrame(tick);
           return;
         }
+        stop();
+        onResult?.(raw);
+        return;
       }
     }
     raf = requestAnimationFrame(tick);
@@ -163,4 +548,16 @@ export async function scan({ video, canvas, onResult, onError, onDetect, signal 
   return stop;
 }
 
-export const qr = { ready, encodeReady, encodeSvg, scan, isOurCode };
+export const qr = {
+  ready,
+  encodeReady,
+  encodeSvg,
+  scan,
+  isOurCode,
+  normalizeCodeText,
+  cameraSupported,
+  classifyCameraError,
+  nativeDecodeReady,
+  decodeImageSource,
+  decodeImageFile,
+};

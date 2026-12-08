@@ -15,11 +15,13 @@ const GUARDS = [
   ['check:template-source', 'scripts/single-template-source.js'],
   ['check:dom-scope', 'scripts/dom-scope.js'],
   ['check:control-consumer', 'scripts/control-consumer-guard.js'],
+  ['check:dom-refs', 'tooling/check-dom-refs.mjs'],
   ['check:no-bundler-only', 'tooling/no-bundler-only.js'],
   ['check:i18n', 'scripts/i18n-guard.js'],
   ['check:copy', 'scripts/copy-audit.js'],
   ['check:ui-tokens', 'tooling/check-ui-tokens.mjs'],
   ['check:download-html', 'tooling/check-download-html.mjs'],
+  ['check:offline', 'tooling/check-offline-assets.mjs'],
 ];
 
 const results = [];
@@ -33,5 +35,5 @@ for (const [name, script] of GUARDS) {
   }
 }
 
-console.log('\n[qa:static] 10 条静态守卫全部通过：');
+console.log(`\n[qa:static] ${GUARDS.length} 条静态守卫全部通过：`);
 for (const [name] of results) console.log(`  ✓ ${name}`);

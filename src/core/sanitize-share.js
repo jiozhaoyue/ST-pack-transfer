@@ -103,6 +103,68 @@ export const SHARE_DROP_REASON = Object.freeze({
   CREDENTIAL: 'credential-file-excluded',
 });
 
+/**
+ * 脱敏分发时**允许就地重写内容**的文本扩展名。
+ *
+ * 只收「确定是 UTF-8 文本」的形态：脱敏要复用 `redact()` 的凭据模式，而它只能
+ * 处理字符串。二进制条目（PNG / WebP / 音频 / SQLite）必须继续走 `addLazy` 流式
+ * 直通 —— 把它们整条读进内存再判断是不是文本，等于自己制造 OOM（大包里最常见的
+ * 就是几百 MB 的图片与数据库）。
+ *
+ * `.jsonl` 必须列入：聊天记录是本工具明确允许分发的形态，若漏掉，用户粘贴在
+ * 聊天里的 API key 会原样分发出去。
+ */
+export const SHARE_TEXT_EXTENSIONS = Object.freeze(new Set([
+  '.json', '.jsonl', '.txt', '.md', '.yaml', '.yml', '.csv', '.tsv',
+  '.js', '.mjs', '.cjs', '.ts', '.css', '.html', '.xml', '.ini', '.log',
+]));
+
+/**
+ * 该包内条目是否属于「脱敏时可安全就地重写的文本」。
+ * @param {unknown} hubPath 包内路径
+ * @returns {boolean}
+ */
+export function isShareRedactableEntry(hubPath) {
+  if (typeof hubPath !== 'string' || !hubPath) return false;
+  const base = hubPath.slice(hubPath.lastIndexOf('/') + 1).toLowerCase();
+  const dot = base.lastIndexOf('.');
+  if (dot < 0) return false;
+  return SHARE_TEXT_EXTENSIONS.has(base.slice(dot));
+}
+
+/**
+ * 对保留文本条目做 `redact()` 重写。
+ *
+ * 纪律：
+ * - **先解码再改文本再编码**，绝不在字节层面替换：否则会切坏多字节字符；
+ * - `redact()` 无变更时返回**原始字节引用**，省掉一次整条复制（大 JSON 世界书常见）；
+ * - 输入不是字节/字符串时返回空字节，由调用方按自己的契约处理（不在这里猜）。
+ *
+ * @param {Uint8Array|ArrayBuffer|ArrayBufferView|string} content
+ * @returns {Uint8Array} 清洗后的 UTF-8 字节
+ */
+export function redactShareTextBytes(content) {
+  const encoder = new TextEncoder();
+  if (typeof content === 'string') return encoder.encode(redact(content));
+  let view = null;
+  if (content instanceof Uint8Array) view = content;
+  else if (content instanceof ArrayBuffer) view = new Uint8Array(content);
+  else if (ArrayBuffer.isView(content)) {
+    view = new Uint8Array(content.buffer, content.byteOffset, content.byteLength);
+  }
+  if (!view) return encoder.encode('');
+
+  let text;
+  try {
+    // `fatal: false`：坏字节不抛。宁可原样写回（条目仍在、内容可见），也不静默丢条目
+    text = new TextDecoder('utf-8', { fatal: false }).decode(view);
+  } catch {
+    return view;
+  }
+  const cleaned = redact(text);
+  return cleaned === text ? view : encoder.encode(cleaned);
+}
+
 /** 凭据类文件名（basename 精确匹配） */
 const CREDENTIAL_BASENAMES = Object.freeze(new Set([
   'credentials.json',
@@ -122,13 +184,65 @@ const CREDENTIAL_DIR_SEGMENTS = Object.freeze(new Set(['secrets', '.secrets']));
  */
 function containsCredential(content) {
   if (content === null || content === undefined) return false;
-  let text = content;
-  if (typeof content !== 'string') {
-    // 对象/数组等结构化内容先序列化再扫描，避免凭据藏在对象里被直接放行
-    // 无法序列化（如循环引用）时抛错由门禁冒泡为硬阻断，保持 fail-closed
-    text = JSON.stringify(content);
-    if (typeof text !== 'string') return false;
+
+  /**
+   * 二进制载体必须先**显式解码**再扫描（2026-12-05 审计发现的实际漏洞）。
+   *
+   * 旧实现走 `JSON.stringify(content)`：
+   * - `JSON.stringify(new Uint8Array([...]))` 得到 `{"0":107,"1":101,...}` —— 数字下标对象，
+   *   里面**不可能**出现 `sk-...` 这样的文本，于是「任何二进制里藏的凭据都检测不到」；
+   * - `JSON.stringify(new ArrayBuffer(0))` 得到 `{}` —— 同理放行。
+   *
+   * 而 `preUploadGuard` 的调用方完全可能传字节（导入读文件的天然产物）。
+   * 这是 fail-open，与门禁「无法证明安全就不得外发」的立场直接冲突。
+   */
+  if (typeof content === 'string') {
+    return scanCredentialText(content);
   }
+  if (content instanceof Uint8Array || content instanceof ArrayBuffer || ArrayBuffer.isView(content)) {
+    let view;
+    if (content instanceof Uint8Array) view = content;
+    else if (content instanceof ArrayBuffer) view = new Uint8Array(content);
+    else view = new Uint8Array(content.buffer, content.byteOffset, content.byteLength);
+    // UTF-8 解码后按文本扫描；`fatal: false` 让二进制也能跑完（不必猜内容类型）
+    return scanCredentialText(new TextDecoder('utf-8', { fatal: false }).decode(view));
+  }
+
+  /**
+   * `Blob` / `File` 无法在**同步**门禁里读取内容（`blob.text()` 是异步的）。
+   *
+   * 这里必须 **fail-closed**：无法校验就不能放行。旧实现落到 `JSON.stringify(blob)`，
+   * 得到 `{}` ⇒ 返回 false ⇒ 一个装着明文凭据的 Blob 被判定为「干净」并放行。
+   * 宁可阻断并让调用方先 `.text()`/`.arrayBuffer()` 再送进来，也不能默认放行。
+   */
+  if (typeof Blob !== 'undefined' && content instanceof Blob) {
+    throw new Error(
+      'PreUploadGuardError: 条目内容为 Blob，无法同步校验；请先读取为文本或字节再送入门禁（禁止放行未校验内容）',
+    );
+  }
+
+  // 对象/数组等结构化内容：先序列化再扫描，避免凭据藏在对象里被直接放行。
+  // 无法序列化（如循环引用）时抛错由门禁冒泡为硬阻断，保持 fail-closed。
+  let text;
+  try {
+    text = JSON.stringify(content);
+  } catch {
+    throw new Error('PreUploadGuardError: 条目内容无法序列化校验，禁止放行未校验内容');
+  }
+  if (typeof text !== 'string') {
+    // BigInt / Symbol 等无法 JSON 化的标量：同样无法证明安全 ⇒ 交给门禁硬阻断
+    throw new Error('PreUploadGuardError: 条目内容无法序列化校验，禁止放行未校验内容');
+  }
+  return scanCredentialText(text);
+}
+
+/**
+ * 文本级凭据扫描（`containsCredential` 的唯一判定出口）。
+ * 复用 `logger.redact()` 的凭据模式 + 共享 PEM 正则，两处严格同源。
+ * @param {string} text
+ * @returns {boolean}
+ */
+function scanCredentialText(text) {
   if (!text) return false;
   return redact(text) !== text || containsPemPrivateKey(text);
 }
@@ -149,14 +263,31 @@ const ENV_FAMILY_BASENAME_REGEX = /^.*\.env(?!\.example(?:$|\.))(\..+)?$|^.*\.en
  */
 export function normalizeSharePath(hubPath) {
   if (typeof hubPath !== 'string') return '';
+
+  /**
+   * **循环解码**到不动点（2026-12-05 审计发现的绕过）。
+   *
+   * 旧实现只 `decodeURIComponent` **一次**：`%2563haracters/alice.png`
+   * 第一次解码得到 `%63haracters/alice.png`，以 `%63` 开头的段既不是 `characters`
+   * 也不是任何凭据目录 ⇒ 判定 `drop:false` ⇒ 放行。而目标平台解压后若再解码一次，
+   * 得到的正是 `characters/alice.png` —— 角色卡就这样随包分发出去。
+   *
+   * 解码到不动点（并对百分号编码的段继续解）让判据看到的是**最终形态**。
+   * 上限 5 轮：真实路径不会更深的编码，且必须有界以防构造性输入把 CPU 拖住。
+   */
   let source = hubPath;
-  try {
-    // 先解码百分号编码路径（如 %63haracters/alice.png），防止编码绕过目录判据
-    // 解码失败（非法转义）时保留原值继续判据，避免因异常而 fail-open 放行
-    source = decodeURIComponent(source);
-  } catch {
-    source = hubPath;
+  for (let round = 0; round < 5; round += 1) {
+    let decoded;
+    try {
+      decoded = decodeURIComponent(source);
+    } catch {
+      // 非法转义（如孤立的 `%`）：保留当前值继续判据，避免因异常而 fail-open
+      break;
+    }
+    if (decoded === source) break;
+    source = decoded;
   }
+
   let p = source.replace(/\\/g, '/').trim().toLowerCase();
   while (p.startsWith('./')) p = p.slice(2);
   p = p.replace(/^\/+/, '').replace(/\/+$/, '');
@@ -182,9 +313,13 @@ export function classifySanitizedSharePath(hubPath) {
     return { drop: true, reason: SHARE_DROP_REASON.CHARACTER };
   }
 
-  // 1b. 根目录散落的角色卡 PNG：无目录层级且文件名含 char/card 关键词时保守判定。
+  // 1b. 根目录散落的角色卡：无目录层级且文件名含 char/card 关键词时保守判定。
   //     仅限根目录（segments.length === 1），避免误杀 chats/preset 等目录下的普通配图。
-  if (segments.length === 1 && base.endsWith('.png') && /(char|card)/i.test(base)) {
+  //     扩展名必须覆盖角色卡的全部真实载体（2026-12-05 审计）：
+  //     SillyTavern 导出的角色卡可以是 `.png`（tEXt 块）、**`.json`**（纯 JSON 卡）、
+  //     以及部分工具链产出的 `.webp` / `.jpg`（WebP/JPEG 元数据里同样能藏卡）。
+  //     旧实现只看 `.png` ⇒ 根目录的 `alice-card.json` 被当成普通文本原样分发。
+  if (segments.length === 1 && /\.(?:png|jpe?g|webp|json)$/i.test(base) && /(char|card)/i.test(base)) {
     return { drop: true, reason: SHARE_DROP_REASON.CHARACTER };
   }
 

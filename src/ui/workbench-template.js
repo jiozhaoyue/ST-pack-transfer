@@ -43,6 +43,7 @@ export function getWorkbenchHtml() {
           <div class="panel-head panel-head--switch">
             <div class="view-switch" data-view-switch></div>
             <div class="panel-actions">
+              <a class="help-btn" role="button" tabindex="0" data-help="chart" data-i18n-title="chart.help" aria-label="?" data-help-nav="1">?</a>
               <button class="icon-btn chart-pref-btn" id="chart-pref-btn" data-i18n-title="chart.prefsBtn" data-i18n-aria="chart.prefsBtn">
                 <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 7h8M16 7h4M4 12h4M12 12h8M4 17h10M18 17h2"/><circle cx="14" cy="7" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="16" cy="17" r="2"/></svg>
                 <span class="pref-btn-txt" data-i18n="chart.prefsBtnText"></span>
@@ -121,12 +122,15 @@ export function getWorkbenchHtml() {
           <div class="panel-head panel-head--switch">
             <div class="view-switch" data-view-switch></div>
             <div class="panel-actions">
-              <div class="segmented transfer-tabs" id="transfer-tabs">
-                <button type="button" class="seg-btn active" data-transfer-tab="lan" data-i18n="action.lan"></button>
-                <button type="button" class="seg-btn" data-transfer-tab="cloud" data-i18n="cloud.open"></button>
-              </div>
-              <a class="help-btn" role="button" tabindex="0" data-help="transfer" data-i18n-title="transfer.help" aria-label="?">?</a>
-
+              <a class="help-btn" role="button" tabindex="0" data-help="transfer" data-i18n-title="transfer.help" aria-label="?" data-help-nav="1">?</a>
+            </div>
+          </div>
+          <!-- Secondary subbar slot: physically decoupled from the primary nav so the
+               view switch never gets squeezed on narrow screens -->
+          <div class="transfer-subbar" id="transfer-subbar">
+            <div class="segmented transfer-tabs" id="transfer-tabs">
+              <button type="button" class="seg-btn active" data-transfer-tab="lan" data-i18n="action.lan"></button>
+              <button type="button" class="seg-btn" data-transfer-tab="cloud" data-i18n="cloud.open"></button>
             </div>
           </div>
           <div class="transfer-body">
@@ -208,7 +212,6 @@ export function getWorkbenchHtml() {
                 <span class="lo-item"><b data-i18n="lan.ovCats"></b><span id="lan-ov-cats"></span></span>
                 <span class="lo-item"><b data-i18n="lan.ovState"></b><span id="lan-ov-state"></span></span>
               </div>
-              <p class="lan-scan-error" id="lan-scan-error" hidden></p>
 
               <section class="lan-send" id="lan-send">
                 <div class="lan-sec-head">
@@ -373,6 +376,34 @@ export function getWorkbenchHtml() {
                 <input class="text_pole" id="cloud-retention" type="number" min="1" max="99" value="10"></label>
             </div>
             <div class="cloud-note-box"><i class="fa-solid fa-shield-halved"></i> <p class="cloud-note" data-i18n="cloud.encryptNote"></p></div>
+            <!-- Backup plans (2026-12-06): scheduling lives in src/core/backup-plans.js and
+                 src/app/backup-plan-runner.js; this card only creates, toggles and shows state.
+                 The runner is a visible-period heartbeat, so the page-open limit is stated
+                 verbatim below and must never be softened into a tooltip. -->
+            <div class="bp-card" id="bp-card">
+              <div class="bp-head">
+                <span class="bp-title" data-i18n="bp.title"></span>
+                <span class="spacer"></span>
+                <button type="button" class="btn" id="bp-new" data-i18n="bp.new"></button>
+              </div>
+              <p class="bp-note" id="bp-open-note"></p>
+              <div class="bp-list" id="bp-list"></div>
+              <div class="bp-editor" id="bp-editor" hidden>
+                <label class="cloud-field"><span data-i18n="bp.name"></span>
+                  <input class="text_pole" id="bp-name" autocomplete="off"></label>
+                <label class="cloud-field"><span data-i18n="bp.schedule"></span>
+                  <select class="text_pole" id="bp-schedule-kind">
+                    <option value="interval" data-i18n="bp.schedInterval"></option>
+                    <option value="daily" data-i18n="bp.schedDaily"></option>
+                  </select></label>
+                <label class="cloud-field"><span data-i18n="bp.everyMin"></span>
+                  <input class="text_pole" id="bp-every-min" type="number" min="1" max="10080" value="360"></label>
+                <div class="bp-actions">
+                  <button type="button" class="btn" id="bp-cancel" data-i18n="modal.cancel"></button>
+                  <button type="button" class="btn accent" id="bp-save" data-i18n="modal.save"></button>
+                </div>
+              </div>
+            </div>
           </div>
           </div>
           </div>
@@ -393,6 +424,7 @@ export function getWorkbenchHtml() {
                 <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M20 12a8 8 0 1 1-2.6-5.9"/><path d="M20 4v4h-4"/></svg>
               </button>
               <button class="icon-btn" id="si-close" data-i18n-title="header.close">×</button>
+              <a class="help-btn" role="button" tabindex="0" data-help="credSi" data-i18n-title="si.title" aria-label="?" data-help-nav="1">?</a>
             </div>
           </div>
           <div class="si-body" id="si-body">
@@ -419,6 +451,7 @@ export function getWorkbenchHtml() {
                 <button class="seg-btn" data-exttab="package" data-i18n="extmgr.tabPackage"></button>
                 <button class="seg-btn" data-exttab="cred" data-i18n="extmgr.tabCred"></button>
               </div>
+              <a class="help-btn" role="button" tabindex="0" data-help="extmgr" data-i18n-title="extmgr.help" aria-label="?" data-help-nav="1">?</a>
 
             </div>
           </div>
@@ -458,6 +491,7 @@ export function getWorkbenchHtml() {
             </div>
             <div class="view-switch" data-view-switch data-view-switch-zone hidden></div>
             <div class="panel-actions">
+              <a class="help-btn" role="button" tabindex="0" data-help="zone" data-i18n-title="zones.help" aria-label="?" data-help-nav="1">?</a>
               <div class="zone-tabs" id="zone-tabs">
                 <button class="zone-tab active" data-zone="import"><span data-i18n="zones.import"></span><span class="count" id="count-import">4</span></button>
                 <button class="zone-tab" data-zone="export"><span data-i18n="zones.export"></span><span class="count" id="count-export">1</span></button>
@@ -493,6 +527,7 @@ export function getWorkbenchHtml() {
     <section class="panel view-card" id="view-settings" hidden>
       <div class="view-head">
         <h3 data-i18n="settings.title"></h3>
+        <a class="help-btn" role="button" tabindex="0" data-help="report" data-i18n-title="issue.title" aria-label="?" data-help-nav="1">?</a>
         <button class="icon-btn" id="settings-close" data-i18n-title="header.close">×</button>
       </div>
       <div class="view-body" id="settings-body"></div>
@@ -518,20 +553,24 @@ export function getWorkbenchHtml() {
         </div>
 
         <span class="latest" id="log-latest" data-i18n="log.empty"></span>
+        <a class="help-btn" role="button" tabindex="0" data-help="log" data-i18n-title="log.help" aria-label="?" data-help-nav="1">?</a>
         <button class="icon-btn" id="log-close" data-i18n-title="header.close">×</button>
       </div>
       <div class="log-pane" id="log-pane-log">
         <div class="log-toolbar" id="log-toolbar">
+          <!-- Initial active state mirrors state.logLevels (WARN + ERROR); never preset SUCCESS. -->
           <button class="log-level-btn" data-level="DEBUG" data-i18n="log.debug" title=""></button>
           <button class="log-level-btn" data-level="INFO" data-i18n="log.info" title=""></button>
           <button class="log-level-btn active" data-level="WARN" data-i18n="log.warn" title=""></button>
           <button class="log-level-btn active" data-level="ERROR" data-i18n="log.error" title=""></button>
-          <button class="log-level-btn active" data-level="SUCCESS" data-i18n="log.success" title=""></button>
+          <button class="log-level-btn" data-level="SUCCESS" data-i18n="log.success" title=""></button>
           <span style="flex:1"></span>
           <button id="log-export" data-i18n="log.export"></button>
           <button id="log-copy" data-i18n="log.copy"></button>
           <button id="log-clear" data-i18n="log.clear"></button>
         </div>
+        <!-- Focus bar: when a correlation id is pinned, the log list shows only that chain and can be cleared. -->
+        <div class="log-focus-bar" id="log-focus-bar" role="status" hidden></div>
         <div class="log-body" id="log-body"><div id="log-lines"></div></div>
       </div>
       <div class="log-pane log-queue-pane" id="log-pane-queue" hidden>
@@ -541,12 +580,21 @@ export function getWorkbenchHtml() {
         </div>
         <div class="lq-list" id="lq-list"></div>
       </div>
+
+      <!-- Feedback footer (fixed, outside the scroll area): export redacted log, community channels from KB, GitHub issue flow. -->
+      <div class="log-feedback" id="log-feedback">
+        <div class="lf-row">
+          <button type="button" class="fguide-btn" id="log-export-redacted" data-i18n="log.exportRedacted"></button>
+          <span class="lf-note" data-i18n="log.exportRedactedHint"></span>
+        </div>
+        <div class="lf-row lf-channels" id="log-feedback-channels"></div>
+      </div>
     </section>
 
     <section class="panel view-card" id="view-help" hidden>
       <div class="view-head">
         <h3 id="help-title"></h3>
-        <button class="icon-btn" id="help-close" data-i18n-title="header.close">×</button>
+        <button class="icon-btn" id="help-close" data-i18n-title="help.back" data-i18n-aria="help.back">×</button>
       </div>
       <div class="view-body help-view-body" id="help-body"></div>
     </section>
@@ -569,6 +617,14 @@ export function getWorkbenchHtml() {
       <canvas id="lan-scan-canvas" hidden></canvas>
       <div class="scan-frame" id="lan-scan-frame"><span class="scan-corner tl"></span><span class="scan-corner tr"></span><span class="scan-corner bl"></span><span class="scan-corner br"></span></div>
       <div class="scan-status" id="lan-scan-status" data-state="idle"><span data-i18n="qr.scanIdle"></span></div>
+      <p class="lan-scan-error" id="lan-scan-error" data-state="error" hidden></p>
+      <div class="lan-scan-fallback" id="lan-scan-fallback" hidden>
+        <button type="button" class="btn" id="lan-scan-pick-btn">
+          <i class="fa-solid fa-image"></i> <span data-i18n="qr.fallbackPick"></span>
+        </button>
+        <input type="file" id="lan-scan-file" accept="image/*" capture="environment" hidden>
+        <span class="lan-scan-fallback-hint" data-i18n="qr.fallbackHint"></span>
+      </div>
       <button type="button" class="scan-close" id="lan-scan-cancel" data-i18n-aria="header.close">×</button>
     </div>
 
@@ -593,7 +649,8 @@ export function getWorkbenchHtml() {
     <div class="dots" id="tutorial-dots"></div>
     <div class="acts">
       <button id="tutorial-adv" class="link" data-i18n="tutorial.changeGoal"></button>
-      <a id="tutorial-doc-btn" class="tutorial-doc-btn" target="_blank" rel="noopener noreferrer" href="https://jiozhaoyue.github.io/ST-pack-transfer/docs/tutorial.html" data-i18n-title="tutorial.docHint"><svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg><span id="tutorial-doc-text" data-i18n="tutorial.openDoc"></span></a>
+      <!-- href is injected at render time by docsPageUrl(); never hard-code a docs host here. -->
+      <a id="tutorial-doc-btn" class="tutorial-doc-btn" target="_blank" rel="noopener noreferrer" href="about:blank" data-i18n-title="tutorial.docHint"><svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg><span id="tutorial-doc-text" data-i18n="tutorial.openDoc"></span></a>
       <button id="tutorial-never" class="link" data-i18n="tutorial.never"></button>
       <button id="tutorial-skip" data-i18n="tutorial.skip"></button>
       <button id="tutorial-prev" data-i18n="tutorial.prev"></button>

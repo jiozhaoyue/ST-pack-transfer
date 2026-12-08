@@ -2,6 +2,8 @@
 
 在 **SillyTavern / Luker / TauriTavern / PureTavern** 四款酒馆之间迁移、转换、备份与恢复数据包的工具。
 
+> 恢复能力按宿主分级：**整包恢复仅 Luker**；**SillyTavern 无整包端点，支持按类目分项回灌**；TauriTavern / PureTavern 无浏览器可达的写入端点，走宿主原生导入。详见[恢复写回酒馆](https://jiozhaoyue.github.io/ST-pack-transfer/docs/restore.html)。
+
 纯前端实现：装进酒馆是一个功能面板，也可以直接作为独立网页使用，无需自建后端。
 
 [在线使用](https://jiozhaoyue.github.io/ST-pack-transfer/) · [完整文档](https://jiozhaoyue.github.io/ST-pack-transfer/docs/) · [GitHub 仓库](https://github.com/jiozhaoyue/ST-pack-transfer/)
@@ -25,7 +27,7 @@
 - **Git 策略**：每扩展可选完整或清单模式，图表按策略扣除将被剔除的体积
 - **Luker 引擎互转**：文件系统、PostgreSQL、MySQL、SQLite 之间转换
 - **一键自动备份**：手动触发，自动完成宿主拉取、转换与云端上传，按设定份数裁剪旧快照
-- **局域网互传**：对等长连接（生成互联码 / 扫码直连，保持连接不重连，双向任务队列交替调度）与传统单次模式（降级）
+- **局域网互传**：对等长连接（生成互联码 / 扫码直连，保持连接不重连，双向任务队列交替调度）与传统单次模式（降级）；**仅同一二层网段可用（不依赖外部 STUN）**，两端须在同一路由器 / 同一 Wi-Fi，路由器若开启 AP 隔离则互相不可见
 - **云端通道**：S3 / WebDAV 上传、列表与快照恢复；凭据持久保存，刷新不丢
 - **教程演示态**：独立占位数据，零真实写入；「跳过」即退出演示态并还原真实数据
 - **存储审查**：按分类查看占用，可逐层下钻
@@ -101,9 +103,16 @@ npm test                    # 单元测试
 npm run verify:rules        # 规则校验
 npm run check:css-scope     # CSS 作用域守卫
 npm run check:dom-injection # DOM 注入守卫
+npm run check:dom-refs      # 双向 DOM 契约守卫
 npm run check:i18n          # 硬编码文案守卫
 npm run docs:verify         # 文档同步校验
 ```
+
+### 近期体验与稳定性架构特性
+
+- **双引擎扫码与拍照兜底**：`BarcodeDetector` 原生硬件解码优先 + `jsQR` 通用回退；在非 HTTPS 局域网地址或无摄像头设备上自动切至拍照/相册选图离线解码，不静默关层。
+- **转换前分卷预检与结构化失败诊断**：入队前检测已知多卷包缺卷并给出选择；转换失败在任务队列内联展示阶段、出错条目、原因与修复建议。
+- **响应式槽位解耦与极简色带**：移动端主副导航物理分层不裁切；任务队列行禁止垂直压缩裁字；条形占用图可平滑缩至 `12px` 单条色带并保留颜色比例。
 
 架构与改动指引见 [docs/DEVELOPER-GUIDE.md](docs/DEVELOPER-GUIDE.md)。
 

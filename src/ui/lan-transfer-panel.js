@@ -31,6 +31,7 @@ import {
 } from '../core/lan-transfer.js';
 import { qr } from './qr.js';
 import { t } from '../i18n/index.js';
+import { withTimeout as coreWithTimeout } from '../core/async-utils.js';
 
 const ICE_TIMEOUT_MS = 6000;
 const OPEN_TIMEOUT_MS = 15000;
@@ -66,6 +67,17 @@ const UI_THROTTLE_MS = 120;
 const HIGH_WATER_MARK = 8 * 1024 * 1024;
 const LOW_WATER_MARK = 2 * 1024 * 1024;
 const DISCONNECT_GRACE_MS = 8000;
+/* 对等模式续传协商（2026-12-06 审计 A.1）：发送端发 q_meta 后等对端 q_ready 才灌数据，
+   等不到（老版本对端）就按 0 起点继续，保持向后兼容。 */
+const PEER_READY_TIMEOUT_MS = 8000;
+/* 对端忙（q_busy）后的重排退避：立刻重撞只会再次被拒，且白白占住队列。 */
+const PEER_BUSY_BACKOFF_MS = 1500;
+/* ICE 失败后给 restartIce 一次观察窗口；仍未恢复才判死。
+   **不引入外部 STUN/TURN**（离线铁律 G-13 / D-08）。 */
+const ICE_RESTART_GRACE_MS = 4000;
+/* 半成品侧车元数据后缀：`.part` 文件名是身份哈希，不可逆，
+   故另存 name+size 供「可复用半成品」清单展示与同包判定。 */
+const PARTIAL_META_SUFFIX = '.meta.json';
 
 /** 排障日志：`localStorage.setItem('lan-debug','1')` 后刷新页面才输出。 */
 function dbg(...args) {
@@ -165,12 +177,17 @@ export function waitForCreditAck(dc, timeoutMs) {
   });
 }
 
+/**
+ * 摘要使用 core 的唯一实现（`codec-utils.sha256Hex`）。
+ *
+ * 本文件曾有私有副本：同样的 `crypto.subtle.digest` + 十六进制拼接写了两份，
+ * 一旦其中一份改了错误处理（例如无 subtle 时的返回值），LAN 两端算出的摘要
+ * 就会不一致——表现为「传输成功率随环境漂移」。现在只保留一处实现。
+ */
+import { sha256Hex as sharedSha256Hex } from '../core/codec-utils.js';
 async function sha256Hex(bytes) {
-  const subtle = globalThis.crypto?.subtle;
-  if (!subtle) { dbg('sha256 unavailable (no crypto.subtle)'); return ''; }
   try {
-    const buf = await subtle.digest('SHA-256', bytes);
-    return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
+    return await sharedSha256Hex(bytes);
   } catch (err) {
     dbg('sha256 failed', err?.message || String(err));
     return '';
@@ -189,8 +206,14 @@ function memorySink() {
   };
 }
 
-/** OPFS 增量落盘；不可用或配额拒绝时返回 null，调用方回落内存。 */
-async function opfsSink(fileId) {
+/**
+ * OPFS 增量落盘；不可用或配额拒绝时返回 null，调用方回落内存。
+ *
+ * @param {string} fileId 稳定文件身份（同一份包跨会话不变，续传才可能命中）
+ * @param {{append?: boolean}} [opts] append=false 时**截断重写**：用于「不能续传」的场景，
+ *   避免把新包追到旧残留后面（旧 100 MB + 新整包的翻倍写入）。
+ */
+async function opfsSink(fileId, { append = true } = {}) {
   try {
     if (typeof navigator?.storage?.getDirectory !== 'function') return null;
     const root = await navigator.storage.getDirectory();
@@ -198,8 +221,10 @@ async function opfsSink(fileId) {
     const name = `${fileId}.part`;
     const handle = await dir.getFileHandle(name, { create: true });
     const existing = await handle.getFile();
-    let bytes = existing.size;
-    const writable = await handle.createWritable({ keepExistingData: true });
+    let bytes = append ? existing.size : 0;
+    const writable = append
+      ? await handle.createWritable({ keepExistingData: true })
+      : await handle.createWritable();
     let closed = false;
     const closeWriter = async () => {
       if (closed) return;
@@ -247,10 +272,89 @@ async function discardPartial(fileId) {
     if (typeof navigator?.storage?.getDirectory !== 'function') return;
     const root = await navigator.storage.getDirectory();
     const dir = await root.getDirectoryHandle('lan-transfer', { create: false });
-    await dir.removeEntry(`${fileId}.part`);
+    await dir.removeEntry(`${fileId}.part`).catch(() => { /* 不存在即视为已丢弃 */ });
+    // 侧车元数据一并清掉：留下孤儿 meta 会让清单显示一个不存在的半成品。
+    await dir.removeEntry(`${fileId}${PARTIAL_META_SUFFIX}`).catch(() => {});
   } catch {
-    /* 不存在即视为已丢弃 */
+    /* 目录不存在即视为已丢弃 */
   }
+}
+
+/**
+ * 写/读半成品的侧车元数据（`<fileId>.meta.json`）。
+ *
+ * 为什么需要：`.part` 文件名是身份哈希（`f<base36>`），**不可逆**，无法从文件名
+ * 还原「哪个包、多大」，也就无法在 UI 上让用户认出「这是刚才那个 3 GB 的包」。
+ * 侧车只在有 name+size 时写，缺失时清单一律不展示（宁可不显示，不显示错的）。
+ */
+async function writePartialMeta(fileId, meta) {
+  if (!fileId) return;
+  try {
+    if (typeof navigator?.storage?.getDirectory !== 'function') return;
+    const root = await navigator.storage.getDirectory();
+    const dir = await root.getDirectoryHandle('lan-transfer', { create: true });
+    const handle = await dir.getFileHandle(`${fileId}${PARTIAL_META_SUFFIX}`, { create: true });
+    const writable = await handle.createWritable();
+    await writable.write(JSON.stringify({
+      fileId,
+      name: String(meta?.name || ''),
+      size: Number(meta?.size) || 0,
+      taskId: String(meta?.taskId || ''),
+      updatedAt: Date.now(),
+    }));
+    await writable.close();
+  } catch { /* 侧车是增强项，失败不影响落盘 */ }
+}
+
+async function readPartialMeta(dir, fileId) {
+  try {
+    const handle = await dir.getFileHandle(`${fileId}${PARTIAL_META_SUFFIX}`, { create: false });
+    const text = await (await handle.getFile()).text();
+    const meta = JSON.parse(text);
+    return {
+      fileId,
+      name: String(meta?.name || ''),
+      size: Number(meta?.size) || 0,
+      taskId: String(meta?.taskId || ''),
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 扫描 `lan-transfer/` 目录，列出**可复用的半成品**。
+ *
+ * 只列同时满足三条的条目：有 `.part`、有侧车 name+size、`0 < bytes <= size`。
+ * 其余（无侧车的老残留、超长残留、空文件）不展示——宁缺勿错。
+ *
+ * @returns {Promise<Array<{fileId:string,name:string,size:number,bytes:number,pct:number,taskId:string}>>}
+ */
+async function listPartials() {
+  const out = [];
+  try {
+    if (typeof navigator?.storage?.getDirectory !== 'function') return out;
+    const root = await navigator.storage.getDirectory();
+    const dir = await root.getDirectoryHandle('lan-transfer', { create: false });
+    const entries = [];
+    for await (const [name, handle] of dir.entries()) {
+      if (handle?.kind === 'file' && name.endsWith('.part')) entries.push(name);
+    }
+    for (const name of entries) {
+      const fileId = name.slice(0, -'.part'.length);
+      const meta = await readPartialMeta(dir, fileId);
+      if (!meta || !meta.name || meta.size <= 0) continue;
+      let bytes = 0;
+      try {
+        const handle = await dir.getFileHandle(name, { create: false });
+        bytes = (await handle.getFile()).size;
+      } catch { continue; }
+      // 超过声明体积的残留在语义上无法解释（旧实现可能已追加过整包），不复用。
+      if (bytes <= 0 || bytes > meta.size) continue;
+      out.push({ ...meta, bytes, pct: progressPercent(bytes, meta.size) });
+    }
+  } catch { /* 目录不存在 = 没有半成品 */ }
+  return out.sort((a, b) => b.bytes - a.bytes);
 }
 
 /** 等 ICE 收集完成；上限 `ICE_TIMEOUT_MS`，到点即使未完成也继续（非 trickle 的真实形态）。 */
@@ -262,14 +366,19 @@ async function waitIceComplete(pc) {
   return pc.iceGatheringState === 'complete';
 }
 
-/** 给任意 promise 加上限——超时抛错，调用方据此报失败。
- *  无论原 promise 先 settle 还是先超时，都清掉另一个 timer，避免无谓挂起。 */
+/**
+ * 给任意 promise 加上限——超时抛错，调用方据此报失败。
+ *
+ * 实现复用 core 的唯一版本（`async-utils.withTimeout`），本文件只保留
+ * 「超时文案走 i18n」这层薄适配：core 不认识 UI 的 label 概念，也不该认识。
+ *
+ * @param {Promise<any>} promise
+ * @param {number} ms
+ * @param {string} label 已本地化的动作名（用于错误文案）
+ * @returns {Promise<any>}
+ */
 function withTimeout(promise, ms, label) {
-  let timer = null;
-  const timeout = new Promise((_, reject) => {
-    timer = setTimeout(() => reject(new Error(t('lan.timeout', { label }))), ms);
-  });
-  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+  return coreWithTimeout(promise, ms, { message: t('lan.timeout', { label }) });
 }
 
 /** 时长文案：单位由 i18n 决定；核心 `formatDuration` 保持与 UI 无关的中文实现。 */
@@ -288,6 +397,28 @@ export function mountLanTransferPanel({ view, getSendTargets = null, onReceive =
   const setSend = (patch) => view.setLan({ send: patch });
   const setRecv = (patch) => view.setLan({ recv: patch });
   const toast = (msg) => view.toast(msg);
+  /**
+   * 直连能力不可用时统一出口：原因 + 怎么办 + 三联引导，禁止只报一句状态。
+   *
+   * 用户 2026-12-07 实机截图事故：界面只弹「当前地址不是安全上下文」，
+   * 没说该做什么。这里把 core 已算好的 `detail`（四条出路）与 `actions`
+   * 一并交付给富结构提示，用户能立刻选一条走。
+   *
+   * @returns {boolean} 始终 false，便于调用方写成 `if (!directOrExplain()) return;`
+   */
+  function directOrExplain() {
+    if (capability.direct) return true;
+    /* 非安全上下文是「限制」而非崩溃：仍给出路，但级别标为 warn，
+       避免用户误以为插件坏了（core 的 detail 已写清具体做法）。 */
+    view.notifyFailure?.({
+      msg: capability.reason,
+      hint: capability.detail,
+      helpTopic: 'transfer',
+      docSlug: 'transfer',
+      correlationId: '',
+    }) ?? view.toast(capability.reason);
+    return false;
+  }
   const log = (level, msg) => view.pushLog(level, msg);
 
   // ── 运行时状态 ──
@@ -355,8 +486,10 @@ export function mountLanTransferPanel({ view, getSendTargets = null, onReceive =
   });
 
   if (!capability.direct) {
-    setSend({ phase: capability.reason, detail: t('lan.hintManual'), error: false });
-    setRecv({ phase: capability.reason, detail: t('lan.hintManual') });
+    /* 页面初始态就把「怎么办」写在面板上，而不是等用户点了才弹一句原因。
+       面板 phase 短、detail 承载做法（core 的 detail 已是四条出路的短句）。 */
+    setSend({ phase: capability.reason, detail: capability.detail || t('lan.hintManual'), error: false });
+    setRecv({ phase: capability.reason, detail: capability.detail || t('lan.hintManual') });
   }
 
   const isActiveSend = () => sendState === 'waiting' || sendState === 'connecting' || sendState === 'sending';
@@ -383,16 +516,81 @@ export function mountLanTransferPanel({ view, getSendTargets = null, onReceive =
     }
   }
 
-  function bindConnection(local, onFail) {
+  /**
+   * 绑定连接级失败处理。
+   *
+   * 2026-12-06（审计 A.1 第 54-58 行）：`iceServers: []` 是刻意取舍——不引入任何外部
+   * STUN/TURN，零网络依赖（D-08），因此**仅同一二层网段可用**。代价是：跨网段、
+   * AP 隔离、双频分离、企业 VLAN 环境下必然失败。原先失败只报「连接失败」，
+   * 用户不知道该换网络。现在：
+   *   1. `restartIce()` 存在时先低成本重试一次，**仍不引入外部 ICE 服务**；
+   *   2. 观察窗口内没恢复才判死，并把可操作建议（同一路由器 / 关 AP 隔离 / 换云端或 U 盘）
+   *      一并带给 onFail，由调用方显示。
+   *
+   * @param {RTCPeerConnection} local
+   * @param {(msg: string) => void} onFail
+   * @param {{isCurrent?: () => boolean}} [opts] 供对等模式判断「这条 pc 是否仍是当前连接」
+   */
+  function bindConnection(local, onFail, opts = {}) {
+    const isCurrent = typeof opts.isCurrent === 'function' ? opts.isCurrent : () => pc === local;
+    let failedNotified = false;
+    let restartTimer = null;
+    let restartTried = false;
+
+    const advice = () => `${t('lan.err.connectFailed')} · ${t('lan.err.iceAdvice')}`;
+
+    const clearRestartTimer = () => {
+      if (restartTimer) { clearTimeout(restartTimer); restartTimer = null; }
+    };
+
+    const giveUp = () => {
+      if (failedNotified) return;
+      failedNotified = true;
+      clearRestartTimer();
+      onFail(advice());
+    };
+
+    /* 先试一次 restartIce；窗口内恢复则撤销判死，窗口到点仍未好才报错。
+       注意：restartIce 只是重新收集**本机候选**，不查询任何外部 ICE 服务。 */
+    const tryRestart = () => {
+      if (restartTried) { giveUp(); return; }
+      restartTried = true;
+      let ok = false;
+      try {
+        if (typeof local.restartIce === 'function') { local.restartIce(); ok = true; }
+      } catch { ok = false; }
+      if (!ok) { giveUp(); return; }
+      dbg('ice restart requested');
+      clearRestartTimer();
+      restartTimer = setTimeout(() => {
+        restartTimer = null;
+        if (local.connectionState === 'connected') return;
+        giveUp();
+      }, ICE_RESTART_GRACE_MS);
+    };
+
+    const onConnFail = () => {
+      // 已被替换/已关闭的 pc 不参与判死，避免旧连接把新会话打成失败。
+      if (!isCurrent()) return;
+      tryRestart();
+    };
+
     local.addEventListener('connectionstatechange', () => {
       const state = local.connectionState;
       dbg('connection', state, local.iceConnectionState);
-      if (state === 'failed') onFail(t('lan.err.connectFailed'));
+      if (state === 'connected') { clearRestartTimer(); return; }
+      if (state === 'failed') onConnFail();
       if (state === 'disconnected') {
         setTimeout(() => {
-          if (pc === local && local.connectionState === 'disconnected') onFail(t('lan.err.disconnected'));
+          if (isCurrent() && local.connectionState === 'disconnected') onFail(t('lan.err.disconnected'));
         }, DISCONNECT_GRACE_MS);
       }
+    });
+
+    /* 有些浏览器（实测 Chrome 极少、Firefox 偶发）只更新 iceConnectionState 而
+       connectionState 停在 connecting：单独监听，否则这种失败永远静默。 */
+    local.addEventListener('iceconnectionstatechange', () => {
+      if (local.iceConnectionState === 'failed') onConnFail();
     });
   }
 
@@ -610,7 +808,7 @@ export function mountLanTransferPanel({ view, getSendTargets = null, onReceive =
   }
 
   async function generate() {
-    if (!capability.direct) { toast(capability.reason); return; }
+    if (!directOrExplain()) return;
     if (isActiveSend()) { toast(t('lan.toast.busy')); return; }
     let targets = [];
     try {
@@ -627,7 +825,7 @@ export function mountLanTransferPanel({ view, getSendTargets = null, onReceive =
   }
 
   async function applyAnswer(code) {
-    if (!capability.direct) { toast(capability.reason); return; }
+    if (!directOrExplain()) return;
     if (sendState === 'done') { toast(t('lan.toast.alreadyDone')); return; }
     if (!pc || !currentFile) { toast(t('lan.toast.needCode')); return; }
     if (sendState === 'connecting' || sendState === 'sending') return;
@@ -668,7 +866,7 @@ export function mountLanTransferPanel({ view, getSendTargets = null, onReceive =
   }
 
   function retry() {
-    if (!capability.direct) { toast(capability.reason); return; }
+    if (!directOrExplain()) return;
     if (isActiveSend()) return;
     if (!currentFile) { void generate(); return; }
     if (!queue.length) { queue = [currentFile]; queueIndex = 0; }
@@ -831,7 +1029,7 @@ export function mountLanTransferPanel({ view, getSendTargets = null, onReceive =
   }
 
   async function acceptOffer(code) {
-    if (!capability.direct) { toast(capability.reason); return; }
+    if (!directOrExplain()) return;
     if (recvState === 'connecting' || recvState === 'receiving') { toast(t('lan.toast.receivingBusy')); return; }
     const text = String(code || '').trim();
     if (!text) { toast(t('lan.toast.pasteCode')); return; }
@@ -919,6 +1117,19 @@ export function mountLanTransferPanel({ view, getSendTargets = null, onReceive =
 
   const setPeer = (patch) => view.setLan({ peer: patch });
 
+  /* 定向补漏定时器句柄：同一时刻只允许一个，避免多次 finally 叠加成轮询。 */
+  let peerPumpTimer = null;
+  function schedulePeerPump(delayMs) {
+    if (peerPumpTimer) clearTimeout(peerPumpTimer);
+    peerPumpTimer = setTimeout(() => {
+      peerPumpTimer = null;
+      void pumpPeerQueue();
+    }, Math.max(0, Number(delayMs) || 0));
+  }
+  function cancelPeerPump() {
+    if (peerPumpTimer) { clearTimeout(peerPumpTimer); peerPumpTimer = null; }
+  }
+
   function stopPeerPing() {
     if (peerPingTimer) { clearInterval(peerPingTimer); peerPingTimer = null; }
   }
@@ -974,10 +1185,15 @@ export function mountLanTransferPanel({ view, getSendTargets = null, onReceive =
       syncPeerUi();
       log('SUCCESS', t('lan.log.peerEstablished'));
       toast(t('lan.toast.peerReady'));
+      // 事件驱动一次 kick：连接就绪即把积压队列推起来（替代原先的 100ms 轮询）。
+      void pumpPeerQueue();
+      // 连接建立时刷新「可复用半成品」清单，让用户能继续或丢弃旧残留。
+      void refreshPartialsUi();
     };
 
     dc.onclose = () => {
       stopPeerPing();
+      cancelPeerPump();
       peerManager.setConnState(PEER_CONN_STATES.DISCONNECTED);
       syncPeerUi();
       log('WARN', t('lan.log.peerClosed'));
@@ -989,6 +1205,7 @@ export function mountLanTransferPanel({ view, getSendTargets = null, onReceive =
          与 onclose 对齐：停心跳、置失败态、刷新 UI，避免错误后仍显示在线。 */
       dbg('peer dc error', err);
       stopPeerPing();
+      cancelPeerPump();
       peerManager.setConnState(PEER_CONN_STATES.FAILED);
       syncPeerUi();
       log('ERROR', t('lan.err.channelError'));
@@ -997,6 +1214,9 @@ export function mountLanTransferPanel({ view, getSendTargets = null, onReceive =
 
     dc.onmessage = async (event) => {
       if (event.data instanceof ArrayBuffer) {
+        /* 没有在途接收任务时**不得**记账：否则字节会被计入别的任务，
+           进度与落盘错位（与 startReceive 守卫要防的是同一类问题）。 */
+        if (!incoming) { dbg('peer chunk dropped: no incoming', event.data.byteLength); return; }
         const chunk = new Uint8Array(event.data);
         recvBatcher.push(chunk);
         peerManager.advanceReceive(chunk.byteLength);
@@ -1018,45 +1238,211 @@ export function mountLanTransferPanel({ view, getSendTargets = null, onReceive =
         return;
       }
       if (msg.t === 'q_meta') {
+        /* 2026-12-06（审计 A.1 第 79-87 行）：core 层的重入保护必须在接线层兑现。
+           旧实现直接拿返回值当正常任务用：rejected 对象照样记日志、照样覆盖 incoming、
+           照样回 q_ready ⇒ 在途接收被静默丢弃、进度与落盘错位。现在先判 rejected，
+           回 q_busy 让对端重排，本端一律不动 incoming。 */
         const task = peerManager.startReceive(msg);
+        if (task?.rejected) {
+          try { dc.send(JSON.stringify({ t: 'q_busy', taskId: msg.taskId, active: task.activeTaskId })); } catch { /* 通道已断 */ }
+          log('WARN', t('lan.log.recvBusy', { name: task.name, active: task.activeTaskId }));
+          syncPeerUi();
+          return;
+        }
         log('INFO', t('lan.log.recvStart', { name: task.name, size: formatBytes(task.size) }));
-        incoming = {
-          fileId: msg.taskId,
+        const fileId = String(msg.fileId || msg.taskId);
+        /* 同 taskId 重发元数据（幂等）：core 返回的是**进行中的原任务**。
+           此时绝不能重建 incoming / 重开 sink——那会把已写入的字节截断或错位。
+           只需重发一次 q_ready，让对端拿到当前起点。 */
+        if (incoming && String(incoming.fileId) === fileId) {
+          const resumeFromNow = Number(peerManager.getState().currentReceiving?.receivedBytes) || 0;
+          try { dc.send(JSON.stringify({ t: 'q_ready', taskId: msg.taskId, resumeFrom: resumeFromNow })); } catch { /* 通道已断 */ }
+          dbg('recv meta repeated (idempotent)', fileId, resumeFromNow);
+          syncPeerUi();
+          return;
+        }
+        /* 续传协商：只有当对端声明的是**同一个稳定 fileId**、且 .part 未超出声明体积时，
+           才复用已有字节。否则一律 0 起点 + 截断重写——绝不允许「旧 100MB + 新整包」翻倍。
+           注意：incoming 必须**同步**赋值，续传判定放在 sinkReady 里异步做；
+           否则旧版对端在 q_ready 前就发数据时，攒批器会因 incoming 为空而丢块。 */
+        const entry = {
+          fileId,
           name: task.name,
           size: task.size,
+          digest: typeof msg.digest === 'string' ? msg.digest : '',
+          resumeFrom: 0,
           sink: null,
-          sinkReady: (async () => {
-            const sink = (await opfsSink(msg.taskId)) || memorySink();
-            incoming.sink = sink;
-            return sink;
-          })(),
+          sinkReady: null,
         };
-        try { dc.send(JSON.stringify({ t: 'q_ready', taskId: msg.taskId })); } catch {}
+        entry.sinkReady = (async () => {
+          let resumeFrom = 0;
+          try {
+            const partBytes = await partialBytes(fileId);
+            const declared = Number(msg.size) || 0;
+            /* **显式能力协商**：只有对端声明 `resume:true`（本版本新增）才允许续传。
+               旧版发送端不会处理 q_ready，永远从 0 开始发；此时若本端按 .part 末尾追加，
+               就会得到「旧 100MB + 新整包」的翻倍文件。故缺省一律 0 起点 + 截断重写。 */
+            if (msg.resume === true && partBytes > 0 && declared > 0 && partBytes <= declared) {
+              resumeFrom = partBytes;
+            } else if (partBytes > 0) {
+              await discardPartial(fileId); // 身份不符/长度异常/对端不支持续传：清掉残留
+            }
+          } catch { resumeFrom = 0; }
+          const sink = (await opfsSink(fileId, { append: resumeFrom > 0 })) || memorySink();
+          entry.sink = sink;
+          entry.resumeFrom = resumeFrom;
+          /* 进度账本与落盘同源：续传起点要计入已收字节，否则 UI 从 0% 起跳、
+             q_ready 回报的起点也与界面不一致。 */
+          if (resumeFrom > 0) {
+            try { peerManager.advanceReceive(resumeFrom); } catch { /* 任务已终态 */ }
+            log('INFO', t('lan.log.resumeFrom', { size: formatBytes(resumeFrom) }));
+          }
+          // 回 q_ready 时带上真实起点：发送端据此设置 offset，而不是自行猜。
+          try { dc.send(JSON.stringify({ t: 'q_ready', taskId: msg.taskId, resumeFrom })); } catch { /* 通道已断 */ }
+          return sink;
+        })();
+        entry.sinkReady.catch((err) => {
+          const m = t('lan.err.sinkFailed', { msg: err?.message || String(err) });
+          try { dc.send(JSON.stringify({ t: 'q_err', taskId: msg.taskId, code: 'sink-failed' })); } catch { /* 通道已断 */ }
+          peerManager.finishReceive(false, m);
+          partials.delete(fileId);
+          incoming = null;
+          syncPeerUi();
+          log('ERROR', m);
+          toast(m);
+        });
+        incoming = entry;
+        // 侧车元数据：让「可复用半成品」清单能显示人看得懂的 name+size。
+        void writePartialMeta(fileId, { name: task.name, size: task.size, taskId: msg.taskId });
         syncPeerUi();
         return;
       }
       if (msg.t === 'q_done') {
         /* 2026-11-19：本条 onmessage 是 async，finalize() 与 onReceive() 抛错会变成
-           未处理的 Promise rejection——用户侧表现为「接收莫名其妙没了」。整段兜住。 */
+           未处理的 Promise rejection——用户侧表现为「接收莫名其妙没了」。整段兜住。
+
+           2026-12-06（审计 A.1 第 67-72 行）：peer 模式此前**没有任何摘要校验**，
+           DataChannel 挡得住丢包、挡不住「写盘截断/配额静默短写」。现在 finalize
+           后算接收端 SHA-256 与 q_meta 声明值比对；不一致 ⇒ 删半成品 + 回 q_err +
+           本地明确报错，**绝不调用 onReceive**（不让坏包入库冒充成功）。 */
+        const current = incoming;
+        const taskId = String(msg.taskId || current?.fileId || '');
         try {
           recvBatcher.flush();
           await writeChain;
-          if (incoming?.sink) {
-            const blob = await incoming.sink.finalize();
-            log('SUCCESS', t('lan.log.recvComplete', { name: incoming.name }));
+          if (current) {
+            const sink = current.sink || await current.sinkReady;
+            const blob = await sink.finalize();
+            /* 期望值以 q_done 为准（它与实际发送循环同源），缺失时回落 q_meta 声明值。
+               两者都只用于核对，不改变任务记录本身。 */
+            const expectedBytes = Number(msg.bytes) || Number(current.size) || 0;
+            const expectedDigest = String(msg.digest || current.digest || '');
+            let actualDigest = '';
+            // 与 legacy 同一判据：超 DIGEST_MAX_BYTES 两端都不算摘要，只核字节数，
+            // 并在 UI 显式标注「超限未校验」，不谎称做过摘要。
+            const limitExceeded = expectedBytes > DIGEST_MAX_BYTES;
+            if (!limitExceeded) {
+              try {
+                actualDigest = await sha256Hex(new Uint8Array(await blob.arrayBuffer()));
+              } catch (err) {
+                dbg('recv digest failed', err?.message || String(err));
+                actualDigest = '';
+              }
+            }
+            const verdict = verifyTransfer(
+              { files: 1, bytes: expectedBytes, digest: expectedDigest },
+              { files: 1, bytes: blob.size, digest: actualDigest },
+            );
+            dbg('peer recv verify', {
+              expectedBytes, size: blob.size, digestChecked: verdict.digestChecked, ok: verdict.ok,
+            });
+            if (!verdict.ok) {
+              /* 内容已确定不可信：删半成品（留着只会被下次误复用），回 q_err 让对端停止重试。 */
+              try { dc.send(JSON.stringify({ t: 'q_err', taskId, code: 'digest-mismatch', message: verdict.reason })); } catch { /* 通道已断 */ }
+              peerManager.finishReceive(false, verdict.reason);
+              partials.delete(current.fileId);
+              void discardPartial(current.fileId);
+              incoming = null;
+              syncPeerUi();
+              const reason = t('lan.err.verifyFailed', { msg: verdict.reason });
+              log('ERROR', t('lan.log.recvVerifyFailed', { name: current.name, msg: verdict.reason }));
+              toast(reason);
+              return;
+            }
+            log('SUCCESS', t('lan.log.recvComplete', { name: current.name }));
             peerManager.finishReceive(true);
-            try { dc.send(JSON.stringify({ t: 'q_ok', taskId: msg.taskId })); } catch {}
-            if (onReceive) void onReceive(blob, incoming.name);
+            /* 诚实标注分三种，互不冒充：
+               · 超限（>DIGEST_MAX_BYTES）⇒「超限未校验（仅比对字节数）」；
+               · 摘要不可用（crypto.subtle 缺失 / 计算失败）⇒「仅核对大小」；
+               · 真做过摘要比对 ⇒「摘要一致」。 */
+            const verifyMode = limitExceeded ? 'over-limit'
+              : (verdict.digestChecked ? 'digest' : 'size-only');
+            try {
+              dc.send(JSON.stringify({
+                t: 'q_ok',
+                taskId,
+                // 语义化字段：发送端据此显示准确的终态，不用猜。
+                verifyMode,
+                digestChecked: verdict.digestChecked,
+              }));
+            } catch { /* 通道已断 */ }
+            if (onReceive) void onReceive(blob, current.name);
+            // 入库成功后清半成品与侧车（失败时上面的分支已清）。
+            partials.delete(current.fileId);
+            void discardPartial(current.fileId);
             incoming = null;
             syncPeerUi();
+            const digestLabel = verifyMode === 'over-limit' ? t('lan.detail.digestSkippedOverLimit')
+              : (verifyMode === 'digest' ? t('lan.detail.digestMatch') : t('lan.detail.sizeOnly'));
+            const doneDetail = `${formatBytes(blob.size)} · ${digestLabel}`;
+            log('INFO', t('lan.log.recvVerified', { name: current.name, detail: doneDetail }));
+            toast(doneDetail);
           }
         } catch (err) {
           log('ERROR', t('lan.err.sinkFailed', { msg: err?.message || String(err) }));
           toast(t('lan.err.sinkFailed', { msg: err?.message || String(err) }));
-          peerManager.finishReceive(false);
+          try { dc.send(JSON.stringify({ t: 'q_err', taskId, code: 'sink-failed' })); } catch { /* 通道已断 */ }
+          peerManager.finishReceive(false, err?.message || String(err));
           incoming = null;
           syncPeerUi();
         }
+        return;
+      }
+      if (msg.t === 'q_busy') {
+        /* 对端已有在途接收：把任务退回队列稍后重试，**不是失败**，也不继续灌数据。 */
+        const id = String(msg.taskId || '');
+        const requeued = peerManager.requeueSend(id, PEER_BUSY_BACKOFF_MS);
+        if (requeued) {
+          log('WARN', t('lan.log.peerBusy', { name: requeued.name, active: String(msg.active || '—') }));
+          toast(t('lan.toast.peerBusyRequeued'));
+        }
+        syncPeerUi();
+        return;
+      }
+      if (msg.t === 'q_err') {
+        /* 对端核对失败/落盘失败：本任务标失败并给可读原因，绝不无限重试。 */
+        const id = String(msg.taskId || '');
+        const code = String(msg.code || '');
+        const reason = code === 'digest-mismatch'
+          ? t('lan.err.peerDigestMismatch')
+          : (msg.message ? t('lan.err.verifyFailed', { msg: String(msg.message) }) : t('lan.err.peerVerifyFailed'));
+        const failed = peerManager.failSend(id, reason);
+        if (failed) {
+          log('ERROR', t('lan.log.sendFailed', { msg: reason }));
+          toast(t('lan.toast.sendFailed', { msg: reason }));
+        }
+        syncPeerUi();
+        return;
+      }
+      if (msg.t === 'q_ok') {
+        /* 对端校验通过。任务此时已由 finishSend 标 done，
+           这里只补一条可核验的终态日志——**不**把 done 再改写，避免状态回退。
+           校验模式由对端明确给出（verifyMode），本端不猜。 */
+        const id = String(msg.taskId || '');
+        const done = peerManager.getState().sendQueue.find((t) => t.id === id);
+        const mode = msg.verifyMode === 'over-limit' ? t('lan.detail.digestSkippedOverLimit')
+          : (msg.verifyMode === 'size-only' ? t('lan.detail.sizeOnly') : t('lan.detail.digestMatch'));
+        log('SUCCESS', t('lan.log.peerVerified', { name: done?.name || '', mode }));
         return;
       }
       if (msg.t === 'q_turn') {
@@ -1067,17 +1453,49 @@ export function mountLanTransferPanel({ view, getSendTargets = null, onReceive =
     };
   }
 
+  /**
+   * 对等连接传输层失败（ICE 失败 / 不可恢复的断链）。
+   *
+   * 与 legacy 的 failSend/failRecv 分开：对等模式的失败是**连接级**的，
+   * 要停心跳、清连接态、把在途任务退回队列，并把可操作建议显示给用户。
+   * `message` 由 bindConnection 组装（含「同一二层网段 / 关 AP 隔离」建议）。
+   */
+  function peerTransportFail(message) {
+    const msg = String(message || t('lan.err.connectFailed'));
+    stopPeerPing();
+    cancelPeerPump();
+    // 已失败的 pc 不再保留：留着会让下一次 generate/connect 误判「还有会话」。
+    try { peerDc?.close(); } catch { /* 已关闭 */ }
+    try { peerPc?.close(); } catch { /* 已关闭 */ }
+    peerDc = null;
+    peerPc = null;
+    peerManager.setConnState(PEER_CONN_STATES.FAILED);
+    setPeer({
+      connected: false,
+      code: '',
+      active: null,
+      tip: msg,
+      error: true,
+    });
+    syncPeerUi();
+    log('ERROR', t('lan.log.connectFailed', { msg }));
+    toast(msg);
+  }
+
   async function peerGenerate() {
     try {
       /* 2026-11-19：与 generate/applyAnswer/retry/acceptOffer 对齐，补能力门禁——
          非安全上下文下给出干净原因，而不是抛通用 createOffer 失败。 */
-      if (!capability.direct) { toast(capability.reason); return; }
+      if (!directOrExplain()) return;
       peerDisconnect();
       /* 生成期间给即时反馈：步骤最长可等 waitIceComplete 的 6 秒，
          原先全程零变化，用户无法区分「处理中」与「坏了」。 */
       setPeer({ code: '', tip: t('lan.peer.generating') });
       const local = new RTCPeerConnection({ iceServers: [] });
       peerPc = local;
+      // 2026-12-06：对等模式此前**没有**绑定连接级失败处理，ICE 失败时静默无提示。
+      // 现在接同一套：restartIce 试一次 → 仍失败则给「同一二层网段 / 关 AP 隔离」建议。
+      bindConnection(local, peerTransportFail, { isCurrent: () => peerPc === local });
       const dc = local.createDataChannel('stpt-peer', { ordered: true });
       bindPeerChannel(dc);
 
@@ -1107,7 +1525,7 @@ export function mountLanTransferPanel({ view, getSendTargets = null, onReceive =
       return;
     }
     try {
-      if (!capability.direct) { toast(capability.reason); return; }
+      if (!directOrExplain()) return;
       const payload = await decodePickupCode(text);
       const isOffer = payload.role === 'peer_offer' || payload.role === 'offer';
       const isAnswer = payload.role === 'peer_answer' || payload.role === 'answer';
@@ -1116,6 +1534,7 @@ export function mountLanTransferPanel({ view, getSendTargets = null, onReceive =
         peerDisconnect();
         const local = new RTCPeerConnection({ iceServers: [] });
         peerPc = local;
+        bindConnection(local, peerTransportFail, { isCurrent: () => peerPc === local });
         local.ondatachannel = (e) => bindPeerChannel(e.channel);
 
         await local.setRemoteDescription({ type: 'offer', sdp: payload.sdp });
@@ -1148,8 +1567,107 @@ export function mountLanTransferPanel({ view, getSendTargets = null, onReceive =
     }
   }
 
+  /**
+   * 半成品清单容器。
+   *
+   * 模板与样式不在本文件职责内（`workbench-template.js` / `style.css` 归别人），
+   * 故复用既有 `.lan-peer-queue-card` 外观，在运行时挂进对等面板一次，之后只更新内容。
+   * 宿主锚点一律不碰（只写本插件自己的容器）。
+   */
+  function ensurePartialsBox() {
+    if (typeof document === 'undefined') return null;
+    const host = document.getElementById('lan-peer-connected');
+    if (!host) return null;
+    let box = document.getElementById('lan-peer-partials');
+    if (!box) {
+      box = document.createElement('div');
+      box.id = 'lan-peer-partials';
+      box.className = 'lan-peer-queue-card';
+      host.appendChild(box);
+    }
+    return box;
+  }
+
+  /**
+   * 刷新「可复用半成品」清单（2026-12-06 审计 A.1 第 73-78 行）。
+   *
+   * 旧行为：断链遗留的 `.part` 永不回收、也无入口，长期占 OPFS 配额。
+   * 现在启动/连上/收尾时扫描一次，列出 name+size+已收字节，提供「继续 / 丢弃」。
+   *
+   * 诚实边界：接收端无法自己发起传输——「继续」的语义是**保留该半成品**，
+   * 等对端重发同名同体积文件时由 `q_meta` 自动命中并续传；不是凭空续传。
+   */
+  async function refreshPartialsUi() {
+    const items = await listPartials();
+    const box = ensurePartialsBox();
+    if (!box) return;
+    box.textContent = '';
+    if (!items.length) return;
+
+    const head = document.createElement('div');
+    head.className = 'lan-peer-queue-head';
+    const title = document.createElement('span');
+    title.className = 'lan-peer-queue-title';
+    title.textContent = t('lan.partial.title');
+    const count = document.createElement('span');
+    count.className = 'lan-peer-queue-count';
+    count.textContent = String(items.length);
+    head.appendChild(title);
+    head.appendChild(count);
+    box.appendChild(head);
+
+    const list = document.createElement('div');
+    list.className = 'lan-peer-queue-list';
+    box.appendChild(list);
+
+    items.forEach((item) => {
+      const row = document.createElement('div');
+      row.className = 'lan-peer-queue-item';
+
+      const name = document.createElement('span');
+      name.className = 'q-name';
+      name.textContent = item.name;
+      name.title = item.name;
+
+      const meta = document.createElement('span');
+      meta.className = 'q-meta';
+      meta.textContent = `${formatBytes(item.bytes)} / ${formatBytes(item.size)}`;
+
+      const keep = document.createElement('button');
+      keep.type = 'button';
+      keep.className = 'btn';
+      keep.textContent = t('lan.partial.resume');
+      keep.title = t('lan.partial.resumeTip');
+      keep.addEventListener('click', () => {
+        // 保留：不删盘，仅确认「等对端重发时继续用」。半成品已在清单里，无需额外登记。
+        toast(t('lan.toast.partialKept'));
+        log('INFO', t('lan.log.partialKept', { name: item.name, size: formatBytes(item.bytes) }));
+      });
+
+      const drop = document.createElement('button');
+      drop.type = 'button';
+      drop.className = 'btn danger';
+      drop.textContent = t('lan.partial.discard');
+      drop.title = t('lan.partial.discardTip');
+      drop.addEventListener('click', async () => {
+        partials.delete(item.fileId);
+        await discardPartial(item.fileId);
+        log('INFO', t('lan.log.partialDiscarded', { name: item.name }));
+        toast(t('lan.toast.partialDiscarded'));
+        await refreshPartialsUi();
+      });
+
+      row.appendChild(name);
+      row.appendChild(meta);
+      row.appendChild(keep);
+      row.appendChild(drop);
+      list.appendChild(row);
+    });
+  }
+
   function peerDisconnect() {
     stopPeerPing();
+    cancelPeerPump();
     try { peerDc?.close(); } catch {}
     try { peerPc?.close(); } catch {}
     peerDc = null;
@@ -1157,6 +1675,39 @@ export function mountLanTransferPanel({ view, getSendTargets = null, onReceive =
     peerManager.setConnState(PEER_CONN_STATES.DISCONNECTED);
     setPeer({ connected: false, code: '', active: null });
     log('INFO', t('lan.log.peerDisconnected'));
+  }
+
+  /**
+   * 等对端的 `q_ready`（含续传起点）。
+   *
+   * 有界等待：老版本对端不回 q_ready，超时按 resumeFrom=0 继续（向后兼容），
+   * 绝不因此悬挂。
+   *
+   * 返回 `{ resumeFrom, busy }`：`busy:true` 表示对端回了 q_busy，
+   * 调用方**必须立即停止灌数据**（重排由 q_busy 分支完成），不能当 0 起点继续发。
+   */
+  function waitPeerReady(dc, taskId, timeoutMs) {
+    return new Promise((resolve) => {
+      let settled = false;
+      const finish = (resumeFrom, busy = false) => {
+        if (settled) return;
+        settled = true;
+        dc.removeEventListener('message', onMsg);
+        clearTimeout(timer);
+        resolve({ resumeFrom: Math.max(0, Number(resumeFrom) || 0), busy: Boolean(busy) });
+      };
+      const onMsg = (event) => {
+        if (typeof event.data !== 'string') return;
+        let msg = null;
+        try { msg = JSON.parse(event.data); } catch { return; }
+        if (String(msg.taskId || '') !== String(taskId)) return;
+        if (msg.t === 'q_ready') finish(msg.resumeFrom);
+        else if (msg.t === 'q_busy') finish(0, true);
+        else if (msg.t === 'q_err') finish(0, true); // 对端判失败：同样不得继续发
+      };
+      const timer = setTimeout(() => finish(0), timeoutMs);
+      dc.addEventListener('message', onMsg);
+    });
   }
 
   async function pumpPeerQueue() {
@@ -1172,16 +1723,52 @@ export function mountLanTransferPanel({ view, getSendTargets = null, onReceive =
       const dc = peerDc;
       if (!dc || dc.readyState !== 'open') throw new Error(t('lan.err.linkDown'));
 
+      const total = Number(task.size) || 0;
+      /* 摘要（2026-12-06 审计 A.1 第 67-72 行）：复用 legacy 的同一策略与同一 sha256Hex，
+         不新造第二个哈希实现。超 DIGEST_MAX_BYTES 时**显式**发 `digest: ''`——
+         字段缺失与「已声明但没算」必须能区分，接收端据此如实标「超限未校验」。 */
+      let digest = '';
+      if (total > 0 && total <= DIGEST_MAX_BYTES) {
+        try { digest = await sha256Hex(new Uint8Array(await file.arrayBuffer())); } catch { digest = ''; }
+      }
+
+      /* **先注册 q_ready 监听再发 q_meta**：反过来的话，对端若回得极快，
+         监听晚于帧到达就会漏掉，白白等满超时。
+         监听期间到达的 q_busy / q_err 仍由 bindPeerChannel 的主 onmessage 处理（两者并行）。 */
+      const readyPromise = waitPeerReady(dc, task.id, PEER_READY_TIMEOUT_MS);
+
       dc.send(JSON.stringify({
         t: 'q_meta',
         taskId: task.id,
+        fileId: task.fileId,
         name: task.name,
-        size: task.size,
+        size: total,
+        digest,
+        /* 显式声明「本端支持续传协商」：对端据此才允许 resumeFrom>0。
+           旧版对端不认这个字段，仍按 0 起点收 —— 语义向后兼容。 */
+        resume: true,
       }));
 
-      const total = Number(task.size) || 0;
-      let offset = 0;
+      /* 等对端确认起点：只有接收端确认「同一 fileId 的半成品」才会给 >0。
+         发送端不自行假设，避免「旧 100MB + 新整包」的翻倍写入。 */
+      const ready = await readyPromise;
+
+      /* 对端忙 / 对端判失败：**立刻停止**，一个数据字节都不许发。
+         重排与失败登记已由主 onmessage 的 q_busy / q_err 分支完成；
+         这里若照常往下走，就等于「无视 q_busy 继续灌数据」。 */
+      if (ready.busy || task.status !== 'active') {
+        dbg('pump aborted before send', { busy: ready.busy, status: task.status });
+        return;
+      }
+
+      let offset = Math.max(0, Math.min(ready.resumeFrom, total));
+      if (offset > 0) {
+        task.offset = offset;
+        task.detail = `${t('lan.phase.resuming')} · ${formatBytes(offset)} / ${formatBytes(total)}`;
+        syncPeerUi();
+      }
       const startTime = Date.now();
+      const startOffset = offset;
 
       while (offset < total) {
         const slice = file.slice(offset, offset + CHUNK_SIZE);
@@ -1203,13 +1790,16 @@ export function mountLanTransferPanel({ view, getSendTargets = null, onReceive =
         task.progress = progressPercent(offset, total);
 
         const dt = (Date.now() - startTime) / 1000;
-        const rate = dt > 0.3 ? offset / dt : 0;
+        const sentThisRun = offset - startOffset;
+        const rate = dt > 0.3 ? sentThisRun / dt : 0;
         const eta = rate > 0 ? (total - offset) / rate : 0;
         task.detail = `${formatBytes(offset)} / ${formatBytes(total)} · ${formatRate(rate)} · ${t('lan.detail.remaining', { duration: t('lan.duration.sec', { n: Math.round(eta) }) })}`;
         syncPeerUi();
       }
 
-      dc.send(JSON.stringify({ t: 'q_done', taskId: task.id }));
+      /* q_done 带上总字节与摘要：接收端以它作为**独立于 q_meta 的核对源**，
+         这样「meta 被篡改/错配」也能被最终校验抓到（与 legacy 的 done 帧同构）。 */
+      dc.send(JSON.stringify({ t: 'q_done', taskId: task.id, bytes: total, digest }));
       peerManager.finishSend(task.id, true);
       log('SUCCESS', t('lan.log.sendDone', { name: task.name }));
       toast(t('lan.toast.sendComplete', { name: task.name }));
@@ -1222,7 +1812,15 @@ export function mountLanTransferPanel({ view, getSendTargets = null, onReceive =
     } finally {
       peerSending = false;
       syncPeerUi();
-      setTimeout(() => void pumpPeerQueue(), 100);
+      /* 2026-12-06（审计 A.1 第 88 行）：这里原来是 `setTimeout(pumpPeerQueue, 100)` 无条件轮询，
+         空闲时也持续空转。现在主驱动改为事件（q_turn / q_ready / 入队显式 kick），
+         只查一次「下一个任务还要等多久」：
+           · null  ⇒ 没有可调度任务（队列空 / 发言权在对端 / 未连接），不排任何定时器；
+           · 0     ⇒ 有已到点的任务（例如 q_busy 早退后队列里另一个包），排一次立即 kick；
+           · >0    ⇒ 有任务处于退避期，排一次定向延迟，到点再试。
+         每次 kick 都必然消费一个任务或使其状态变化，不会形成热循环。 */
+      const delay = peerManager.nextSendDelay();
+      if (delay !== null) schedulePeerPump(delay);
     }
   }
 
@@ -1231,7 +1829,7 @@ export function mountLanTransferPanel({ view, getSendTargets = null, onReceive =
      且入队时读 pkg.sizeBytes / pkg.blob，而目标是 File（只有 .size）⇒ 双重错配。
      现在 await 后直接以 File 为准，入队与 pumpPeerQueue 的 slice 语义一致。 */
   async function peerSend() {
-    if (!capability.direct) { toast(capability.reason); return; }
+    if (!directOrExplain()) return;
     const targets = getSendTargets ? await getSendTargets() : [];
     if (!targets.length) {
       toast(t('lan.toast.selectPacksToSend'));
@@ -1242,6 +1840,10 @@ export function mountLanTransferPanel({ view, getSendTargets = null, onReceive =
         name: file.name || `${Date.now()}.zip`,
         size: Number(file.size) || 0,
         blob: file,
+        /* 稳定身份（name+size+mtime）：断线重发/对端忙重排后仍是同一个包，
+           接收端据此判断半成品可复用。不能用每次新生成的 taskId 代替。 */
+        fileId: fileIdentity(file),
+        lastModified: file.lastModified,
       });
     });
     syncPeerUi();
@@ -1257,9 +1859,13 @@ export function mountLanTransferPanel({ view, getSendTargets = null, onReceive =
 
   function destroy() {
     if (typeof window !== 'undefined') window.removeEventListener('pagehide', onPageHide);
+    cancelPeerPump();
     closeSession();
     peerDisconnect();
   }
+
+  // 打开面板即扫描一次可复用半成品（不依赖连接成功：断链遗留的 .part 也要能被发现）。
+  void refreshPartialsUi();
 
   return {
     generate, applyAnswer, acceptOffer, retry, cancel, abandon, destroy,

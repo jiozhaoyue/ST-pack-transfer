@@ -41,7 +41,7 @@ Managed by mini-trellis. Edits outside this block are preserved.
 <!-- 本块由 tavern-harness/scripts/modules/rules_sync.py 自动生成，请勿手动编辑 -->
 <!-- 真源: tavern-harness · registry/rules.json · 类别 dev · v3.6.0 -->
 <!-- 同步时间: 2026-11-22T07:36:36Z -->
-<!-- 内容哈希: sha256:e40e42bb533bf34123439fbe44f34a5000e36f5d060aeb4b5035b53673bbab2f（仅覆盖规则正文，不含头部与项目覆盖） -->
+<!-- 内容哈希: sha256:9c600d59f7af33e1e36b1a675e18adf3737eb951e6b529dd94d29d6e436f0c24（仅覆盖规则正文，不含头部与项目覆盖） -->
 # 统一开发规则（v3.6.0 · 酒馆开发）
 
 > 本块由 tavern-harness 生成，请勿手改正文。
@@ -134,7 +134,7 @@ Managed by mini-trellis. Edits outside this block are preserved.
 
 ## 项目细则补充（2026-11-05 追加，用户明令）
 
-1. **文档先行 / 禁止直接读源码理解功能**（MUST）：先查 `docs/DEVELOPER-GUIDE.md`、`.trellis/spec/`、
+1. **文档先行 / 禁止直接读源码理解功能**（MUST）：先查 `docs/dev/DEVELOPER-GUIDE.md`、`.trellis/spec/`、
    `mini-trellis mem recall`；文档不足先补文档。只有进入编辑阶段才允许读目标源码片段，读完回流文档。
 2. **计划先落盘**（MUST）：多项改动先写当前计划文件（`docs/PLAN-*.md` 或任务 PRD），执行中实时更新。
 3. **规则注入源唯一**（MUST）：`.trellis/spec/guides/iron-rules.md`；hook 只读该文件，禁止硬编码。
@@ -146,7 +146,7 @@ Managed by mini-trellis. Edits outside this block are preserved.
 7. **布局铁律**（MUST）：控件与自身文字不拆行；图表自适应网格（宽屏最多 4 列），不得压成单条；
    图表 DOM 边贴边、可拖拽、不留空白。
 8. **文档与 README 同步**（MUST，2026-11-11 用户明令）：每次功能更新 / 行为变更，必须在
-   **同一次提交内**同步更新 `docs/DEVELOPER-GUIDE.md` 与 `README.md`；只改代码不改文档视为未完成。
+   **同一次提交内**同步更新 `docs/dev/DEVELOPER-GUIDE.md` 与 `README.md`；只改代码不改文档视为未完成。
 9. **本地服务唯一端口**（MUST，2026-11-17 用户明令）：`dev` / `preview` / 本地静态服务统一 `3040`；
    只改 `vite.config.js` 的 `LOCAL_PORT` 或启动前设置环境变量 `PORT`，禁止另开第二端口。
 10. **教程结构被动镜像真实**（MUST，2026-11-17 用户明令）：教程占位包树必须由

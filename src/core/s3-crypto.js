@@ -10,6 +10,12 @@ export const SALT_LEN = 16;
 export const IV_LEN = 12;
 export const ITERATIONS = 120000;
 
+/* 十六进制转换的唯一真源在 `codec-utils.js`（查表实现，比 `map+join` 快，
+   且与 `sha256Hex` 的输出格式天然一致）。此处保留既有导出名，避免改动调用点
+   （`s3-client.js` / `backup-set-runner.js` / `transfer-runner.js` 均按
+   `bytesToHex` 引用）。混用两套实现曾是 6 处独立轮子之一（2026-12-06 审计 A-4）。 */
+export { toHex as bytesToHex } from './codec-utils.js';
+
 export function hasWebCrypto(crypto = globalThis.crypto) {
   return !!(crypto && crypto.subtle);
 }
@@ -41,10 +47,6 @@ async function deriveKey(crypto, passphrase, salt) {
 
 export function randomBytes(length, crypto = globalThis.crypto) {
   return crypto.getRandomValues(new Uint8Array(length));
-}
-
-export function bytesToHex(bytes) {
-  return [...new Uint8Array(bytes)].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
 export function hexToBytes(hex) {

@@ -15,6 +15,8 @@
  */
 
 import { zipIo } from './zip-io.js';
+/* JSON 容错解析唯一真源（剥 BOM、失败返回 null）。 */
+import { parseJsonSafe } from './codec-utils.js';
 
 export const BACKUP_INDEX_SCHEMA = 1;
 export const BACKUP_SNAPSHOT_SCHEMA = 1;
@@ -32,6 +34,60 @@ export function safeSegment(text, fallback = 'pack') {
     .replace(/^[._]+|[._]+$/g, '')
     .slice(0, 80);
   return cleaned || fallback;
+}
+
+/** 增量补丁包的清单条目名（与 `delta.js` 写入名同源，不得改名）。 */
+export const DELTA_MANIFEST_ENTRY = '_delta_manifest.json';
+
+/**
+ * 是否为增量补丁包文件名（`.delta.zip` / 名字含 `.delta.` 段）。
+ *
+ * 为什么必须有它（审计 §C.3 链路陷阱 5）：`set` 模式的语义是「快照清单列出该版**全部**
+ * 条目，任意快照都能独立恢复」。补丁包只含变更项，一旦被当作完整快照上传，云端会出现
+ * 一张「看起来完整、实际只有几个文件」的快照，恢复时目标端被**部分覆盖**——每一步都
+ * 显示成功，是最隐蔽的数据损坏路径。
+ *
+ * 大小写不敏感；`.delta.` 段允许出现在中间（`pack.delta.zip`、`pack.DELTA.2026.zip`）。
+ * @param {unknown} name
+ * @returns {boolean}
+ */
+export function isDeltaArchiveName(name) {
+  const text = String(name ?? '').trim();
+  if (!text) return false;
+  const lower = text.toLowerCase();
+  if (lower.endsWith('.delta.zip')) return true;
+  // 只认 `.delta.` 段与 `.delta.zip` 后缀：`Delta-AI-Pack.zip` 这类正常包名不得误杀
+  //（真补丁包另有 `_delta_manifest.json` 内容证据兜底，见 assertSnapshotSourceSafe）。
+  return lower.includes('.delta.');
+}
+
+/**
+ * 完整快照来源守卫：增量补丁**不得**进入「完整 set 快照」语义。
+ *
+ * 判定只看事实，不猜：显式 `isDelta === true` 或文件名命中增量特征，任一成立即拒绝。
+ * 调用方命中后必须**直接失败返回**（不写 index.json、不建 snapshot、不传 object），
+ * 禁止降级为「警告后继续」。`full` / `plain` 模式可正常上传补丁，不受此守卫约束。
+ *
+ * @param {{name?:string, isDelta?:boolean, entries?:Array<{path?:string}>}} source
+ * @returns {{ok:true} | {ok:false, code:'delta-not-allowed', message:string, name:string}}
+ */
+export function assertSnapshotSourceSafe(source = {}) {
+  const name = String(source?.name ?? '');
+  const explicitDelta = source?.isDelta === true;
+  // 退一步也认内容证据：补丁包内必带 `_delta_manifest.json`（名字被改也躲不掉）。
+  const entries = Array.isArray(source?.entries) ? source.entries : null;
+  const hasDeltaManifest = Boolean(entries?.some?.(
+    (entry) => String(entry?.path ?? '').toLowerCase() === DELTA_MANIFEST_ENTRY,
+  ));
+  if (explicitDelta || hasDeltaManifest || isDeltaArchiveName(name)) {
+    return {
+      ok: false,
+      code: 'delta-not-allowed',
+      message: '增量补丁不能作为完整快照上传',
+      name,
+    };
+  }
+  return { ok: true };
 }
 
 /** 相对 setBase 的快照 key；加密时追加 `.spt` 后缀。 */
@@ -104,7 +160,24 @@ export function parseIndex(raw) {
   };
 }
 
+/**
+ * 构造快照清单。
+ *
+ * 快照的语义是「该版**全部**条目」（任意一张都能独立恢复），因此这里对增量补丁
+ * 是**硬拒绝**：命中即抛 `delta-not-allowed`，绝不生成一张「看起来完整」的清单。
+ * 允许「只含变更项」的清单存在，等于给恢复侧埋一个静默部分覆盖的坑。
+ */
 export function buildSnapshot({ set, ts, source = {}, entries = [] }) {
+  const guard = assertSnapshotSourceSafe({
+    name: source?.name,
+    isDelta: source?.isDelta === true,
+    entries,
+  });
+  if (!guard.ok) {
+    const error = new Error(guard.message);
+    error.code = guard.code;
+    throw error;
+  }
   return {
     schema: BACKUP_SNAPSHOT_SCHEMA,
     set: String(set || ''),
@@ -158,10 +231,28 @@ export function parseSnapshot(raw) {
 /**
  * 打开一个 ZIP，返回条目会话。
  *
+ * 传入 `sourceName` 时先过完整快照守卫：若它是增量补丁 ⇒ 抛 `delta-not-allowed`
+ * （错误对象带 `code` 字段）。这是「上传入口最前面」的第三道闸（前面两道在
+ * `uploadBackupSet` 与调用方），作用是让**任何**先开包再上传的路径都躲不掉。
+ *
  * ⚠️ `read()` 依赖 reader 仍打开：调用方用完必须 `close()`，且不要在 close 后再读。
  * @param {Blob|File|string} blob
+ * @param {{sourceName?:string, isDelta?:boolean, enforceCompleteSnapshot?:boolean}} [options]
  */
-export async function openEntrySession(blob) {
+export async function openEntrySession(blob, {
+  sourceName = '',
+  isDelta = false,
+  enforceCompleteSnapshot = false,
+} = {}) {
+  if (enforceCompleteSnapshot) {
+    const guard = assertSnapshotSourceSafe({ name: sourceName, isDelta });
+    if (!guard.ok) {
+      const error = new Error(guard.message);
+      error.code = guard.code;
+      error.name = sourceName;
+      throw error;
+    }
+  }
   const reader = await zipIo.openReader(blob);
   const entries = [];
   try {
@@ -201,10 +292,5 @@ export function shouldReuseEntry(prev, entry) {
   return Number(prev.crc32) === Number(entry.crc32);
 }
 
-function safeJson(text) {
-  try {
-    return JSON.parse(text);
-  } catch {
-    return null;
-  }
-}
+/** JSON 容错解析：**实现唯一真源在 `codec-utils.parseJsonSafe`**（剥 BOM、失败返回 null）。 */
+const safeJson = (text) => parseJsonSafe(text);

@@ -104,7 +104,7 @@ npm run gen-fixtures              # 重新生成测试固件 fixtures/
 <!-- 本块由 tavern-harness/scripts/modules/rules_sync.py 自动生成，请勿手动编辑 -->
 <!-- 真源: tavern-harness · registry/rules.json · 类别 dev · v3.6.0 -->
 <!-- 同步时间: 2026-11-22T07:36:36Z -->
-<!-- 内容哈希: sha256:e40e42bb533bf34123439fbe44f34a5000e36f5d060aeb4b5035b53673bbab2f（仅覆盖规则正文，不含头部与项目覆盖） -->
+<!-- 内容哈希: sha256:9c600d59f7af33e1e36b1a675e18adf3737eb951e6b529dd94d29d6e436f0c24（仅覆盖规则正文，不含头部与项目覆盖） -->
 # 统一开发规则（v3.6.0 · 酒馆开发）
 
 > 本块由 tavern-harness 生成，请勿手改正文。
@@ -117,6 +117,7 @@ npm run gen-fixtures              # 重新生成测试固件 fixtures/
 - **G-03** 多项改动先落计划文件；验收标准不得 TBD；执行中实时勾选。
 - **G-04** 用文件实时记录进度与交接；丢弃 AI IDE 上下文后可续跑。
 - **G-05** 独立任务并行发起；命令非阻塞；禁止空等与轮询。
+- **G-05b** 绝对禁止一切阻塞式等待（全 agent 全域）：`TaskOutput(block=true)` 及其全部变体（`block: true`/`"true"`/`1`/省略默认值/带超时阻塞读取）一律禁用，只允许 `block=false` 一次性快照；前台命令、`run_in_background=false`、>10 秒 `timeout`、`sleep`/`Start-Sleep`/`tail -f`、while 轮询、同步子代理派发、串行接力同样禁止。长任务后台启动即返回，完成通知驱动。穷举清单见 `.trellis/spec/guides/iron-rules.md` 第 47 条。
 - **G-06** 子代理任务自包含；模型与并发由用户裁定；阻塞宿主不开子代理。
 - **G-07** 删除、覆盖、装依赖、大重构、对外写操作前必须显式授权。
 - **G-08** 删除一律走回收站或归档；禁止用命令直接删除。
@@ -197,7 +198,7 @@ npm run gen-fixtures              # 重新生成测试固件 fixtures/
 ## 项目细则补充（2026-11-05 追加，用户明令）
 
 1. **文档先行 / 禁止直接读源码理解功能**（MUST）：任何功能理解先查
-   `docs/DEVELOPER-GUIDE.md`、`.trellis/spec/`、`mini-trellis mem recall`。文档不足时**先补文档**，
+   `docs/dev/DEVELOPER-GUIDE.md`、`.trellis/spec/`、`mini-trellis mem recall`。文档不足时**先补文档**，
    使「只读文档即可知道怎么改」；只有进入编辑阶段才允许读目标源码片段，读完把知识回流到文档。
 2. **计划先落盘**（MUST）：多项改动先写当前计划文件（`docs/PLAN-<日期>-<主题>.md`，目标 / 判据 / 改点 / 依赖 / 分工），
    执行中实时更新状态与证据，禁止凭记忆批量补记。
@@ -213,7 +214,7 @@ npm run gen-fixtures              # 重新生成测试固件 fixtures/
 7. **宿主设置只读**（MUST）：从宿主拉取只打开原生拉取位置并弹窗提示用户自己点「从宿主拉取」；
    禁止自动点注入按钮，禁止更改宿主任何勾选/设置记忆；默认不勾选仅在拉取后的插件侧生效。
 8. **文档与 README 同步**（MUST，2026-11-11 用户明令）：每次功能更新 / 行为变更，必须在
-   **同一次提交内**同步更新 `docs/DEVELOPER-GUIDE.md` 与 `README.md`；只改代码不改文档视为未完成。
+   **同一次提交内**同步更新 `docs/dev/DEVELOPER-GUIDE.md` 与 `README.md`；只改代码不改文档视为未完成。
    判据：`git diff` 中改动的 `src/` 文件必须在两份文档里有对应条目或读法更新。
 9. **实例实测走 Playwright 无头后台**（MUST，2026-11-12 用户明令）：Dev 实例（尤其 Dev Luker）
    的界面实测一律用 Playwright 无头浏览器、后台运行；复用 `e2e/` 的库 API（全局解析，不新装包），

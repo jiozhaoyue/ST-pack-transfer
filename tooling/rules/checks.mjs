@@ -673,6 +673,21 @@ export const checks = [
   },
 
   {
+    id: 'offline-self-contained',
+    rule: 'R-23',
+    title: '离线自包含：运行时零 CDN、零外网资源引用',
+    severity: 'MUST',
+    run() {
+      const script = 'tooling/check-offline-assets.mjs';
+      if (!existsSync(path.join(ROOT, script))) {
+        return { ok: false, detail: `${script} 不存在：离线自包含没有守卫（D-07 / G-13 要求）` };
+      }
+      const r = runNode(script, [], 120000);
+      return { ok: r.ok, detail: r.detail || '离线自包含通过' };
+    },
+  },
+
+  {
     id: 'docs-sync',
     rule: 'R-11',
     title: '文档同步：docs 与 README 一致',
@@ -682,6 +697,130 @@ export const checks = [
       if (!existsSync(path.join(ROOT, script))) return { ok: true, detail: `${script} 不存在（跳过）` };
       const r = runNode(script, ['--verify'], 180000);
       return { ok: r.ok, detail: r.detail || 'docs 同步通过' };
+    },
+  },
+
+  {
+    id: 'docs-public-boundary',
+    rule: 'R-08',
+    title: '公开文档边界：docs/public 只放用户文档，零内部编号 / 源码行号 / 散落文件',
+    severity: 'MUST',
+    run() {
+      /* 复用隐私守卫：它是「公开面」这条规则的唯一实现，避免两套判据漂移。 */
+      const script = 'tooling/docs-privacy-guard.js';
+      if (!existsSync(path.join(ROOT, script))) {
+        return { ok: false, detail: `${script} 不存在：公开文档边界没有守卫` };
+      }
+      const r = runNode(script, [], 120000);
+
+      /* 额外硬判：docs/ 根只允许 public/ 与 dev/（目录边界，物理不可绕过）。 */
+      const items = [];
+      const docsAbs = path.join(ROOT, 'docs');
+      if (existsSync(docsAbs)) {
+        for (const name of readdirSync(docsAbs)) {
+          const full = path.join(docsAbs, name);
+          const isDir = statSync(full).isDirectory();
+          if (!isDir) {
+            items.push({ file: `docs/${name}`, line: 0, text: 'docs/ 根下不允许散落文件（公开页进 docs/public，开发文档进 docs/dev）' });
+            continue;
+          }
+          if (name !== 'public' && name !== 'dev') {
+            items.push({ file: `docs/${name}/`, line: 0, text: 'docs/ 根下只允许 public/ 与 dev/' });
+          }
+        }
+      } else {
+        items.push({ file: 'docs/', line: 0, text: 'docs/ 目录不存在' });
+      }
+
+      const ok = r.ok && items.length === 0;
+      return {
+        ok,
+        detail: ok
+          ? 'docs/public 零内部编号 / 零源码行号 / 零散落文件，docs/ 根仅 public/ 与 dev/'
+          : `${items.length} 处目录边界违规${r.ok ? '' : '；隐私守卫自身失败'}`,
+        items,
+      };
+    },
+  },
+
+  {
+    id: 'kb-single-source',
+    rule: 'R-11',
+    title: '知识库单一真源：KB ↔ 代码常量 ↔ 生成产物 ↔ 站点数据零漂移',
+    severity: 'MUST',
+    run() {
+      const verify = 'tooling/kb-verify.mjs';
+      if (!existsSync(path.join(ROOT, verify))) {
+        return { ok: false, detail: `${verify} 不存在：KB 单源没有门禁` };
+      }
+      const r = runNode(verify, [], 240000);
+
+      /* 站点侧副本同步（Jekyll 只能读 docs/public/_data）。 */
+      const kbSync = 'tooling/docs-kb-sync.mjs';
+      const syncOk = !existsSync(path.join(ROOT, kbSync)) ? { ok: true } : runNode(kbSync, ['--check'], 60000);
+
+      const ok = r.ok && syncOk.ok;
+      return {
+        ok,
+        detail: ok
+          ? 'KB 真源与代码 / 生成产物 / docs 站点数据全部一致'
+          : `${r.ok ? '' : 'KB 校验失败'}${syncOk.ok ? '' : '；站点副本漂移'}`.trim(),
+        items: ok ? [] : [{ file: verify, line: 0, text: (r.detail || '').slice(0, 300) }],
+      };
+    },
+  },
+
+  {
+    id: 'evidence-in-report',
+    rule: 'R-04',
+    title: '汇报内嵌证据：完成声明附近必须有命令输出或真实截图',
+    severity: 'MUST',
+    run() {
+      /* 覆盖范围：交接类报告（`.trellis/audit/handoff/**`）。
+         计划文件（PLAN-*）是「待办清单」语义，`[ ]` 行不是完成声明，故不纳入。 */
+      const files = existsSync(path.join(ROOT, '.trellis/audit/handoff'))
+        ? walk('.trellis/audit/handoff', (n) => n.endsWith('.md'))
+        : [];
+
+      /* 断言词：必须是**第一人称的完成断言**。
+         不收「全绿」这种泛指（它大量出现在规则条文、任务名与未来步骤里，
+         会制造大量假阳性，最终让守卫被忽略——这比不写守卫更糟）。 */
+      const CLAIM_RE = /(已通过|已实测|已修复|已验证|全部通过|测试全绿|npm test 全绿)/;
+      /* 证据形态：围栏代码块、Markdown 图片、或截图/测试输出引用。 */
+      const EVIDENCE_RE = /(^```|!\[[^\]]*\]\(|<img\b|\.png\b|\.jpg\b|passed|PASS\b|exit code|→.*\d+\s*(passed|failed))/i;
+      /* 非声明行：未勾选待办、需求/验收标准描述、规则条文举例、条件语句（「…后 / 要求 / 即」）。 */
+      const NOT_A_CLAIM_RE = /(^\s*[-*]\s*\[\s\]|验收标准|必须|要求|判据|禁止|TODO|待办|待执行|即\s*FAIL|(?:后|之后|然后|再)\s*(?:打|推送|发布|执行|运行|提交|合入|进入)|若|如果|一旦)/;
+      /* 反引号包住的规则示范（如 `evidence-in-report`：…「已通过/已实测」… 的描述）不是本仓的完成声明。 */
+      const QUOTED_RULE_RE = /`[^`]*(evidence-in-report|kb-single-source|docs-public-boundary)[^`]*`/;
+
+      const items = [];
+      for (const rel of files) {
+        const text = readText(rel);
+        if (text === null || isBinary(text)) continue;
+        const lines = text.split(/\r?\n/);
+        lines.forEach((line, i) => {
+          if (!CLAIM_RE.test(line)) return;
+          if (NOT_A_CLAIM_RE.test(line)) return;
+          if (QUOTED_RULE_RE.test(line)) return;
+          const from = Math.max(0, i - 12);
+          const to = Math.min(lines.length, i + 13);
+          const window = lines.slice(from, to).join('\n');
+          if (EVIDENCE_RE.test(window)) return;
+          items.push({
+            file: rel,
+            line: i + 1,
+            text: `完成声明附近 12 行内无命令输出或截图：${line.trim().slice(0, 100)}`,
+          });
+        });
+      }
+
+      return {
+        ok: items.length === 0,
+        detail: items.length === 0
+          ? `扫描 ${files.length} 份交接报告，所有完成声明均带证据`
+          : `${items.length} 处完成声明缺少可核验证据`,
+        items,
+      };
     },
   },
 

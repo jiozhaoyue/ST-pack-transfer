@@ -115,7 +115,7 @@
 
 ### R-11 文档先行 + 同提交
 
-改代码前先读 `docs/DEVELOPER-GUIDE.md` 与 `.trellis/spec/`，不许靠读源码猜功能。
+改代码前先读 `docs/dev/DEVELOPER-GUIDE.md` 与 `.trellis/spec/`，不许靠读源码猜功能。
 
 功能 / 行为变更必须在**同一次提交**内同步 `docs/` 与 `README.md`——只改代码视为未完成。
 
@@ -295,13 +295,16 @@ web / 手机 / 竖屏三种形态下：功能按钮必须全部显示、不得�
 | R-02 | — | 人工 |
 | R-03 | — | 人工 |
 | R-04 | plan-open-items | 自动（报告） |
+| R-04 | evidence-in-report | 自动（完成声明必须有证据） |
 | R-05 | no-estimated-numbers | 自动 |
 | R-06 | — | 人工 |
 | R-07 | deliverable-tracked | 自动 |
 | R-08 | no-secret-leak | 自动 |
+| R-08 | docs-public-boundary | 自动（公开圈零内部编号 / 零源码行号） |
 | R-09 | plan-open-items | 自动（报告） |
 | R-10 | — | 人工 |
 | R-11 | docs-sync | 自动 |
+| R-11 | kb-single-source | 自动（KB 真源 ↔ 代码 ↔ 站点数据零漂移） |
 | R-12 | no-git-add-all | 自动 |
 | R-13 | — | 人工 |
 | R-14 | — | 人工 |
@@ -314,6 +317,7 @@ web / 手机 / 竖屏三种形态下：功能按钮必须全部显示、不得�
 | R-21 | — | 人工 |
 | R-22 | template-source | 自动 |
 | R-23 | vendor-untouched | 自动 |
+| R-23 | offline-self-contained | 自动（运行时零 CDN / 零外网资源） |
 | R-24 | port-policy | 自动 |
 | R-25 | perf-budget | 自动（文档声明） |
 | R-26 | host-native-first | 自动（盘点落盘） |

@@ -1,0 +1,111 @@
+{
+  "$schema": "./schema.json",
+  "version": 1,
+  "source": "src/core/task-diagnostics.js :: DIAG_CODES / DEFAULT_TEXT",
+  "notes": {
+    "zh": "错误码诊断字典唯一真源。码集合必须与 DIAG_CODES 完全一致；reason 说明发生了什么，hint 说明下一步怎么做。",
+    "en": "Single source of truth for error-code diagnostics. The code set must match DIAG_CODES exactly; reason states what happened, hint states what to do next."
+  },
+  "errors": {
+    "SPLIT_MISSING_PART": {
+      "reason": {
+        "zh": "源包缺少分卷",
+        "en": "The source package is missing split parts"
+      },
+      "hint": {
+        "zh": "补齐后重新导入",
+        "en": "Add the missing parts, then import again"
+      }
+    },
+    "CORRUPT_ARCHIVE": {
+      "reason": {
+        "zh": "压缩包损坏或解压失败",
+        "en": "The archive is corrupt or failed to unpack"
+      },
+      "hint": {
+        "zh": "重新导出源包后重试",
+        "en": "Re-export the source package, then retry"
+      }
+    },
+    "STORAGE_QUOTA": {
+      "reason": {
+        "zh": "存储空间不足",
+        "en": "Not enough storage space"
+      },
+      "hint": {
+        "zh": "清理工作区后重试",
+        "en": "Free some workspace space, then retry"
+      }
+    },
+    "WORKER_CRASH": {
+      "reason": {
+        "zh": "转换进程中断",
+        "en": "The conversion worker stopped"
+      },
+      "hint": {
+        "zh": "重试一次或导出日志",
+        "en": "Retry once, or export the log"
+      }
+    },
+    "TARGET_INVALID": {
+      "reason": {
+        "zh": "目标平台或参数不合法",
+        "en": "Target platform or options are invalid"
+      },
+      "hint": {
+        "zh": "检查目标平台与分卷大小",
+        "en": "Check the target platform and split size"
+      }
+    },
+    "IO_READ_FAILED": {
+      "reason": {
+        "zh": "数据包读取失败",
+        "en": "Failed to read the package"
+      },
+      "hint": {
+        "zh": "重新导入后再试",
+        "en": "Import it again, then retry"
+      }
+    },
+    "IO_WRITE_FAILED": {
+      "reason": {
+        "zh": "产物写入失败",
+        "en": "Failed to write the output"
+      },
+      "hint": {
+        "zh": "清理空间后重试",
+        "en": "Free some space, then retry"
+      }
+    },
+    "ENTRY_FAILED": {
+      "reason": {
+        "zh": "条目处理失败",
+        "en": "Failed to process an entry"
+      },
+      "hint": {
+        "zh": "重试或导出日志",
+        "en": "Retry, or export the log"
+      }
+    },
+    "SYNTHESIZE_FAILED": {
+      "reason": {
+        "zh": "元数据生成失败",
+        "en": "Failed to generate metadata"
+      },
+      "hint": {
+        "zh": "检查元数据来源后重试",
+        "en": "Check the metadata source, then retry"
+      }
+    },
+    "UNKNOWN": {
+      "reason": {
+        "zh": "未识别的错误",
+        "en": "Unrecognized error"
+      },
+      "hint": {
+        "zh": "导出日志查看详情",
+        "en": "Export the log for details"
+      }
+    }
+  }
+}

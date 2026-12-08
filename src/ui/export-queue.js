@@ -16,12 +16,9 @@ import { mirrorArtifact } from '../storage/authority-store.js';
 import { escapeHtml, trustedStaticMarkup } from './escape.js';
 import { t } from '../i18n/index.js';
 
-export function formatBytes(bytes) {
-  if (!bytes || bytes <= 0) return '0 B';
-  const units = ['B', 'KB', 'MB', 'GB'];
-  const i = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1);
-  return `${(bytes / Math.pow(1024, i)).toFixed(1)} ${units[i]}`;
-}
+/* 体积格式化唯一真源在 `src/core/format-model.js`：本文件只重导出，不再保留第二份实现。
+   历史调用方按名 `formatBytes` 使用，行为与旧实现一致（二进制单位），零改动。 */
+export { formatBytes } from '../core/format-model.js';
 
 export function triggerBlobDownload(blob, name) {
   // Node/Vitest 降级：无 DOM 时跳过浏览器下载动作（状态机路径仍被单测覆盖）

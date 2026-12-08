@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 980 320" role="img"
+     aria-labelledby="flowTitle flowDesc" width="980" height="320">
+  <title id="flowTitle">恢复写回流程：包体 → 兼容门禁 → 能力分流 → 宿主</title>
+  <desc id="flowDesc">数据包先经过布局兼容与单选门禁；随后按目标宿主能力分流为 Luker 整包恢复、SillyTavern 分项回灌、TauriTavern 与 PureTavern 原生导入。</desc>
+
+  <defs>
+    <marker id="arrowHead" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto">
+      <path d="M0,0 L0,6 L9,3 z" fill="#b08a52"/>
+    </marker>
+    <style>
+      .box { fill: #faf7f2; stroke: #d8ccbb; stroke-width: 1.5; }
+      .box-accent { fill: #fdf1e2; stroke: #e18a24; stroke-width: 2; }
+      .box-muted { fill: #f4f2ee; stroke: #cfc6b8; stroke-width: 1.5; stroke-dasharray: 6 4; }
+      .gate { fill: #fffaf2; stroke: #e18a24; stroke-width: 1.5; }
+      .label { font-family: ui-sans-serif, system-ui, "PingFang SC", "Microsoft YaHei", sans-serif; font-size: 15px; fill: #2a241e; font-weight: 600; }
+      .sub { font-family: ui-sans-serif, system-ui, "PingFang SC", "Microsoft YaHei", sans-serif; font-size: 12.5px; fill: #6b6154; }
+      .arrow { stroke: #b08a52; stroke-width: 2; fill: none; marker-end: url(#arrowHead); }
+    </style>
+  </defs>
+
+  <rect class="box" x="20" y="112" width="150" height="86" rx="12"/>
+  <text class="label" x="95" y="146" text-anchor="middle">数据包</text>
+  <text class="sub" x="95" y="168" text-anchor="middle">zip / 分卷组</text>
+
+  <rect class="gate" x="215" y="92" width="170" height="126" rx="12"/>
+  <text class="label" x="300" y="126" text-anchor="middle">写入前门禁</text>
+  <text class="sub" x="300" y="150" text-anchor="middle">布局同族判定</text>
+  <text class="sub" x="300" y="170" text-anchor="middle">单选 / 分卷组</text>
+  <text class="sub" x="300" y="190" text-anchor="middle">任一不过即整批拒绝</text>
+
+  <rect class="box-accent" x="430" y="92" width="170" height="126" rx="12"/>
+  <text class="label" x="515" y="126" text-anchor="middle">按宿主能力分流</text>
+  <text class="sub" x="515" y="150" text-anchor="middle">hosts.json 单一真源</text>
+  <text class="sub" x="515" y="170" text-anchor="middle">整包 / 分项 / 原生</text>
+  <text class="sub" x="515" y="190" text-anchor="middle">三态，不是二元</text>
+
+  <rect class="box" x="645" y="30" width="300" height="72" rx="12"/>
+  <text class="label" x="795" y="60" text-anchor="middle">Luker · 整包恢复</text>
+  <text class="sub" x="795" y="82" text-anchor="middle">restore-backup；支持分片与增量合并</text>
+
+  <rect class="box" x="645" y="119" width="300" height="72" rx="12"/>
+  <text class="label" x="795" y="149" text-anchor="middle">SillyTavern · 分项回灌</text>
+  <text class="sub" x="795" y="171" text-anchor="middle">10 类原生端点；settings 先读后合并</text>
+
+  <rect class="box-muted" x="645" y="208" width="300" height="72" rx="12"/>
+  <text class="label" x="795" y="238" text-anchor="middle">TauriTavern / PureTavern</text>
+  <text class="sub" x="795" y="260" text-anchor="middle">无浏览器写入端点，走宿主原生导入</text>
+
+  <path class="arrow" d="M170,155 L208,155"/>
+  <path class="arrow" d="M385,155 L423,155"/>
+  <path class="arrow" d="M600,135 C620,120 625,80 640,68"/>
+  <path class="arrow" d="M600,155 L640,155"/>
+  <path class="arrow" d="M600,175 C620,190 625,230 640,244"/>
+</svg>

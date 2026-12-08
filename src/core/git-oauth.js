@@ -10,6 +10,8 @@
  * 本模块只做纯逻辑与网络调用，不碰 DOM；redirectUri / baseUrl 由调用方传入。
  */
 
+import { toHex } from './codec-utils.js';
+
 const trimBase = (base) => {
   let b = String(base || '').trim().replace(/\/+$/, '');
   if (b && !/^https?:\/\//i.test(b)) b = 'https://' + b;
@@ -95,7 +97,8 @@ export function randomToken(bytes = 16) {
   const buf = new Uint8Array(bytes);
   if (globalThis.crypto?.getRandomValues) globalThis.crypto.getRandomValues(buf);
   else for (let i = 0; i < buf.length; i += 1) buf[i] = Math.floor(Math.random() * 256);
-  return [...buf].map((b) => b.toString(16).padStart(2, '0')).join('');
+  // 十六进制唯一真源：`codec-utils.toHex`（2026-12-06 审计 A-4 去重）。
+  return toHex(buf);
 }
 
 function base64url(bytes) {

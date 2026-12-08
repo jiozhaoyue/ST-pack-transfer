@@ -1,0 +1,617 @@
+{
+  "$schema": "./schema.json",
+  "version": 1,
+  "notes": {
+    "zh": "功能与帮助条目唯一真源。id 全仓唯一；topic 对应帮助面板的一个入口（模板里必须有 data-help）；visibility=public 的条目会被 Docs 站消费，ui-only 只进帮助面板。points 是可直接被 Docs 引用的短断言。",
+    "en": "Single source of truth for feature help entries. ids are unique; topic maps to one help entry (the template must carry a matching data-help); visibility=public entries are consumed by the docs site, ui-only entries stay in the help panel. Points are short assertions the docs may cite."
+  },
+  "features": [
+    {
+      "id": "chart.overview",
+      "topic": "chart",
+      "visibility": "public",
+      "docSlug": "convert",
+      "title": { "zh": "存储图表", "en": "Storage chart" },
+      "summary": {
+        "zh": "图表是工作台主体，勾选范围决定产物内容。",
+        "en": "The chart is the workbench body; what you select determines the output."
+      },
+      "points": [
+        { "id": "single", "zh": "图表是唯一工作台，顶部显示两处配额。", "en": "The chart is the only workbench; two quotas show at the top." },
+        { "id": "selection", "zh": "勾选即导出范围，未勾选的类目不写入产物。", "en": "Selection is the export scope; unchecked categories are not written." },
+        { "id": "split", "zh": "分卷后每卷一张图表。", "en": "After splitting, each part gets its own chart." },
+        { "id": "unknown", "zh": "未识别包逐文件列出，只能存储、导出或删除。", "en": "Unrecognized packages list per file and can only be stored, exported or deleted." }
+      ]
+    },
+    {
+      "id": "chart.grid",
+      "topic": "chart",
+      "visibility": "public",
+      "docSlug": "convert",
+      "title": { "zh": "多图表网格", "en": "Chart grid" },
+      "summary": {
+        "zh": "同时框选 2–4 个包，各组图表并排显示。",
+        "en": "Frame 2–4 packages at once to show their charts side by side."
+      },
+      "points": [
+        { "id": "multi", "zh": "框选多个包即并排显示多组图表。", "en": "Framing several packages shows several charts." },
+        { "id": "noHole", "zh": "三图用三列，不留空格。", "en": "Three charts use three columns with no empty cell." },
+        { "id": "band", "zh": "图表可压到 12px 色带，比例仍可辨。", "en": "A chart can shrink to a 12px band and still show proportions." },
+        { "id": "legend", "zh": "折叠树后仍显示前三类图例。", "en": "Collapsing the tree keeps the top-three legend." },
+        { "id": "narrow", "zh": "容器过窄时自动降为单列。", "en": "Narrow containers fall back to a single column." }
+      ]
+    },
+    {
+      "id": "chart.quota",
+      "topic": "chart",
+      "visibility": "public",
+      "docSlug": "faq",
+      "title": { "zh": "两处配额", "en": "Both quotas" },
+      "summary": {
+        "zh": "顶部两行分别是浏览器配额与宿主配额。",
+        "en": "The top two rows are the browser quota and the host quota."
+      },
+      "points": [
+        { "id": "open", "zh": "点浏览器或宿主配额行打开同一个存储审查面板。", "en": "Clicking either quota row opens the same storage pane." },
+        { "id": "honest", "zh": "宿主未提供读数时如实提示未提供，不伪造数字。", "en": "When the host reports nothing, the row says so instead of inventing a number." }
+      ]
+    },
+    {
+      "id": "chart.hosts",
+      "topic": "chart",
+      "visibility": "public",
+      "docSlug": "restore",
+      "title": { "zh": "四宿主数据包规则", "en": "Per-host package rules" },
+      "summary": {
+        "zh": "四宿主只有 Luker 能整包恢复，ST 走分项回灌。",
+        "en": "Only Luker restores a whole package; SillyTavern restores item by item."
+      },
+      "points": [
+        { "id": "st", "zh": "ST 无整包端点，按类目分项回灌。", "en": "SillyTavern has no bulk endpoint; it restores per category." },
+        { "id": "stSettings", "zh": "ST 的 settings.json 先读取、深合并、再写回。", "en": "SillyTavern settings.json is read, deep-merged, then written back." },
+        { "id": "stExcluded", "zh": "ST 的扩展、向量、缩略图与附件没有写入端点。", "en": "SillyTavern has no write endpoint for extensions, vectors, thumbnails or attachments." },
+        { "id": "luker", "zh": "Luker 支持整包恢复与分片上传。", "en": "Luker supports bulk restore and chunked upload." },
+        { "id": "tt", "zh": "TT 只能用原生数据迁移导入。", "en": "TauriTavern imports only through native data migration." },
+        { "id": "pt", "zh": "PT 只能用数据管理面板导入。", "en": "PureTavern imports only through the data management panel." }
+      ]
+    },
+    {
+      "id": "chart.select",
+      "topic": "chart",
+      "visibility": "public",
+      "docSlug": "convert",
+      "title": { "zh": "勾选与占比", "en": "Selection and share" },
+      "summary": {
+        "zh": "占比随勾选实时重算，复选框才是批量入口。",
+        "en": "Shares recompute as you select; checkboxes are the bulk entry point."
+      },
+      "points": [
+        { "id": "recalc", "zh": "图表占比随勾选实时重算。", "en": "Chart shares recompute as you select." },
+        { "id": "frame", "zh": "点包卡只切换查看的包，不清空勾选。", "en": "Clicking a card only switches the viewed package." },
+        { "id": "link", "zh": "角色卡与同名聊天记录双向联动勾选。", "en": "Character cards and their chats link both ways." },
+        { "id": "bulk", "zh": "复选框负责批量，包卡外框负责查看。", "en": "Checkboxes handle bulk; the card frame handles viewing." }
+      ]
+    },
+    {
+      "id": "chart.compat",
+      "topic": "chart",
+      "visibility": "public",
+      "docSlug": "faq",
+      "title": { "zh": "TT 与 PT 兼容边界", "en": "TT and PT compatibility" },
+      "summary": {
+        "zh": "建议 TT 包转成 PT 目标，反向可能丢失来源。",
+        "en": "Convert TT packages to PT; the reverse may lose provenance."
+      },
+      "points": [
+        { "id": "structure", "zh": "TT 与 PT 产物结构相近，但平台元数据不同。", "en": "TT and PT outputs are structurally similar but carry different metadata." },
+        { "id": "direction", "zh": "PT 转 TT 可能丢失扩展来源与私有数据。", "en": "PT to TT may lose extension provenance and private data." },
+        { "id": "backup", "zh": "私有配置与扩展来源记录请先单独备份。", "en": "Back up private config and provenance records first." }
+      ]
+    },
+    {
+      "id": "chart.chunk",
+      "topic": "chart",
+      "visibility": "public",
+      "docSlug": "convert",
+      "title": { "zh": "大包上传与分卷", "en": "Large uploads and splitting" },
+      "summary": {
+        "zh": "Luker 走 8 MiB 分片，分卷只服务对象存储与手动导入。",
+        "en": "Luker uses 8 MiB chunks; splitting only serves object storage and manual import."
+      },
+      "points": [
+        { "id": "chunk", "zh": "Luker 恢复走 8 MiB 分片，可穿过 100 MB 单请求上限。", "en": "Luker restores in 8 MiB chunks, passing the 100 MB request limit." },
+        { "id": "fallback", "zh": "无分片端点时自动回退整包上传。", "en": "Without a chunk endpoint it falls back to whole-package upload." },
+        { "id": "split", "zh": "分卷仍保留，用于对象存储单对象限制与手动导入。", "en": "Splitting remains for object-storage object limits and manual import." }
+      ]
+    },
+    {
+      "id": "chart.thresholds",
+      "topic": "chart",
+      "visibility": "public",
+      "docSlug": "convert",
+      "title": { "zh": "阈值", "en": "Thresholds" },
+      "summary": {
+        "zh": "分卷、内联与校验阈值由同一份真源派生。",
+        "en": "Split, inlining and digest limits all come from one source."
+      },
+      "points": [
+        { "id": "split", "zh": "分卷范围为 {split} MB。", "en": "Split size ranges from {split} MB." },
+        { "id": "inline", "zh": "超过 {inline} MiB 的下载改为流式，不驻留内存。", "en": "Downloads above {inline} MiB stream instead of buffering in memory." },
+        { "id": "digest", "zh": "局域网整体校验上限 {digest} MiB。", "en": "LAN whole-file digest is capped at {digest} MiB." }
+      ]
+    },
+    {
+      "id": "zone.overview",
+      "topic": "zone",
+      "visibility": "public",
+      "docSlug": "convert",
+      "title": { "zh": "数据包", "en": "Packages" },
+      "summary": {
+        "zh": "导入区放原包，导出区只收产物。",
+        "en": "The import zone keeps source packages; the export zone collects outputs."
+      },
+      "points": [
+        { "id": "import", "zh": "导入区存放未修改的包。", "en": "The import zone holds unmodified packages." },
+        { "id": "export", "zh": "导出区只读，所有产物统一在此。", "en": "The export zone is read-only and collects every output." },
+        { "id": "generated", "zh": "生成导出包后进导出区。", "en": "Generated packages land in the export zone." },
+        { "id": "copyBack", "zh": "可复制回导入区再次编辑。", "en": "Copy back to the import zone to edit again." }
+      ]
+    },
+    {
+      "id": "zone.upload",
+      "topic": "zone",
+      "visibility": "public",
+      "docSlug": "convert",
+      "title": { "zh": "上传", "en": "Upload" },
+      "summary": {
+        "zh": "上传只有一处：把导出区写回宿主。",
+        "en": "There is one upload path: write export-zone packages back to the host."
+      },
+      "points": [
+        { "id": "generate", "zh": "导入区勾选后底部出现生成入口。", "en": "Selecting in the import zone reveals the generate action." },
+        { "id": "exportActions", "zh": "导出区勾选后出现下载与上传等动作。", "en": "Selecting in the export zone reveals download and upload actions." },
+        { "id": "single", "zh": "上传只有一处，把导出区写回当前宿主。", "en": "Upload has one entry point: write the export zone to this host." },
+        { "id": "checkbox", "zh": "勾选复选框是唯一选择入口。", "en": "Checkboxes are the only selection entry point." }
+      ]
+    },
+    {
+      "id": "zone.manifest",
+      "topic": "zone",
+      "visibility": "public",
+      "docSlug": "extensions",
+      "title": { "zh": "仅清单包", "en": "Manifest-only packs" },
+      "summary": {
+        "zh": "清单包只记扩展名与来源，不含代码。",
+        "en": "A manifest pack records names and sources but no code."
+      },
+      "points": [
+        { "id": "what", "zh": "仅清单包含扩展清单文件，不含扩展代码。", "en": "A manifest pack carries the manifest file but no extension code." },
+        { "id": "zip", "zh": "插件直接从 zip 读清单，不需要另起服务托管。", "en": "The plugin reads the manifest from the zip; no separate server is needed." },
+        { "id": "fill", "zh": "清单缺地址时可在安装器里补填再安装。", "en": "If a URL is missing, fill it in the installer before installing." },
+        { "id": "assetUrl", "zh": "只有宿主原生资产菜单才需要把列表放到某个地址。", "en": "Only the host asset menu needs the list served at a URL." }
+      ]
+    },
+    {
+      "id": "zone.ext",
+      "topic": "zone",
+      "visibility": "public",
+      "docSlug": "extensions",
+      "title": { "zh": "扩展清单", "en": "Extension manifest" },
+      "summary": {
+        "zh": "完整包带代码，清单包只带来源。",
+        "en": "Full packs ship code; manifest packs ship only sources."
+      },
+      "points": [
+        { "id": "full", "zh": "完整包的扩展代码随包写入。", "en": "Full packs write extension code into the package." },
+        { "id": "install", "zh": "恢复后安装器浅克隆，保留一键更新。", "en": "After restore the installer shallow-clones, keeping one-click updates." },
+        { "id": "private", "zh": "私有或不可达仓库会安装失败，需手动处理凭据。", "en": "Private or unreachable repos fail to install; handle credentials manually." },
+        { "id": "git", "zh": "Git 历史三档：保留历史、只留更新所需、不含历史。", "en": "Three Git modes: keep history, minimal, or strip history." }
+      ]
+    },
+    {
+      "id": "zone.asset",
+      "topic": "zone",
+      "visibility": "public",
+      "docSlug": "extensions",
+      "title": { "zh": "官方资产列表", "en": "Asset list" },
+      "summary": {
+        "zh": "导出的 JSON 只给宿主资产菜单用。",
+        "en": "The exported JSON only serves the host asset menu."
+      },
+      "points": [
+        { "id": "flat", "zh": "导出的 JSON 是扁平数组，只能给资产菜单用。", "en": "The exported JSON is a flat array for the asset menu only." },
+        { "id": "flow", "zh": "保存为列表文件后在资产菜单里加载。", "en": "Save it as the list file, then load it in the asset menu." },
+        { "id": "noUrl", "zh": "没有主页的扩展没有可导入地址，插件会如实提示。", "en": "Extensions without a homepage have no import URL; the plugin says so." }
+      ]
+    },
+    {
+      "id": "transfer.overview",
+      "topic": "transfer",
+      "visibility": "public",
+      "docSlug": "transfer",
+      "title": { "zh": "迁移与备份", "en": "Migration and backup" },
+      "summary": {
+        "zh": "独立视图，离开请点切换行。",
+        "en": "Its own view; leave it from the switch row."
+      },
+      "points": [
+        { "id": "view", "zh": "迁移与备份是独立视图，面板头与图表同一套切换行。", "en": "Migration and backup is its own view sharing the chart switch row." },
+        { "id": "noClose", "zh": "面板头没有关闭按钮，离开请点切换行。", "en": "The panel head has no close button; leave via the switch row." }
+      ]
+    },
+    {
+      "id": "transfer.lan",
+      "topic": "transfer",
+      "visibility": "public",
+      "docSlug": "transfer",
+      "title": { "zh": "局域网互传", "en": "LAN transfer" },
+      "summary": {
+        "zh": "取件码点对点直传，不经第三方服务器。",
+        "en": "Pairing codes transfer peer to peer without a third-party server."
+      },
+      "points": [
+        { "id": "code", "zh": "生成取件码给对方扫描，或扫码后回传应答码。", "en": "Generate a code for the peer, or scan theirs and reply with the answer code." },
+        { "id": "resume", "zh": "固定分片传输，支持断点续传与暂停取消。", "en": "Fixed-size chunks support resume, pause and cancel." },
+        { "id": "open", "zh": "两端需在同一网络且页面都保持打开。", "en": "Both sides must share a network and keep the page open." },
+        { "id": "noServer", "zh": "取件码限时有效，内容不经任何第三方服务器。", "en": "Codes expire; content never passes a third-party server." }
+      ]
+    },
+    {
+      "id": "transfer.cloud",
+      "topic": "transfer",
+      "visibility": "public",
+      "docSlug": "transfer",
+      "title": { "zh": "云端仓库", "en": "Cloud repository" },
+      "summary": {
+        "zh": "支持 S3 与 WebDAV，凭据只存本机。",
+        "en": "S3 and WebDAV are supported; credentials stay local."
+      },
+      "points": [
+        { "id": "providers", "zh": "支持 S3 兼容存储与 WebDAV，凭据只存本机浏览器。", "en": "S3-compatible storage and WebDAV are supported; credentials stay in this browser." },
+        { "id": "retention", "zh": "全量快照按保留数轮转，也可备份成集合。", "en": "Full snapshots rotate by retention and can be saved as sets." },
+        { "id": "range", "zh": "下载支持断点与清单校验，失败显式分类。", "en": "Downloads resume and verify against the manifest; failures are classified." }
+      ]
+    },
+    {
+      "id": "transfer.restoreMode",
+      "topic": "transfer",
+      "visibility": "public",
+      "docSlug": "restore",
+      "title": { "zh": "恢复模式", "en": "Restore mode" },
+      "summary": {
+        "zh": "恢复只有一种写入策略：合并覆盖同名路径。",
+        "en": "Restore has one write strategy: merge and overwrite matching paths."
+      },
+      "points": [
+        { "id": "location", "zh": "恢复模式位于数据包面板导入导出页签的右侧。", "en": "Restore mode sits to the right of the package import and export tabs." },
+        { "id": "noModes", "zh": "恢复写回没有「增量 / 全量」两种模式。", "en": "Restore has no incremental-versus-full mode." },
+        { "id": "deltaOnly", "zh": "「增量」只影响生成：产出增量补丁包。", "en": "Incremental only affects generation: it produces a patch pack." },
+        { "id": "merge", "zh": "恢复固定按合并写入，同名文件被覆盖。", "en": "Restore always merges, overwriting files with the same path." },
+        { "id": "failStop", "zh": "恢复前列出写入路径，任一失败即停止并如实报告。", "en": "Paths are listed first; any failure stops the run and is reported." }
+      ]
+    },
+    {
+      "id": "extmgr.overview",
+      "topic": "extmgr",
+      "visibility": "ui-only",
+      "docSlug": "extensions",
+      "title": { "zh": "扩展管理", "en": "Extension manager" },
+      "summary": {
+        "zh": "三个页签加一个常驻报告区。",
+        "en": "Three tabs plus a persistent report area."
+      },
+      "points": [
+        { "id": "tabs", "zh": "顶部三个页签为宿主、开发者与打包，报告常驻底部。", "en": "The top tabs are host, developer and pack; the report stays at the bottom." }
+      ]
+    },
+    {
+      "id": "extmgr.host",
+      "topic": "extmgr",
+      "visibility": "public",
+      "docSlug": "extensions",
+      "title": { "zh": "宿主", "en": "Host" },
+      "summary": {
+        "zh": "列出已装扩展，可刷新与导出清单。",
+        "en": "Lists installed extensions and can refresh or export the list."
+      },
+      "points": [
+        { "id": "list", "zh": "列出宿主当前已装的扩展，只读。", "en": "Lists the host's installed extensions, read-only." },
+        { "id": "refresh", "zh": "可刷新、检查更新、导出宿主扩展清单。", "en": "Refresh, check for updates, or export the host extension list." },
+        { "id": "data", "zh": "扩展数据的导入导出也在这里，导出可带登录凭据。", "en": "Extension data import and export live here; exports may include credentials." }
+      ]
+    },
+    {
+      "id": "extmgr.install",
+      "topic": "extmgr",
+      "visibility": "public",
+      "docSlug": "extensions",
+      "title": { "zh": "凭据与安装", "en": "Credentials and install" },
+      "summary": {
+        "zh": "逐行填写 Git 地址，私有仓库先填令牌。",
+        "en": "One Git URL per line; fill a token first for private repositories."
+      },
+      "points": [
+        { "id": "entry", "zh": "安装入口在宿主页底部的折叠区，默认收起。", "en": "The install entry is a collapsed section at the bottom of the host tab." },
+        { "id": "lines", "zh": "每行一个 Git 地址，可附加分支。", "en": "One Git URL per line, with an optional branch." },
+        { "id": "dev", "zh": "开发者页只放 Git 账号与 OAuth。", "en": "The developer tab holds Git accounts and OAuth only." },
+        { "id": "private", "zh": "私有仓库必须填令牌，否则安装会失败。", "en": "Private repositories need a token or the install fails." },
+        { "id": "serverBlock", "zh": "服务端插件不在此安装，会被直接拦截。", "en": "Server plugins are blocked here, not installed." }
+      ]
+    },
+    {
+      "id": "extmgr.pack",
+      "topic": "extmgr",
+      "visibility": "public",
+      "docSlug": "extensions",
+      "title": { "zh": "打包", "en": "Packing" },
+      "summary": {
+        "zh": "只过滤扩展，其它类目仍按图表勾选。",
+        "en": "Only extensions are filtered; other categories follow the chart."
+      },
+      "points": [
+        { "id": "group", "zh": "按已载入的数据包分组，勾选要写进产物的扩展。", "en": "Group by loaded package and check which extensions go in." },
+        { "id": "scope", "zh": "只过滤扩展，其它类目仍按存储图表勾选。", "en": "Only extensions are filtered; other categories follow the chart selection." }
+      ]
+    },
+    {
+      "id": "extmgr.report",
+      "topic": "extmgr",
+      "visibility": "public",
+      "docSlug": "extensions",
+      "title": { "zh": "报告", "en": "Report" },
+      "summary": {
+        "zh": "安装报告常驻底部，不随页签切换。",
+        "en": "The install report stays at the bottom across tabs."
+      },
+      "points": [
+        { "id": "persist", "zh": "底部安装报告常驻，不随页签切换。", "en": "The install report stays put and does not follow tabs." },
+        { "id": "export", "zh": "展开后可导出安装报告与失败链接。", "en": "Expanding it lets you export the report and failed links." }
+      ]
+    },
+    {
+      "id": "extmgr.dev",
+      "topic": "extmgr",
+      "visibility": "public",
+      "docSlug": "extensions",
+      "title": { "zh": "开发者页", "en": "Developer tab" },
+      "summary": {
+        "zh": "账号与自动更新，父项是总开关。",
+        "en": "Accounts and auto-update; the parent switch is the master control."
+      },
+      "points": [
+        { "id": "storage", "zh": "凭据默认只存浏览器，改服务端才写入设置文件。", "en": "Credentials stay in the browser unless you switch them to the server." },
+        { "id": "master", "zh": "父项自动更新是总开关，关闭即停全部定时器。", "en": "The parent auto-update switch is the master control; turning it off stops every timer." },
+        { "id": "interval", "zh": "勾选后设置检查间隔与模式，对所有参与项生效。", "en": "Once enabled, set the interval and mode for every participating item." },
+        { "id": "participants", "zh": "宿主页每条经 Git 安装的扩展前有复选框。", "en": "Each Git-installed extension on the host tab has a checkbox." },
+        { "id": "unregistered", "zh": "未登记的扩展不参与自动更新。", "en": "Unregistered extensions take no part in auto-update." }
+      ]
+    },
+    {
+      "id": "extmgr.kind",
+      "topic": "extmgr",
+      "visibility": "public",
+      "docSlug": "extensions",
+      "title": { "zh": "前端扩展与服务端插件", "en": "Extensions versus server plugins" },
+      "summary": {
+        "zh": "本面板只安装前端扩展。",
+        "en": "This pane installs front-end extensions only."
+      },
+      "points": [
+        { "id": "front", "zh": "前端扩展位于宿主扩展目录，必须有清单文件。", "en": "Front-end extensions live in the host extension folder and need a manifest." },
+        { "id": "server", "zh": "服务端插件是带包描述文件的 Node 包，位于插件目录。", "en": "Server plugins are Node packages with a package manifest in the plugins folder." },
+        { "id": "block", "zh": "识别为服务端插件会直接拦截并提示改走宿主面板。", "en": "Server plugins are blocked with a hint to use the host panel." },
+        { "id": "admin", "zh": "管理员能看到只读的服务端插件分区，非管理员不显示。", "en": "Admins see a read-only server-plugin section; others do not." }
+      ]
+    },
+    {
+      "id": "extmgr.git",
+      "topic": "extmgr",
+      "visibility": "public",
+      "docSlug": "extensions",
+      "title": { "zh": "Git 可视化", "en": "Git view" },
+      "summary": {
+        "zh": "只读展示本地与登记仓库的 Git 状态。",
+        "en": "Read-only view of local and registered Git state."
+      },
+      "points": [
+        { "id": "tab", "zh": "打开开发者模式后，数据包列头出现 Git 页签。", "en": "With developer mode on, a Git tab appears in the package column header." },
+        { "id": "readonly", "zh": "只读展示分支、提交与单次 diff。", "en": "Read-only display of branches, commits and single diffs." },
+        { "id": "honest", "zh": "历史被清理或不是 Git 仓库时如实提示，不伪造数据。", "en": "Missing history is reported honestly, never faked." }
+      ]
+    },
+    {
+      "id": "gitToken.github",
+      "topic": "gitToken",
+      "visibility": "public",
+      "docSlug": "extensions",
+      "title": { "zh": "GitHub 令牌", "en": "GitHub token" },
+      "summary": {
+        "zh": "细粒度令牌，只勾需要的仓库与只读权限。",
+        "en": "A fine-grained token limited to the needed repos with read-only access."
+      },
+      "points": [
+        { "id": "create", "zh": "打开细粒度令牌页，点生成新令牌。", "en": "Open the fine-grained token page and generate a new token." },
+        { "id": "repo", "zh": "访问范围选仅指定仓库，只勾需要的仓库。", "en": "Scope access to selected repositories only." },
+        { "id": "perms", "zh": "权限只给内容只读与元数据只读。", "en": "Grant contents read-only and metadata read-only only." },
+        { "id": "prefix", "zh": "生成的令牌只显示一次，请立即复制。", "en": "GitHub shows the token once; copy it before leaving." }
+      ]
+    },
+    {
+      "id": "gitToken.gitlab",
+      "topic": "gitToken",
+      "visibility": "public",
+      "docSlug": "extensions",
+      "title": { "zh": "GitLab 令牌", "en": "GitLab token" },
+      "summary": {
+        "zh": "只勾读取仓库权限。",
+        "en": "Repo read permission is enough for GitLab."
+      },
+      "points": [
+        { "id": "create", "zh": "打开个人访问令牌页，新建令牌。", "en": "Open the personal access tokens page and create a token." },
+        { "id": "scope", "zh": "只勾读取仓库，需要项目信息时再加读取接口。", "en": "Grant read repository, adding read API only for project info." },
+        { "id": "once", "zh": "GitLab 令牌同样只显示一次。", "en": "The GitLab token is shown once as well." }
+      ]
+    },
+    {
+      "id": "gitToken.gitee",
+      "topic": "gitToken",
+      "visibility": "public",
+      "docSlug": "extensions",
+      "title": { "zh": "Gitee 令牌", "en": "Gitee token" },
+      "summary": {
+        "zh": "私人令牌只给项目读取权限。",
+        "en": "A private token with project read access."
+      },
+      "points": [
+        { "id": "create", "zh": "打开私人令牌页，新建令牌。", "en": "Open the private token page and create a token." },
+        { "id": "scope", "zh": "只勾项目读取权限。", "en": "Grant project-scope read access." },
+        { "id": "once", "zh": "Gitee 令牌只显示一次，请立即复制。", "en": "The Gitee token is shown once; copy it right away." }
+      ]
+    },
+    {
+      "id": "gitToken.gitea",
+      "topic": "gitToken",
+      "visibility": "public",
+      "docSlug": "extensions",
+      "title": { "zh": "Gitea 令牌", "en": "Gitea token" },
+      "summary": {
+        "zh": "自建实例，只给读取仓库权限。",
+        "en": "Self-hosted; grant repository read access only."
+      },
+      "points": [
+        { "id": "create", "zh": "在实例设置里新建访问令牌。", "en": "Create an access token in the instance settings." },
+        { "id": "scope", "zh": "只勾读取仓库权限。", "en": "Grant repository read access only." }
+      ]
+    },
+    {
+      "id": "gitToken.security",
+      "topic": "gitToken",
+      "visibility": "public",
+      "docSlug": "privacy",
+      "title": { "zh": "令牌安全", "en": "Token safety" },
+      "summary": {
+        "zh": "令牌只存本机，界面与日志脱敏。",
+        "en": "Tokens stay local and are masked in UI and logs."
+      },
+      "points": [
+        { "id": "local", "zh": "令牌只存本机浏览器，不写入宿主设置。", "en": "Tokens stay in this browser and never enter host settings." },
+        { "id": "minimal", "zh": "只勾最小权限，用完可随时吊销。", "en": "Grant the minimum scope and revoke the token when done." },
+        { "id": "masked", "zh": "界面、日志与导出报告一律对令牌脱敏。", "en": "UI, logs and exported reports mask the token." }
+      ]
+    },
+    {
+      "id": "credentials.git",
+      "topic": "credentials",
+      "visibility": "public",
+      "docSlug": "privacy",
+      "title": { "zh": "Git 账号", "en": "Git account" },
+      "summary": {
+        "zh": "填在扩展管理的开发者页，私有仓库必填。",
+        "en": "Set it in the developer tab; required for private repos."
+      },
+      "points": [
+        { "id": "where", "zh": "填写位置在扩展管理的开发者页。", "en": "The field lives in the extension developer tab." },
+        { "id": "scope", "zh": "各站点只勾最小只读权限。", "en": "Each site needs only minimal read scope." },
+        { "id": "once", "zh": "令牌生成后只显示一次，复制即用。", "en": "Tokens are shown once; copy and use them." },
+        { "id": "public", "zh": "公开仓库可以不填，私有仓库必须填。", "en": "Public repositories need none; private ones require it." }
+      ]
+    },
+    {
+      "id": "credentials.s3",
+      "topic": "credentials",
+      "visibility": "public",
+      "docSlug": "transfer",
+      "title": { "zh": "S3 兼容存储", "en": "S3-compatible storage" },
+      "summary": {
+        "zh": "只需该水桶的读写列举删除权限。",
+        "en": "Needs only read, write, list and delete on that bucket."
+      },
+      "points": [
+        { "id": "fields", "zh": "需要端点、区域、水桶、访问密钥与私钥。", "en": "Requires endpoint, region, bucket, access key and secret key." },
+        { "id": "scope", "zh": "权限只需该水桶的读写列举删除。", "en": "Grant read, write, list and delete on that bucket only." },
+        { "id": "encrypt", "zh": "加密短语可选，短语丢失后已备份内容无法恢复。", "en": "The passphrase is optional; losing it makes backups unrecoverable." }
+      ]
+    },
+    {
+      "id": "credentials.webdav",
+      "topic": "credentials",
+      "visibility": "public",
+      "docSlug": "transfer",
+      "title": { "zh": "WebDAV", "en": "WebDAV" },
+      "summary": {
+        "zh": "建议单独目录与应用专用密码。",
+        "en": "Use a dedicated folder and an app-specific password."
+      },
+      "points": [
+        { "id": "fields", "zh": "需要服务器地址、用户名与密码。", "en": "Requires server address, username and password." },
+        { "id": "prefix", "zh": "建议单独建目录作为前缀，测试连接会真跑读写删。", "en": "Use a dedicated folder prefix; the test really runs read, write and delete." },
+        { "id": "cors", "zh": "禁用列目录仍判为可用，跨域未放行时会如实报错。", "en": "Listing may be disabled; a blocked CORS request is reported honestly." }
+      ]
+    },
+    {
+      "id": "credentials.storage",
+      "topic": "credentials",
+      "visibility": "public",
+      "docSlug": "privacy",
+      "title": { "zh": "凭据存放", "en": "Where credentials live" },
+      "summary": {
+        "zh": "只存本机浏览器，界面与日志脱敏。",
+        "en": "Local to this browser, masked in UI and logs."
+      },
+      "points": [
+        { "id": "localOnly", "zh": "Git 令牌默认只存本机浏览器。", "en": "Git tokens stay in this browser by default." },
+        { "id": "switch", "zh": "切到仅浏览器时服务端副本会被清空。", "en": "Switching to browser-only clears the server copy." },
+        { "id": "cloud", "zh": "S3 与 WebDAV 凭据永不写入服务端。", "en": "S3 and WebDAV credentials never reach a server." },
+        { "id": "masked", "zh": "界面、日志与导出报告对凭据脱敏。", "en": "UI, logs and exported reports mask credentials." }
+      ]
+    },
+    {
+      "id": "report.privacy",
+      "topic": "report",
+      "visibility": "public",
+      "docSlug": "privacy",
+      "title": { "zh": "问题报告", "en": "Issue report" },
+      "summary": {
+        "zh": "默认脱敏，不含聊天内容与角色卡。",
+        "en": "Redacted by default, without chats or character cards."
+      },
+      "points": [
+        { "id": "redacted", "zh": "问题报告向 GitHub 提交一份脱敏环境报告。", "en": "An issue report sends a redacted environment report to GitHub." },
+        { "id": "excluded", "zh": "默认不含聊天内容、角色卡、世界书与宿主用户名。", "en": "It excludes chats, character cards, lorebooks and the host username." },
+        { "id": "token", "zh": "令牌只存本机，不写入宿主设置。", "en": "The token stays local and never enters host settings." },
+        { "id": "public", "zh": "提交前先预览，公开报告不可撤回。", "en": "Preview before submitting; a public report cannot be withdrawn." }
+      ]
+    },
+    {
+      "id": "storage.inspector",
+      "topic": "credSi",
+      "visibility": "ui-only",
+      "docSlug": "faq",
+      "title": { "zh": "存储审查面板", "en": "Storage inspector pane" },
+      "summary": {
+        "zh": "浏览器与宿主两侧同屏对照。",
+        "en": "Browser and host sides compared on one screen."
+      },
+      "points": [
+        { "id": "source", "zh": "两侧共用同一个面板，初始显示所点的一侧。", "en": "Both sides share one pane, opening on the side you clicked." },
+        { "id": "unavailable", "zh": "当前宿主未提供存储审查时如实提示。", "en": "When the host offers no inspector, the pane says so." }
+      ]
+    },
+    {
+      "id": "log.view",
+      "topic": "log",
+      "visibility": "ui-only",
+      "docSlug": "faq",
+      "title": { "zh": "日志", "en": "Log" },
+      "summary": {
+        "zh": "记录操作与错误，可筛选复制。",
+        "en": "Records operations and errors; filter or copy them."
+      },
+      "points": [
+        { "id": "record", "zh": "记录操作与错误。", "en": "Records operations and errors." },
+        { "id": "filter", "zh": "可按级别筛选。", "en": "Filter by level." },
+        { "id": "copy", "zh": "可复制或清空。", "en": "Copy or clear." }
+      ]
+    }
+  ]
+}

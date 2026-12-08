@@ -322,8 +322,15 @@ export function updateBackoffDelay(intervalSec, failures, policy = updatePolicyO
 }
 
 /**
- * 逐扩展自动更新规则归一：`{扩展名: {mode:'notify'|'auto', intervalSec}}`。
+ * 逐扩展自动更新规则归一：`{扩展名: {mode:'notify'|'auto', intervalSec, lastAt, knownSha, etag}}`。
  * 兼容旧模型（`gitUpdateSelected` + `gitUpdateIntervalHours` + `gitUpdateMode`）一次性迁移。
+ *
+ * **必须保留 `lastAt` / `knownSha` / `etag`**（审计缺口 1/3）：
+ * - 这里曾只挑 `{mode, intervalSec}`，于是每次 `normalizeSettings()` 都把调度器落盘的
+ *   `lastAt` 洗掉 ⇒ 刷新页面后所有扩展立刻「到点」，刷新一次 = 全量检查一轮；
+ *   同时 `knownSha` / `etag` 丢失 ⇒ 省流比对永远命中不了，每个间隔都发完整请求，
+ *   未认证 GitHub 的 60 req/h 配额会被瞬间打爆。
+ * - 三者都是**调度持久化状态**，不是用户可见设置，故不参与区间夹紧，只做类型收敛。
  */
 export function normalizeUpdateRules(input, policy = updatePolicyOf(input)) {
   const out = {};
@@ -332,7 +339,16 @@ export function normalizeUpdateRules(input, policy = updatePolicyOf(input)) {
     for (const [name, rule] of Object.entries(rules)) {
       if (!name || !rule || typeof rule !== 'object') continue;
       if (rule.mode !== 'notify' && rule.mode !== 'auto') continue;
-      out[name] = { mode: rule.mode, intervalSec: normalizeUpdateInterval(rule.intervalSec, policy) };
+      out[name] = {
+        mode: rule.mode,
+        intervalSec: normalizeUpdateInterval(rule.intervalSec, policy),
+        /* 状态字段原样透传：非法值收敛掉，合法值一字不改。 */
+        ...(Number.isFinite(Number(rule.lastAt)) && Number(rule.lastAt) > 0
+          ? { lastAt: Math.floor(Number(rule.lastAt)) }
+          : {}),
+        ...(typeof rule.knownSha === 'string' && rule.knownSha ? { knownSha: rule.knownSha } : {}),
+        ...(typeof rule.etag === 'string' && rule.etag ? { etag: rule.etag } : {}),
+      };
     }
     return out;
   }

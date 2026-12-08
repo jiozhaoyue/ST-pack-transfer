@@ -1,4 +1,6 @@
 import { zipIo } from './zip-io.js';
+/* JSON 容错解析唯一真源（自带 UTF-8 解码与 BOM 剥离）。 */
+import { parseJsonSafe } from './codec-utils.js';
 
 export const LAYOUTS = Object.freeze({
   ST: 'st',            // zip 根摊平 ST 用户目录,无 manifest
@@ -136,17 +138,11 @@ export async function detectFromReader(reader, { filename = '' } = {}) {
   return { layout: LAYOUTS.UNKNOWN, evidence: 'no recognizable layout marker', handle: detectedHandle };
 }
 
-const JSON_DECODER = new TextDecoder();
-
-function parseJson(data) {
-  try {
-    // 去掉可能存在的 UTF-8 BOM（U+FEFF），否则 JSON.parse 会报首字符非法。
-    const text = JSON_DECODER.decode(data).replace(/^\uFEFF/, '');
-    return JSON.parse(text);
-  } catch {
-    return null;
-  }
-}
+/**
+ * JSON 容错解析：**实现唯一真源在 `codec-utils.parseJsonSafe`**。
+ * 该实现已内含 UTF-8 解码与 BOM 剥离，故此处不再维护本地 TextDecoder 与 try/catch。
+ */
+const parseJson = (data) => parseJsonSafe(data);
 
 /**
  * 识别指定 zip 源（Blob/File 或路径）的布局

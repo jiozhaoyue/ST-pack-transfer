@@ -34,37 +34,38 @@ jobs:
       - name: Host direct-load guard
         run: npm run check:no-bundler-only
 
-      # docs 只允许登记的 markdown 文档（2026-11-16 用户规则：文档站只留组织好的 md，
-      # 旧计划/交接散文档不得再堆进来）。零本地脚本依赖，避免 scripts/ 不入库的坑。
-      - name: Docs layout guard
-        run: |
-          set -e
-          allowed="_config.yml index.md install.md formats.md convert.md host-pull.md restore.md extensions.md transfer.md storage.md engines.md privacy.md tutorial.md faq.md DEVELOPER-GUIDE.md testing.md style.css docs.js queue-and-logs.md form-factor-matrix.md issue-report.md"
-          for f in docs/*; do
-            if [ -d "$f" ]; then
-              case "$(basename "$f")" in
-                _layouts|assets) continue ;;
-                *) echo "docs/ 下不允许目录：$f"; exit 1 ;;
-              esac
-            fi
-            base=$(basename "$f")
-            case "$base" in
-              *.en.md) continue ;;
-              # HANDOFF 交接文档按用户 2026-11 要求 -f 入库（与 docs-privacy-guard 白名单一致）
-              HANDOFF-*.md) continue ;;
-            esac
-            case " $allowed " in
-              *" $base "*) ;;
-              *) echo "docs/ 下出现未登记文件：$f"; exit 1 ;;
-            esac
-          done
-          echo "docs 布局检查通过"
+      # DOM 契约守卫（2026-12-06 扩面）：JS 静态 `getElementById('x')` / 任意接收者
+      # `querySelector('… #x …')` 里的 id 必须能被模板 / 运行时创建 / 宿主白名单解析；
+      # 反向再查模板 id 必须被 src/ + index.js + style.css 消费。
+      # 这类失效运行时只拿到 null，`?.` 会把空值吃掉 ⇒ 静默丢按钮，没有任何异常可看。
+      - name: DOM contract guard
+        run: npm run check:dom-refs
 
+      # 工程规则唯一真源门禁：`.trellis/spec/guides/rule-catalog.md` 的 30 条判据。
+      # 含 `tavern-block-integrity`（AGENTS/CLAUDE/GEMINI 规则块声明哈希）、
+      # `vendor-untouched`（src/vendor 禁改）等 MUST，不过即不得声称完成。
+      - name: Rules verify
+        run: npm run verify:rules
+
+      # 三圈物理分层（2026-12-06 主人明令）：docs/ 根只允许 public/ 与 dev/；
+      # 公开圈不得出现日期、内部规则编号、源码行号、本机路径、凭据。
+      # 旧版的「文件名白名单（allowed=…）+ HANDOFF 放行」已整条删除——
+      # 白名单正是 HANDOFF 被公开发布的原因，现在由目录边界 + 内容规则双重把关。
       - name: Docs privacy guard
         run: npm run check:docs-privacy
 
+      # docs:verify 失败必须阻断（历史缺陷：checks.yml 曾未强制拦截）。
+      # 覆盖中英配对、双语骨架缩水、截图基线（空基线直接失败，禁止洗白）、
+      # 页面引用的截图必须存在且已登记。
       - name: Docs sync verify
         run: npm run docs:verify
+
+      # KB 真源 ↔ 站点数据副本、搜索索引都必须与源一致，禁止提交漂移产物。
+      - name: Docs KB data in sync
+        run: node tooling/docs-kb-sync.mjs --check
+
+      - name: Docs search index in sync
+        run: node tooling/docs-search-index.mjs --check
 
       - name: UI token guard
         run: npm run check:ui-tokens

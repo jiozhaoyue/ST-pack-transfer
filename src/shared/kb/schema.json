@@ -1,0 +1,202 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "st-pack-transfer/kb/schema.json",
+  "title": "ST-pack-transfer knowledge base bundle",
+  "description": "Validation contract for src/shared/kb/*.json. tooling/kb-verify.mjs enforces it; any consumer may rely on the shapes below.",
+  "version": 1,
+  "definitions": {
+    "localized": {
+      "type": "object",
+      "description": "Bilingual string. Both languages are mandatory so a missing translation fails the build instead of rendering a blank.",
+      "required": ["zh", "en"],
+      "properties": {
+        "zh": { "type": "string", "minLength": 1 },
+        "en": { "type": "string", "minLength": 1 }
+      },
+      "additionalProperties": false
+    },
+    "restoreGranularity": {
+      "type": "string",
+      "enum": ["package", "file", "category", "none"]
+    },
+    "backupSelection": {
+      "type": "string",
+      "enum": ["selective", "full-only", "none"]
+    }
+  },
+  "hosts": {
+    "type": "object",
+    "required": ["version", "hosts"],
+    "additionalProperties": true,
+    "properties": {
+      "version": { "type": "integer", "minimum": 1 },
+      "hosts": {
+        "type": "array",
+        "minItems": 4,
+        "items": {
+          "type": "object",
+          "required": [
+            "id", "platform", "label", "bulkRestore", "itemRestore", "granularity",
+            "backupSelection", "accountWindow", "storagePage", "serverTransfer",
+            "userFiles", "storageEngines", "nativeExportTrigger", "nativeBusyProbe",
+            "excludedCategories", "notes"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "id": { "type": "string", "enum": ["st", "luker", "tt", "pt"] },
+            "platform": { "type": "string", "enum": ["st", "luker", "tt", "pt"] },
+            "label": { "$ref": "#/definitions/localized" },
+            "bulkRestore": { "type": "boolean" },
+            "itemRestore": { "type": "boolean" },
+            "granularity": { "$ref": "#/definitions/restoreGranularity" },
+            "backupSelection": { "$ref": "#/definitions/backupSelection" },
+            "accountWindow": { "type": "boolean" },
+            "storagePage": { "type": "boolean" },
+            "serverTransfer": { "type": "boolean" },
+            "userFiles": {
+              "type": "array",
+              "items": { "type": "string", "minLength": 1 }
+            },
+            "storageEngines": {
+              "type": "array",
+              "items": { "type": "string", "minLength": 1 }
+            },
+            "nativeExportTrigger": { "type": "boolean" },
+            "nativeBusyProbe": { "type": "boolean" },
+            "excludedCategories": {
+              "type": "array",
+              "items": { "type": "string", "minLength": 1 }
+            },
+            "notes": { "$ref": "#/definitions/localized" }
+          }
+        }
+      }
+    }
+  },
+  "features": {
+    "type": "object",
+    "required": ["version", "features"],
+    "additionalProperties": true,
+    "properties": {
+      "version": { "type": "integer", "minimum": 1 },
+      "features": {
+        "type": "array",
+        "minItems": 1,
+        "items": {
+          "type": "object",
+          "required": ["id", "topic", "visibility", "docSlug", "title", "summary", "points"],
+          "additionalProperties": false,
+          "properties": {
+            "id": { "type": "string", "pattern": "^[a-z][a-zA-Z0-9]*(\\.[a-z][a-zA-Z0-9]*)+$" },
+            "topic": { "type": "string", "minLength": 1 },
+            "visibility": { "type": "string", "enum": ["public", "ui-only"] },
+            "docSlug": { "type": "string", "minLength": 1 },
+            "title": { "$ref": "#/definitions/localized" },
+            "summary": { "$ref": "#/definitions/localized" },
+            "points": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "object",
+                "required": ["id", "zh", "en"],
+                "additionalProperties": false,
+                "properties": {
+                  "id": { "type": "string", "minLength": 1 },
+                  "zh": { "type": "string", "minLength": 1 },
+                  "en": { "type": "string", "minLength": 1 }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "errors": {
+    "type": "object",
+    "required": ["version", "errors"],
+    "additionalProperties": true,
+    "properties": {
+      "version": { "type": "integer", "minimum": 1 },
+      "errors": {
+        "type": "object",
+        "minProperties": 1,
+        "patternProperties": {
+          "^[A-Z][A-Z0-9_]+$": {
+            "type": "object",
+            "required": ["reason", "hint"],
+            "additionalProperties": false,
+            "properties": {
+              "reason": { "$ref": "#/definitions/localized" },
+              "hint": { "$ref": "#/definitions/localized" }
+            }
+          }
+        },
+        "additionalProperties": false
+      }
+    }
+  },
+  "limits": {
+    "type": "object",
+    "required": ["version", "limits"],
+    "additionalProperties": true,
+    "properties": {
+      "version": { "type": "integer", "minimum": 1 },
+      "limits": {
+        "type": "object",
+        "required": [
+          "splitMinMb", "splitMaxMb", "inlineBytesMaxMiB",
+          "lanDigestMaxMiB", "demoCount", "demoMinSize", "demoMaxSize"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "splitMinMb": { "type": "number", "exclusiveMinimum": 0 },
+          "splitMaxMb": { "type": "number", "exclusiveMinimum": 0 },
+          "inlineBytesMaxMiB": { "type": "number", "exclusiveMinimum": 0 },
+          "lanDigestMaxMiB": { "type": "number", "exclusiveMinimum": 0 },
+          "demoCount": { "type": "integer", "minimum": 1 },
+          "demoMinSize": { "type": "number", "minimum": 0 },
+          "demoMaxSize": { "type": "number", "minimum": 0 }
+        }
+      }
+    }
+  },
+  "channels": {
+    "type": "object",
+    "required": ["version", "channels"],
+    "additionalProperties": true,
+    "properties": {
+      "version": { "type": "integer", "minimum": 1 },
+      "channels": {
+        "type": "array",
+        "minItems": 1,
+        "items": {
+          "type": "object",
+          "required": ["id", "kind", "priority", "recommended", "origin", "label", "summary"],
+          "additionalProperties": false,
+          "properties": {
+            "id": { "type": "string", "pattern": "^[a-z][a-z0-9-]+$" },
+            "kind": { "type": "string", "enum": ["github-issue", "community-post"] },
+            "priority": { "type": "integer", "minimum": 1 },
+            "recommended": { "type": "boolean" },
+            "origin": {
+              "type": "string",
+              "enum": ["derived", "config"],
+              "description": "derived: address computed from GitHub coordinates; config: explicit url below."
+            },
+            "url": { "type": "string", "minLength": 1 },
+            "label": { "$ref": "#/definitions/localized" },
+            "summary": { "$ref": "#/definitions/localized" }
+          },
+          "allOf": [
+            {
+              "if": { "properties": { "origin": { "const": "config" } } },
+              "then": { "required": ["url"] },
+              "else": { "not": { "required": ["url"] } }
+            }
+          ]
+        }
+      }
+    }
+  }
+}

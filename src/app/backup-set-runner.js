@@ -11,9 +11,14 @@
  * - 加密只影响对象与快照的字节，不影响 key：同一明文只加密一次并复用。
  */
 
+import { preUploadGuard } from '../core/sanitize-share.js';
 import { sha256Hex } from './transfer-runner.js';
 import { zipIo } from '../core/zip-io.js';
+/* 运行器层文案统一走 i18n（2026-12-08 守卫扩到 src/app/**）。 */
+import { t } from '../i18n/index.js';
 import {
+  DELTA_MANIFEST_ENTRY,
+  assertSnapshotSourceSafe,
   buildIndex,
   buildSnapshot,
   objectName,
@@ -75,6 +80,116 @@ async function readIndex(target, setBase) {
 }
 
 /**
+ * 读任意键的 ETag（乐观锁用）。
+ *
+ * `etag` 为空有两种含义，调用方必须区分开：
+ * - 对象不存在（`exists:false`）⇒ 写时用 `If-None-Match: '*'` 抢「首次创建」；
+ * - 对象存在但服务器不给 ETag（部分 WebDAV 代理）⇒ 无锁可用，退回普通 PUT（如实标注，
+ *   不假装加锁）。
+ */
+async function headKey(target, key) {
+  if (typeof target?.head !== 'function') return { ok: false, exists: false, etag: '' };
+  const result = await target.head(key);
+  if (!result?.ok) return { ok: false, exists: Number(result?.status) === 200, etag: '' };
+  return { ok: true, exists: true, etag: String(result.etag || '') };
+}
+
+/**
+ * 条件写 + 冲突重读合并重试的**唯一实现**（G-25 单一真源）。
+ *
+ * `commitIndex`（备份集 index.json）与 `updateSetRegistry`（sets/index.json 登记表）
+ * 的键与文档结构不同，但并发语义完全一致：head 取 ETag → 条件 PUT →
+ * 412/409 时重读最新内容、重新构造、退避重试，仍失败则统一 `index-conflict`。
+ * 因此把「锁 + 重试」抽在这里，两个调用方只注入自己的 key 与读写适配，
+ * 不再各写一套重试逻辑。
+ *
+ * @param {object} params
+ * @param {object} params.target
+ * @param {string} params.key 目标对象键
+ * @param {() => Promise<{ok:boolean, value?:any, code?:string, status?:number}>} params.readCurrent
+ *   读当前内容；404 必须回 `code:'index-missing'` 才能走「首次创建」分支
+ * @param {(fresh:any|null) => any} params.buildNext 用最新内容构造下一版（fresh 为 null 表示首次创建）
+ * @param {number} [params.attempts=3] 最多尝试次数（含首次）
+ * @param {string} [params.uploadFailureCode='index-upload-failed'] 非冲突类写失败的原因码
+ * @returns {Promise<{ok:boolean, value?:any, code?:string, status?:number, conflicts?:number, locked?:boolean, message?:string}>}
+ */
+async function commitWithLock({
+  target,
+  key,
+  readCurrent,
+  buildNext,
+  attempts = 3,
+  retryDelayMs = 50,
+  signal = null,
+  uploadFailureCode = 'index-upload-failed',
+} = {}) {
+  let conflicts = 0;
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    if (signal?.aborted) return { ok: false, code: 'aborted' };
+    const head = await headKey(target, key);
+    const current = await readCurrent();
+    if (!current.ok && current.code !== 'index-missing') {
+      return { ok: false, code: current.code, status: current.status };
+    }
+    const next = buildNext(current.ok ? current.value : null);
+    // 无 ETag 可用（服务器不给）⇒ 条件退化为「对象必须不存在」或完全不加锁；
+    // 无论哪种都如实回传 `locked` 让上层知道这次写入没有并发保护。
+    const condition = head.etag ? { ifMatch: head.etag } : (head.exists ? {} : { ifNoneMatch: '*' });
+    const written = await target.put(key, jsonBytes(next), { contentType: 'application/json', ...condition });
+    if (written?.ok) {
+      return { ok: true, value: next, conflicts, locked: Boolean(head.etag) };
+    }
+    if (written?.code === 'precondition-failed' || Number(written?.status) === 412 || Number(written?.status) === 409) {
+      conflicts += 1;
+      if (attempt + 1 >= attempts) break;
+      const delay = Math.min(400, retryDelayMs * (2 ** attempt));
+      await new Promise((resolve) => setTimeout(resolve, delay));
+      continue;
+    }
+    return { ok: false, code: written?.code || uploadFailureCode, status: written?.status };
+  }
+  return {
+    ok: false,
+    code: 'index-conflict',
+    conflicts,
+    /* 文案走 i18n；`code` 才是调用方判定的依据（文案可翻译，code 不可变）。 */
+    message: `${t('app.runner.indexConflict')}（${t('app.runner.indexConflictHint')}）`,
+  };
+}
+
+/**
+ * 带乐观锁提交 `index.json`。
+ *
+ * 为什么需要（审计 §A.2）：两个标签页同时备份同一 set 时，后写会**静默覆盖**前写的
+ * 索引 ⇒ 其中一张快照从索引里消失（对象还在，但再也列不出来）。这里用
+ * `If-Match: <etag>` / `If-None-Match: '*'` 让冲突暴露成 412，再重读合并重试。
+ *
+ * @param {object} params
+ * @param {object} params.target
+ * @param {string} params.setBase
+ * @param {(fresh:object|null) => object} params.buildNext 用最新索引构造下一版索引
+ * @param {number} [params.attempts=3] 最多尝试次数（含首次）
+ * @returns {Promise<{ok:boolean, index?:object, code?:string, status?:number, conflicts?:number, locked?:boolean, message?:string}>}
+ */
+async function commitIndex({ target, setBase, buildNext, attempts = 3, retryDelayMs = 50, signal = null } = {}) {
+  const out = await commitWithLock({
+    target,
+    key: `${setBase}/${INDEX_FILE}`,
+    // 适配层：readIndex 的 `{ok,index}` 形状转成锁内核的 `{ok,value}`，失败码原样透传。
+    readCurrent: async () => {
+      const current = await readIndex(target, setBase);
+      return current.ok ? { ok: true, value: current.index } : current;
+    },
+    buildNext,
+    attempts,
+    retryDelayMs,
+    signal,
+  });
+  if (!out.ok) return out;
+  return { ok: true, index: out.value, conflicts: out.conflicts, locked: out.locked };
+}
+
+/**
  * 上传一个备份集快照。
  *
  * @param {object} params
@@ -83,6 +198,8 @@ async function readIndex(target, setBase) {
  * @param {string} params.setName 备份集显示名
  * @param {Array<{path:string,size:number,crc32:number|null,read:Function}>} params.entries
  * @param {string} [params.sourceName] 源包名（写进快照）
+ * @param {boolean} [params.sourceIsDelta=false] 源包已知是增量补丁（用户/导入元数据给出的确定事实）
+ * @param {boolean} [params.isDelta] `sourceIsDelta` 的别名（调用方更常用的写法）
  * @param {string} [params.passphrase] 非空即启用加密
  * @param {number} [params.retention=10] 保留最近 N 张快照
  */
@@ -92,14 +209,50 @@ export async function uploadBackupSet({
   setName,
   entries,
   sourceName = '',
+  sourceIsDelta = false,
+  isDelta,
   passphrase = '',
   retention = 10,
   onProgress,
   signal,
   crypto = globalThis.crypto,
+  requireSanitizedGuard = false,
 } = {}) {
   if (!target?.ready) return { ok: false, code: 'not-configured' };
   if (!Array.isArray(entries) || !entries.length) return { ok: false, code: 'empty-package' };
+
+  /* 完整快照语义门禁（审计 §C.3 链路陷阱 5，最高优先级）：
+     增量补丁只含变更项，一旦进入 set 就像一张「完整」快照 ⇒ 恢复时目标端被部分覆盖。
+     这里是**上传入口最前面**：命中即直接失败，不 ensurePath、不写 index、不传任何对象。
+     禁止降级成「警告后继续」，也禁止在这里偷偷把补丁合并（合并是恢复侧的事）。 */
+  const deltaGuard = assertSnapshotSourceSafe({
+    name: sourceName || setName,
+    isDelta: isDelta ?? sourceIsDelta,
+    entries,
+  });
+  if (!deltaGuard.ok) {
+    return {
+      ok: false,
+      code: deltaGuard.code,
+      message: deltaGuard.message,
+      reason: `${deltaGuard.message}：${deltaGuard.name || sourceName || setName || ''}`.trim(),
+      deltaManifest: entries.some?.(
+        (entry) => String(entry?.path ?? '').toLowerCase() === DELTA_MANIFEST_ENTRY,
+      ) || false,
+    };
+  }
+
+  // 本地脱敏门禁：备份集是**逐条目**上传到远端的（与单对象分片包不同，
+  // 这里每个条目都会独立成为远端对象），未过门禁即硬阻断。
+  // 强制模式：`entry.content` 缺失时无法判定文本 → 由 preUploadGuard 的路径规则说话；
+  // 但**根本没有条目**时已在上面按 empty-package 拒绝。
+  if (requireSanitizedGuard) {
+    try {
+      preUploadGuard(entries.map((entry) => ({ path: entry?.path, content: entry?.content })));
+    } catch (guardErr) {
+      return { ok: false, code: 'sensitive-guard-blocked', reason: guardErr.message };
+    }
+  }
 
   await ensurePath(target, setBase);
   await ensurePath(target, `${setBase}/objects`);
@@ -223,42 +376,58 @@ export async function uploadBackupSet({
   }
 
   const keep = Math.max(1, Math.trunc(Number(retention) || 10));
-  const snapshots = [
-    ...(index?.snapshots || []),
-    {
-      ts,
-      key: snapRel,
-      entries: snapshotEntries.length,
-      size: plainSnapshot.length,
-      createdAt: new Date().toISOString(),
-    },
-  ].sort(compareSnapshotsByTs);
+  const mine = {
+    ts,
+    key: snapRel,
+    entries: snapshotEntries.length,
+    size: plainSnapshot.length,
+    createdAt: new Date().toISOString(),
+  };
 
-  const pruned = [];
-  while (snapshots.length > keep) {
-    const old = snapshots.shift();
-    const removed = await target.remove(`${setBase}/${old.key}`);
-    if (!removed?.ok) {
-      // 删不掉就保留记录：宁可多留一张，也不让索引指向不存在的快照。
-      snapshots.unshift(old);
-      break;
-    }
-    pruned.push(old.ts);
+  /* 修剪与索引提交必须同源（审计 §A.2 第 107 行的连带约束）：
+     旧实现「先删文件、再写索引」，并发下另一个窗口可能刚把旧快照并回索引，
+     于是索引重新指向一个已被删掉的文件。现在顺序反过来——
+     先在带锁提交里算出「保留哪些快照」，提交成功后才删多余文件；
+     删不掉的快照会**保留在索引里**（宁可多留一张，也不让索引指向不存在的快照）。 */
+  let prunedKeys = [];
+  const committed = await commitIndex({
+    target,
+    setBase,
+    signal,
+    buildNext: (fresh) => {
+      const base = fresh || index || null;
+      const merged = [...(base?.snapshots || [])];
+      if (!merged.some((s) => s.key === snapRel)) merged.push(mine);
+      const sorted = merged.sort(compareSnapshotsByTs);
+      prunedKeys = sorted.length > keep ? sorted.slice(0, sorted.length - keep).map((s) => s.key) : [];
+      const kept = sorted.slice(Math.max(0, sorted.length - keep));
+      return buildIndex({
+        set: base?.set || setName,
+        encrypted: base?.encrypted ?? encrypted,
+        salt: base?.salt || (encrypted ? bytesToHex(salt) : ''),
+        // 合并时保留并发窗口里新增的对象与加密事实，避免互相抹掉。
+        objects: { ...(base?.objects || {}), ...objects },
+        snapshots: kept,
+        latest: snapRel,
+      });
+    },
+  });
+  if (!committed.ok) {
+    return {
+      ok: false,
+      code: committed.code || 'index-upload-failed',
+      status: committed.status,
+      message: committed.message,
+      conflicts: committed.conflicts,
+    };
   }
 
-  const nextIndex = buildIndex({
-    set: setName,
-    encrypted,
-    salt: encrypted ? bytesToHex(salt) : '',
-    objects,
-    snapshots,
-    latest: snapRel,
-  });
-  const indexWritten = await target.put(`${setBase}/${INDEX_FILE}`, jsonBytes(nextIndex), {
-    contentType: 'application/json',
-  });
-  if (!indexWritten.ok) {
-    return { ok: false, code: indexWritten.code || 'index-upload-failed', status: indexWritten.status };
+  // 索引已经不再引用这些快照，现在删文件才是安全的。
+  const pruned = [];
+  for (const key of prunedKeys) {
+    if (key === snapRel) continue;
+    const removed = await target.remove(`${setBase}/${key}`);
+    if (removed?.ok || Number(removed?.status) === 404) pruned.push(key);
   }
 
   onProgress?.({
@@ -299,8 +468,7 @@ export async function restoreBackupSet({
   onProgress,
   signal,
   crypto = globalThis.crypto,
-} = {}) {
-  if (!target?.ready) return { ok: false, code: 'not-configured' };
+} = {}) {  if (!target?.ready) return { ok: false, code: 'not-configured' };
   const current = await readIndex(target, setBase);
   if (!current.ok) return { ok: false, code: current.code, status: current.status };
   const index = current.index;
@@ -338,48 +506,71 @@ export async function restoreBackupSet({
 
   const writer = await zipIo.createWriter();
   let done = 0;
-  for (const entry of snapshot.entries) {
-    if (signal?.aborted) {
-      await writer.abort();
-      return { ok: false, code: 'aborted' };
-    }
-    const objectResult = await target.get(`${setBase}/${objectName(entry.sha256)}`);
-    if (!objectResult?.ok || !objectResult.bytes) {
-      await writer.abort();
-      return { ok: false, code: 'object-missing', path: entry.path, status: objectResult?.status };
-    }
-    let bytes = objectResult.bytes;
-    if (encrypted) {
-      try {
-        bytes = await decryptWithKey(bytes, key, { crypto });
-      } catch {
-        await writer.abort();
-        return { ok: false, code: 'bad-passphrase', path: entry.path };
-      }
-    }
-    const actual = await sha256Hex(bytes, crypto);
-    if (actual && entry.sha256 && actual !== entry.sha256) {
-      await writer.abort();
-      return { ok: false, code: 'sha256-mismatch', path: entry.path };
-    }
-    await writer.add(entry.path, bytes);
-    done += 1;
-    onProgress?.({ phase: 'restoring', done, total: snapshot.entries.length, path: entry.path });
-  }
-
-  const dest = await writer.close();
-  const blob = dest && typeof dest.getData === 'function' ? await dest.getData() : dest;
-  return {
-    ok: true,
-    blob,
-    name: `${safeSegment(snapshot.set || 'backup', 'backup')}-${snapshot.ts || 'snapshot'}.zip`,
-    entries: snapshot.entries.length,
-    set: snapshot.set,
-    ts: snapshot.ts,
+  // 单一收口：任何一条退出路径（中止 / 对象缺失 / 错口令 / 摘要不符 / target.get 抛错 /
+  // writer.add 抛错）都必须 abort writer，否则 zip 底层流与临时资源泄漏，
+  // 后续恢复会共享一个半开的 writer。`closed` 标记保证成功路径不会被 finally 二次 abort。
+  let closed = false;
+  const abortWriter = async () => {
+    if (closed) return;
+    closed = true;
+    try { await writer.abort?.(); } catch { /* 已关闭则忽略 */ }
   };
+  try {
+    for (const entry of snapshot.entries) {
+      if (signal?.aborted) {
+        await abortWriter();
+        return { ok: false, code: 'aborted' };
+      }
+      const objectResult = await target.get(`${setBase}/${objectName(entry.sha256)}`);
+      if (!objectResult?.ok || !objectResult.bytes) {
+        await abortWriter();
+        return { ok: false, code: 'object-missing', path: entry.path, status: objectResult?.status };
+      }
+      let bytes = objectResult.bytes;
+      if (encrypted) {
+        try {
+          bytes = await decryptWithKey(bytes, key, { crypto });
+        } catch {
+          await abortWriter();
+          return { ok: false, code: 'bad-passphrase', path: entry.path };
+        }
+      }
+      const actual = await sha256Hex(bytes, crypto);
+      if (actual && entry.sha256 && actual !== entry.sha256) {
+        await abortWriter();
+        return { ok: false, code: 'sha256-mismatch', path: entry.path };
+      }
+      await writer.add(entry.path, bytes);
+      done += 1;
+      onProgress?.({ phase: 'restoring', done, total: snapshot.entries.length, path: entry.path });
+    }
+
+    const dest = await writer.close();
+    closed = true;
+    const blob = dest && typeof dest.getData === 'function' ? await dest.getData() : dest;
+    return {
+      ok: true,
+      blob,
+      name: `${safeSegment(snapshot.set || 'backup', 'backup')}-${snapshot.ts || 'snapshot'}.zip`,
+      entries: snapshot.entries.length,
+      set: snapshot.set,
+      ts: snapshot.ts,
+    };
+  } finally {
+    // 兜底：上面任何 return 之外的异常（网络中断、内存不足、writer.add 内部错误）
+    // 同样必须释放 writer。
+    await abortWriter();
+  }
 }
 
-/** 删除一张快照；共享对象不动（其它快照仍引用它们）。 */
+/**
+ * 删除一张快照；共享对象不动（其它快照仍引用它们）。
+ *
+ * 并发语义（2026-12-06 补齐）：索引写入走 `commitIndex` 的 ETag 乐观锁，
+ * 不再裸 PUT —— 否则「A 窗口删快照」与「B 窗口新建快照」会互相覆盖索引，
+ * 被覆盖的那张快照对象还在但再也列不出来。删除顺序也反过来：
+ * **先带锁提交索引，提交成功后才删快照文件**，避免索引短暂指向已删对象。
+ */
 export async function removeSnapshotFromSet({ target, setBase, snapshotKey = '' } = {}) {
   if (!target?.ready) return { ok: false, code: 'not-configured' };
   const current = await readIndex(target, setBase);
@@ -388,27 +579,37 @@ export async function removeSnapshotFromSet({ target, setBase, snapshotKey = '' 
   const rel = String(snapshotKey || '').startsWith(`${setBase}/`)
     ? String(snapshotKey).slice(setBase.length + 1)
     : String(snapshotKey || '');
-  const snapshots = index.snapshots.filter((s) => s.key !== rel);
-  if (snapshots.length === index.snapshots.length) return { ok: false, code: 'snapshot-not-found' };
+  // 早期拒绝：目标快照本来就不在索引里，无需进入重试循环。
+  if (!index.snapshots.some((s) => s.key === rel)) return { ok: false, code: 'snapshot-not-found' };
+
+  let removedKey = '';
+  const committed = await commitIndex({
+    target,
+    setBase,
+    // 每次冲突重试都用**最新**索引重建：只剔除目标快照，其余快照（含他窗口新写入的）原样保留。
+    buildNext: (fresh) => {
+      const base = fresh || index;
+      const snapshots = base.snapshots.filter((s) => s.key !== rel);
+      removedKey = rel;
+      return buildIndex({
+        set: base.set,
+        encrypted: base.encrypted,
+        salt: base.salt,
+        objects: base.objects,
+        snapshots,
+        latest: base.latest === rel ? (snapshots[snapshots.length - 1]?.key || '') : base.latest,
+      });
+    },
+  });
+  if (!committed.ok) return committed;
+  // 重试期间他窗口可能已把该快照重新登记，此时不动文件，只回明确原因。
+  if (!removedKey) return { ok: false, code: 'snapshot-not-found' };
 
   const removed = await target.remove(`${setBase}/${rel}`);
   if (!removed?.ok && removed?.status !== 404) {
-    return { ok: false, code: removed?.code || 'remove-failed', status: removed?.status };
+    return { ok: false, code: removed?.code || 'remove-failed', status: removed?.status, indexCommitted: true };
   }
-
-  const latest = index.latest === rel ? (snapshots[snapshots.length - 1]?.key || '') : index.latest;
-  const nextIndex = buildIndex({
-    set: index.set,
-    encrypted: index.encrypted,
-    salt: index.salt,
-    objects: index.objects,
-    snapshots,
-    latest,
-  });
-  const written = await target.put(`${setBase}/${INDEX_FILE}`, jsonBytes(nextIndex), {
-    contentType: 'application/json',
-  });
-  return written.ok ? { ok: true } : { ok: false, code: 'index-upload-failed' };
+  return { ok: true, conflicts: committed.conflicts, locked: committed.locked };
 }
 
 /** 读取一个备份集的索引（刷新列表用）。 */
@@ -434,30 +635,71 @@ export async function readSetRegistry({ target, prefix = '' } = {}) {
   }
 }
 
-/** 备份成功后更新备份集登记表（一处 GET + 一处 PUT，不依赖 PROPFIND）。 */
+/**
+ * 读登记表并保留「读不到」的原因码，供带锁提交区分「首次创建」与真失败。
+ *
+ * 与 `readSetRegistry` 的区别：那边把 404 归一成 `{ok:true, sets:[]}`（UI 直接渲染，
+ * 不关心是不是首次）；锁内核必须知道「对象不存在」还是「对象存在但读坏了」，
+ * 否则会把 `registry-corrupt` 当空表覆盖掉用户已有登记。
+ */
+async function readRegistryRaw(target, key) {
+  const result = await target.get(key);
+  if (!result?.ok) {
+    if (Number(result?.status) === 404) return { ok: false, code: 'index-missing', status: 404 };
+    return { ok: false, code: 'registry-unreadable', status: result?.status };
+  }
+  try {
+    const parsed = JSON.parse(decode(result.bytes));
+    const sets = (Array.isArray(parsed?.sets) ? parsed.sets : []).filter((s) => s && s.name);
+    return { ok: true, value: { schema: 1, sets } };
+  } catch {
+    return { ok: false, code: 'registry-corrupt' };
+  }
+}
+
+/**
+ * 备份成功后更新备份集登记表。
+ *
+ * 并发保护（2026-12-06）：此前这里是**裸 PUT**——两个窗口各登记一个 set，
+ * 后写会静默抹掉前者 ⇒ 该 set 从登记表里消失。现改为复用 `commitWithLock`
+ * （与 `index.json` 同一把锁语义、同一 412/409 重试、同一 `index-conflict` 文案），
+ * 本函数只注入自己的 key 与「合并单个 set 登记」的纯函数，不再自带重试逻辑（G-25）。
+ *
+ * 合并口径：把本次 set 覆盖进最新读到的登记表，其它 set 原样保留；按名稳定排序。
+ */
 export async function updateSetRegistry({
   target,
   prefix = '',
   setName,
   latest = '',
   snapshotCount = 0,
+  signal = null,
 } = {}) {
   if (!target?.ready) return { ok: false, code: 'not-configured' };
   if (!setName) return { ok: false, code: 'set-name-required' };
   const setsDir = prefix ? `${prefix}/sets` : 'sets';
   await ensurePath(target, setsDir);
-  const current = await readSetRegistry({ target, prefix });
-  const sets = (current.ok ? current.sets : []).filter((s) => s.name !== setName);
-  sets.push({
-    name: setName,
-    latest,
-    snapshots: Math.max(0, Math.trunc(Number(snapshotCount) || 0)),
-    updatedAt: new Date().toISOString(),
-  });
-  sets.sort((a, b) => String(a.name).localeCompare(String(b.name)));
   const key = prefix ? `${prefix}/${REGISTRY_FILE}` : REGISTRY_FILE;
-  const result = await target.put(key, jsonBytes({ schema: 1, sets }), {
-    contentType: 'application/json',
+
+  const out = await commitWithLock({
+    target,
+    key,
+    signal,
+    readCurrent: () => readRegistryRaw(target, key),
+    buildNext: (fresh) => {
+      const sets = [...(fresh?.sets || [])].filter((s) => s.name !== setName);
+      sets.push({
+        name: setName,
+        latest,
+        snapshots: Math.max(0, Math.trunc(Number(snapshotCount) || 0)),
+        updatedAt: new Date().toISOString(),
+      });
+      sets.sort((a, b) => String(a.name).localeCompare(String(b.name)));
+      return { schema: 1, sets };
+    },
+    uploadFailureCode: 'registry-upload-failed',
   });
-  return result.ok ? { ok: true } : { ok: false, code: 'registry-upload-failed', status: result.status };
+  if (!out.ok) return out;
+  // 薄适配：登记表的对外契约只有 `{ok, sets}`（调用方 index.js 只看 ok/code）。
+  return { ok: true, sets: out.value.sets, conflicts: out.conflicts, locked: out.locked };
 }

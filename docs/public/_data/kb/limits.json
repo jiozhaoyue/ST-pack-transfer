@@ -1,0 +1,26 @@
+{
+  "$schema": "./schema.json",
+  "version": 1,
+  "notes": {
+    "zh": "配额 / 分卷 / 分片阈值唯一真源。每项都对应一行代码常量，tooling/kb-verify.mjs 逐项比对，改代码必须同步改这里。",
+    "en": "Single source of truth for quota, split and chunk thresholds. Each value mirrors one code constant; tooling/kb-verify.mjs compares them one by one."
+  },
+  "limits": {
+    "splitMinMb": 32,
+    "splitMaxMb": 2048,
+    "inlineBytesMaxMiB": 64,
+    "lanDigestMaxMiB": 512,
+    "demoCount": 9,
+    "demoMinSize": 4.2,
+    "demoMaxSize": 2457.6
+  },
+  "sources": {
+    "splitMinMb": "src/core/chart-model.js :: SPLIT_MIN",
+    "splitMaxMb": "src/core/chart-model.js :: SPLIT_MAX",
+    "inlineBytesMaxMiB": "src/app/transfer-runner.js :: INLINE_BYTES_MAX",
+    "lanDigestMaxMiB": "src/core/lan-transfer.js :: DIGEST_MAX_BYTES",
+    "demoCount": "src/ui/workbench-view.js :: DEMO_PACKAGE_SPECS (zone=import)",
+    "demoMinSize": "src/ui/workbench-view.js :: DEMO_PACKAGE_SPECS min zip MB",
+    "demoMaxSize": "src/ui/workbench-view.js :: DEMO_PACKAGE_SPECS max zip MB"
+  }
+}

@@ -242,4 +242,76 @@ describe('2026-11-18 F-01 同源判定（written-bytes 预算制）', () => {
       )).rejects.toThrow(TypeError);
     }
   });
+  /* ── 2026-12-05 审计补强：模板重名阻断 / AbortSignal / 包内 partTotal ── */
+  it('模板缺 {part} 时多卷同名 → 硬阻断并给出修正建议（不产出互相覆盖的产物）', async () => {
+    const entries = [];
+    for (let i = 0; i < 40; i += 1) {
+      entries.push({ path: `chats/chat-${i}.bin`, data: pseudoRandomBytes(12000, i + 1) });
+    }
+    await expect(splitArchiveEntries(entries, {
+      thresholdMB: 0.2,
+      target: 'st',
+      filenameTemplate: 'fixed-name.zip', // 无分卷占位符
+    })).rejects.toThrow(/\{part\}/);
+  });
+
+  it('AbortSignal 已中止时立刻抛 AbortError（不必等整包切完）', async () => {
+    const controller = new AbortController();
+    controller.abort();
+    await expect(splitArchiveEntries(
+      [{ path: 'a.bin', data: new Uint8Array(10) }],
+      { thresholdMB: 1, target: 'st', signal: controller.signal },
+    )).rejects.toMatchObject({ name: 'AbortError' });
+  });
+
+  it('每一卷包内的 split-manifest 都带真实 partIndex / partTotal（单传 part1 可自证不完整）', async () => {
+    const { zipIo } = await import('../src/core/zip-io.js');
+    const entries = [];
+    for (let i = 0; i < 60; i += 1) {
+      entries.push({ path: `chats/chat-${i}.bin`, data: pseudoRandomBytes(12000, i + 101) });
+    }
+    const result = await splitArchiveEntries(entries, {
+      thresholdMB: 0.2,
+      target: 'st',
+      filenameTemplate: '{target}_{part}.zip',
+    });
+    expect(result.parts.length).toBeGreaterThan(1);
+
+    for (const part of result.parts) {
+      const reader = await zipIo.openReader(part.blob);
+      try {
+        let manifest = null;
+        for await (const entry of reader.entries()) {
+          if (entry.fileName === '_convert/split-manifest.json') {
+            manifest = JSON.parse(new TextDecoder().decode(await entry.read()));
+          }
+        }
+        expect(manifest).toBeTruthy();
+        expect(manifest.partIndex).toBe(part.partIndex);
+        // 预规划是保守上界：>= 实际卷数，且绝不是 0/undefined
+        expect(Number(manifest.partTotal)).toBeGreaterThanOrEqual(result.parts.length);
+      } finally {
+        await reader.close();
+      }
+    }
+  });
+
 });
+
+/**
+ * 确定性伪随机字节：用于需要**不可压缩**数据的用例。
+ * 线性同余生成器（LCG）即可 —— 要求只有「分布均匀、deflate 压不动」，
+ * 不要求密码学强度；确定性保证测试可复现。
+ * @param {number} length
+ * @param {number} seed
+ * @returns {Uint8Array}
+ */
+function pseudoRandomBytes(length, seed) {
+  const out = new Uint8Array(length);
+  let state = (seed * 2654435761) >>> 0 || 1;
+  for (let i = 0; i < length; i += 1) {
+    state = (state * 1664525 + 1013904223) >>> 0;
+    out[i] = state >>> 24;
+  }
+  return out;
+}

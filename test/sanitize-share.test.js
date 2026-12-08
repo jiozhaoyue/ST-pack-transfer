@@ -374,4 +374,58 @@ describe('Sanitized Share & Pre-upload Guard Core Suite', () => {
       });
     });
   });
+  /* ── 2026-12-05 审计补强：二进制 / Blob fail-closed / 双编码绕过 / 根角色卡扩展名 ── */
+  describe('凭据检测与路径归一加固', () => {
+    it('二进制载体必须显式解码后扫描（旧实现 JSON.stringify 后恒不命中）', () => {
+      const secret = new TextEncoder().encode('token sk-abcdefghijklmnopqrstuvwxyz123456');
+      expect(() => preUploadGuard([{ path: 'note.bin', content: secret }]))
+        .toThrow(/凭据|密钥/);
+      const clean = new TextEncoder().encode('hello world');
+      expect(preUploadGuard([{ path: 'note.bin', content: clean }]).ok).toBe(true);
+      expect(() => preUploadGuard([{ path: 'a.bin', content: secret.buffer.slice(0) }]))
+        .toThrow(/凭据|密钥/);
+    });
+
+    it('无法同步校验的 Blob 必须 fail-closed（绝不默认放行）', () => {
+      expect(() => preUploadGuard([{
+        path: 'a.txt',
+        content: new Blob(['sk-abcdefghijklmnopqrstuvwxyz123456']),
+      }])).toThrow(/PreUploadGuardError/);
+    });
+
+    it('循环解码：%25 双 / 三编码的角色卡路径不得绕过', () => {
+      for (const path of [
+        '%63haracters/alice.png',
+        '%2563haracters/alice.png',
+        '%252563haracters/alice.png',
+      ]) {
+        expect(classifySanitizedSharePath(path).reason).toBe(SHARE_DROP_REASON.CHARACTER);
+      }
+    });
+
+    it('根目录角色卡拦截覆盖 .json / .webp / .jpg（不再只看 .png）', () => {
+      for (const path of ['Alice-card.json', 'myCard.webp', 'hero-char.jpg', 'char.png']) {
+        expect(shouldDropForSanitizedShare(path).reason).toBe(SHARE_DROP_REASON.CHARACTER);
+      }
+      expect(shouldDropForSanitizedShare('backgrounds/Forest.webp').drop).toBe(false);
+      expect(shouldDropForSanitizedShare('presets/Style.json').drop).toBe(false);
+      expect(shouldDropForSanitizedShare('chats/bob/a.jsonl').drop).toBe(false);
+    });
+
+    it('保留文本条目过 redact()；二进制条目不做内容重写（避免 OOM）', async () => {
+      const { isShareRedactableEntry, redactShareTextBytes } = await import('../src/core/sanitize-share.js');
+      expect(isShareRedactableEntry('worlds/w.json')).toBe(true);
+      expect(isShareRedactableEntry('chats/bob/a.jsonl')).toBe(true);
+      expect(isShareRedactableEntry('backgrounds/a.png')).toBe(false);
+
+      const raw = new TextEncoder().encode('key sk-abcdefghijklmnopqrstuvwxyz123456 end');
+      const cleaned = new TextDecoder().decode(redactShareTextBytes(raw));
+      expect(cleaned).toContain('[REDACTED]');
+      expect(cleaned).not.toContain('sk-abcdefghijklmnopqrstuvwxyz123456');
+
+      const same = new TextEncoder().encode('plain text');
+      expect(redactShareTextBytes(same)).toBe(same);
+    });
+  });
+
 });

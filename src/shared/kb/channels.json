@@ -1,0 +1,42 @@
+{
+  "$schema": "./schema.json",
+  "version": 1,
+  "source": "src/core/upstream-resolver.js :: resolveFeedbackChannels / resolveDocsUrl",
+  "notes": {
+    "zh": "反馈渠道唯一真源。任何主机名与频道地址只能出现在本文件，业务代码一律经 resolveFeedbackChannels 解析；owner/repo 相关地址由 GitHub 坐标派生，不在本文件重复书写。",
+    "en": "Single source of truth for feedback channels. Host names and channel addresses belong here only; business code must resolve them via resolveFeedbackChannels. GitHub-dependent addresses are derived from coordinates, never restated here."
+  },
+  "channels": [
+    {
+      "id": "github-issue",
+      "kind": "github-issue",
+      "priority": 1,
+      "recommended": true,
+      "origin": "derived",
+      "label": {
+        "zh": "提交 Issue",
+        "en": "Open an issue"
+      },
+      "summary": {
+        "zh": "推荐优先使用，流程标准且可追踪",
+        "en": "Preferred: standard, trackable flow"
+      }
+    },
+    {
+      "id": "community-post",
+      "kind": "community-post",
+      "priority": 2,
+      "recommended": false,
+      "origin": "config",
+      "url": "https://discord.com/channels/1134557553011998840/1571927291456651304",
+      "label": {
+        "zh": "类脑扩展发布帖",
+        "en": "Community extension thread"
+      },
+      "summary": {
+        "zh": "可在此反馈，推荐优先走 Issue",
+        "en": "Feedback accepted here; the issue flow is preferred"
+      }
+    }
+  ]
+}

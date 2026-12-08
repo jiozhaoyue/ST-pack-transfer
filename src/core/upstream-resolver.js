@@ -11,6 +11,9 @@
  */
 
 import { logger } from './logger.js';
+/* 渠道**结构与配置**来自 KB 单一真源（`src/shared/kb/channels.json` 经 kb-codegen 编译）。
+   本模块只负责把它与 GitHub 坐标拼成最终地址，绝不自己写死任何站点或频道编号。 */
+import { KB_CHANNELS } from '../shared/kb/generated.js';
 
 const DEFAULT_ROOT_OWNER = 'jiozhaoyue';
 const DEFAULT_ROOT_REPO = 'ST-pack-transfer';
@@ -193,3 +196,134 @@ export async function resolveUpstreamChannels(options = {}) {
     provenance,
   };
 }
+
+/* ── 文档站地址与反馈渠道解析（零硬编码） ─────────────────────────────── */
+
+/**
+ * 把 Docs 站 slug 拼成真实地址。
+ *
+ * 为什么必须经本函数：错误码 → 文档页的映射（`task-diagnostics.ERROR_GUIDANCE`）
+ * 只允许出现 slug（`restore` / `queue-and-logs` …），**绝不出现主机名**。
+ * 站点根由 GitHub 坐标派生（`<owner>.github.io/<repo>/`），因此 fork 部署、
+ * 上游迁移、离线兜底三条路径共用同一份解析逻辑，不会出现「代码里写死主仓地址、
+ * 换仓后链接全 404」的漂移（G-25 单一真源 / D-14 安装来源唯一）。
+ *
+ * @param {string} docSlug 文档页 slug（不含语言后缀与 `.md`）
+ * @param {{coords?: object, baseUrl?: string, lang?: string}} [options]
+ *   - `coords`：`resolveUpstreamChannels()` 返回的 `current` / `upstream` 坐标，默认取 `upstream`；
+ *   - `baseUrl`：显式覆盖站点根（设置项 / 外部配置可传），优先级最高；
+ *   - `lang`：`'en'` 时拼 `include-base` 与英文页（中文页为默认语言，无后缀）。
+ * @returns {string} 绝对地址；slug 非法时返回空串（调用方据此隐藏入口，不造假链接）
+ */
+export function resolveDocsUrl(docSlug, options = {}) {
+  const slug = String(docSlug || '').trim().replace(/\.md$/, '').replace(/^\/+|\/+$/g, '');
+  // 只接受字母数字与连字符：既是 slug 规范，也天然排除 `../` 与绝对地址注入。
+  if (!slug || !/^[a-z0-9-]+$/i.test(slug)) return '';
+
+  const opts = options && typeof options === 'object' ? options : {};
+  let base = typeof opts.baseUrl === 'string' ? opts.baseUrl.trim() : '';
+  if (!base) {
+    const coords = opts.coords && typeof opts.coords === 'object' ? opts.coords : null;
+    const owner = coords && typeof coords.owner === 'string' ? coords.owner : '';
+    const repo = coords && typeof coords.repo === 'string' ? coords.repo : '';
+    if (owner && repo) base = `https://${owner}.github.io/${repo}/`;
+  }
+  if (!base) return '';
+  if (!base.endsWith('/')) base += '/';
+  const lang = String(opts.lang || '').toLowerCase();
+  const suffix = lang.startsWith('en') ? '.en' : '';
+  return `${base}${slug}${suffix}.html`;
+}
+
+/**
+ * 解析反馈渠道（唯一入口；业务代码禁止自行拼接任何反馈地址）。
+ *
+ * 数据流：`channels.json`（结构与显式 url）→ `KB_CHANNELS`（编译产物）→ 本函数
+ * → `{ id, kind, priority, recommended, url, labelKey, summaryKey, provenance }`。
+ *
+ * 约束与降级（纯前端优先 / G-34 不造假）：
+ * 1. `origin: "derived"` 的渠道地址由 GitHub 坐标现算；坐标缺失时 `url` 为空串
+ *    且 `provenance: "unavailable"`，UI 据此隐藏入口而不是给一个坏链接；
+ * 2. `origin: "config"` 的渠道地址来自配置真源；配置里没有即视为不可用（不猜）；
+ * 3. `labelKey` / `summaryKey` 是 i18n key（`kb.channel.<id>.label|summary`），
+ *    文案一律经 locale 取值，本模块不持有任何自然语言；
+ * 4. `override` 参数供设置项 / 外部配置覆盖（按 id 覆盖 url），覆盖后 `provenance`
+ *    如实标注为 `override`。
+ *
+ * @param {object} [options]
+ * @param {object} [options.coords] `resolveUpstreamChannels()` 的返回值，或单个坐标对象
+ * @param {object} [options.override] 按渠道 id 覆盖的 url 表，如 `{ 'community-post': '...' }`
+ * @param {Array} [options.channels] 测试注入用；默认 `KB_CHANNELS`
+ * @returns {{
+ *   channels: Array<{id: string, kind: string, priority: number, recommended: boolean,
+ *     url: string, labelKey: string, summaryKey: string, provenance: string}>,
+ *   recommended: object|null,
+ *   provenance: string,
+ *   available: boolean,
+ * }}
+ *   - `channels` 已按 priority 升序；`url` 为空串表示该渠道当前不可用（UI 必须隐藏，不给坏链接）；
+ *   - `recommended` 是其中 `recommended:true` 且**可用**的那一个，没有则为 null；
+ *   - 顶层 `provenance` 汇总：`derived` / `config` / `override` / `unavailable`；
+ *   - `available` 为「至少有一个带可用 url 的渠道」。
+ */
+export function resolveFeedbackChannels(options = {}) {
+  const opts = options && typeof options === 'object' ? options : {};
+  const channels = Array.isArray(opts.channels) ? opts.channels : KB_CHANNELS;
+  const coords = opts.coords && typeof opts.coords === 'object' ? opts.coords : null;
+  // 双通道：默认取最早上游（权威文档与缺陷收束），次选当前仓。两者都缺则 derived 渠道不可用。
+  const derivedCoords = (coords && coords.upstream) || (coords && coords.current) || coords;
+  const override = opts.override && typeof opts.override === 'object' ? opts.override : {};
+
+  const out = [];
+  for (const channel of channels || []) {
+    if (!channel || typeof channel !== 'object' || !channel.id) continue;
+    const id = String(channel.id);
+    let url = '';
+    let provenance = 'unavailable';
+
+    const overrideUrl = override[id];
+    if (typeof overrideUrl === 'string' && overrideUrl.trim()) {
+      url = overrideUrl.trim();
+      provenance = 'override';
+    } else if (channel.origin === 'config') {
+      // 配置真源自带地址；缺失即不可用（不猜、不回落成别的站点）。
+      url = typeof channel.url === 'string' ? channel.url.trim() : '';
+      provenance = url ? 'config' : 'unavailable';
+    } else if (channel.origin === 'derived') {
+      const owner = derivedCoords && typeof derivedCoords.owner === 'string' ? derivedCoords.owner : '';
+      const repo = derivedCoords && typeof derivedCoords.repo === 'string' ? derivedCoords.repo : '';
+      if (owner && repo && channel.kind === 'github-issue') {
+        url = `https://github.com/${owner}/${repo}/issues`;
+        provenance = 'derived';
+      }
+      // 其余 derived 形态目前没有可派生地址：宁可不可用，也不拼一个猜测地址（G-34）。
+    }
+
+    out.push({
+      id,
+      kind: String(channel.kind || ''),
+      priority: Number.isFinite(channel.priority) ? channel.priority : 100,
+      recommended: channel.recommended === true,
+      url,
+      labelKey: `kb.channel.${id}.label`,
+      summaryKey: `kb.channel.${id}.summary`,
+      provenance,
+    });
+  }
+
+  // 稳定排序：priority 升序，同优先级保持真源声明顺序（不依赖 sort 的稳定性假设）。
+  const ordered = out
+    .map((channel, index) => ({ channel, index }))
+    .sort((a, b) => (a.channel.priority - b.channel.priority) || (a.index - b.index))
+    .map((row) => row.channel);
+
+  const usable = ordered.filter((channel) => channel.url);
+  const recommended = usable.find((channel) => channel.recommended) || null;
+  return {
+    channels: ordered,
+    recommended,
+    provenance: recommended ? recommended.provenance : 'unavailable',
+    available: usable.length > 0,
+  };
+}
+

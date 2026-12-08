@@ -7,6 +7,9 @@
  * 分层约束：`src/core/`，禁止 DOM / fetch / 平台判断。
  */
 
+/* JSON 容错解析唯一真源（剥 BOM、失败返回 null）。 */
+import { parseJsonSafe } from './codec-utils.js';
+
 export const DEFAULT_CHUNK_SIZE = 8 * 1024 * 1024;
 export const MIN_CHUNK_SIZE = 1024 * 1024;
 export const MAX_CHUNK_SIZE = 64 * 1024 * 1024;
@@ -122,13 +125,11 @@ export function parseManifest(raw) {
   };
 }
 
-function safeJson(text) {
-  try {
-    return JSON.parse(text);
-  } catch {
-    return null;
-  }
-}
+/**
+ * JSON 容错解析：**实现唯一真源在 `codec-utils.parseJsonSafe`**（剥 BOM、失败返回 null）。
+ * 保留本地别名以让既有调用点与测试零改动。
+ */
+const safeJson = (text) => parseJsonSafe(text);
 
 /**
  * 断点续传判定：`present` 是目标端已确认存在的分片索引。

@@ -9,7 +9,7 @@
  *   · 动作：`actions.*`（拉取 / 生成 / 恢复 / 复制 / 删除 / 下载 / 设置 / 关闭）
  */
 
-import { chartTreeFor, deriveExportOptions, deriveCategorySelection, annotateChatLinks, counterpartsOf, CHART_GROUPS, SPLIT_MIN, SPLIT_MAX } from '../core/chart-model.js';
+import { chartTreeFor, deriveExportOptions, deriveCategorySelection, annotateChatLinks, counterpartsOf, CHART_GROUPS, SPLIT_MIN, SPLIT_MAX, fmtMB } from '../core/chart-model.js';
 import { demoTree, demoUnknownTree } from '../core/demo-tree.js';
 import {
   applyExtensionPackModes,
@@ -40,9 +40,15 @@ import { mergeChartTrees } from '../core/merge-packages.js';
 import { EXTENSION_MODES, GIT_MODES } from '../core/export-modes.js';
 import { isGitEntryDropped } from '../core/git-policy.js';
 import { estimateSize, mbToBytes, bytesToMb } from '../core/size-model.js';
+import { escapeHtml, isSafeHttpUrl } from './escape.js';
+import { isDeltaArchiveName } from '../core/backup-set.js';
+import { RESULT_STATUSES, createBackupPlan, persistablePlan, PLAN_LIMITS } from '../core/backup-plans.js';
+import { ONLY_WHILE_PAGE_OPEN_NOTE } from '../app/backup-plan-runner.js';
 import { queueControls } from '../core/task-queue-controls.js';
+import { wrapWithTutorialGuard } from './tutorial-guard.js';
 import { APP_VERSION, APP_COMMIT } from '../core/app-version.js';
-import { docsPageUrl } from '../core/docs-site.js';
+import { docsPageUrl, resolveDocsBase } from '../core/docs-site.js';
+import { resolveDocsUrl, resolveFeedbackChannels } from '../core/upstream-resolver.js';
 import { extensionUnitName, extensionUnitsOf, suggestPackMode } from '../core/ext-pack.js';
 import { parseRepoUrl, refineRefWithBranches, isCommitRef, SITES } from '../core/git-url.js';
 import {
@@ -61,12 +67,16 @@ import {
 } from '../core/git-oauth.js';
 import { createGitRemote } from './git-remote.js';
 import { gitSiteIcon } from './git-icons.js';
-import { hasKey, t } from '../i18n/index.js';
+import { getLocale, hasKey, t } from '../i18n/index.js';
+/* 帮助面板的文案与结构全部来自 KB 真源（src/shared/kb/），不在此手抄第二份。 */
+import { KB_FEATURES, kbFeaturesOf, kbKeysOf } from '../shared/kb/generated.js';
 import { mountInspectPanel, renderInspectReport } from './inspect-view.js';
-import { logger } from '../core/logger.js';
+import { logger, formatTimestamp } from '../core/logger.js';
 import { userFilesSupported, hostHasStorageEngines, hostRestoreCapability, getRestoreUnsupportedReason, FULL_SELECTION } from './host-bridge.js';
 import { loadSettings, saveSettings } from './settings-store.js';
 import { normalizeUpdateInterval, updatePolicyOf, updateBackoffDelay, applyWebTheme } from './settings-panel.js';
+import { createAutoUpdateScheduler } from '../app/auto-update-scheduler.js';
+import { createLanScanController, SCAN_STATES } from './lan-scan-controller.js';
 import { loadChartPrefs, saveChartPrefs, normalizeChartPrefs } from './chart-prefs.js';
 /* 占位/演示扩展清单从数据文件读取（禁止在 JS 里硬编码仓库清单）。 */
 /* 演示数据必须是纯 ESM（浏览器直装不能 import JSON，见 src/data/demo-extensions.js 头注释）。 */
@@ -78,6 +88,11 @@ import { applyUiTokens } from '../data/ui-tokens.js';
 
 /* 视图层 observer 引用：单页常驻下不主动销毁，供 HMR / 测试 / 未来卸载路径回收。 */
 let chartTightRO = null, chartTightMO = null, switchDensityRO = null;
+/* 教程浮层的三处重排触发（scroll 捕获 / window resize / 容器 RO）：
+   此前用匿名字面量注册且从不注销，视图重建一次就多挂三条，属真实泄漏。 */
+let tutorialRO = null, tutorialOnScroll = null, tutorialOnResize = null;
+/* `bind()` 内的 window resize 与 `#app` 容器 RO：同样必须幂等，否则每次重建多挂一条。 */
+let bindOnResize = null, bindAppRO = null, bindOnKeydown = null;
 
 /* 单页常驻下不会被调用，供 HMR / 测试 / 未来卸载路径使用：断开全部视图 observer 并置空。
    必须是顶层导出：放在 createWorkbenchView 函数体内会触发 SyntaxError: Unexpected token 'export'。 */
@@ -85,6 +100,24 @@ export function destroyViewObservers(){
   if(chartTightRO){ chartTightRO.disconnect(); chartTightRO=null; }
   if(chartTightMO){ chartTightMO.disconnect(); chartTightMO=null; }
   if(switchDensityRO){ switchDensityRO.disconnect(); switchDensityRO=null; }
+  if(tutorialRO){ tutorialRO.disconnect(); tutorialRO=null; }
+  if(tutorialOnScroll && typeof document !== 'undefined'){
+    document.removeEventListener('scroll', tutorialOnScroll, true);
+    tutorialOnScroll = null;
+  }
+  if(tutorialOnResize && typeof window !== 'undefined'){
+    window.removeEventListener('resize', tutorialOnResize);
+    tutorialOnResize = null;
+  }
+  if(bindOnResize && typeof window !== 'undefined'){
+    window.removeEventListener('resize', bindOnResize);
+    bindOnResize = null;
+  }
+  if(bindOnKeydown && typeof window !== 'undefined'){
+    window.removeEventListener('keydown', bindOnKeydown);
+    bindOnKeydown = null;
+  }
+  if(bindAppRO){ bindAppRO.disconnect(); bindAppRO = null; }
 }
 
 /**
@@ -418,7 +451,9 @@ const state = {
   task:null, pendingExports:[],
   /* 日志视图三态：closed（只留进度条）→ half（半展开任务队列）→ full（整页日志/队列双页签）。
      logTab 记忆页签；任务队列展开状态跨重渲染保留。 */
-  logExpand:'closed', logTab:'log', taskQueueItems:[], logQueueOpen:new Set(),
+  logExpand:'closed', logTab:'log', taskQueueItems:[], logQueueOpen:new Set(), logQueueCollapsed:new Set(),
+  /* 「看日志」定位态：非空时日志列表只显示该 correlationId 的行并高亮（可一键清除）。 */
+  logFocus:'',
   chartFmt:{}, chartLayout:loadChartLayout(),
   filenameTemplate: chartPrefs.filenameTemplate,
   prefMode:false, prefDraft:null, prefAppliedPkgs:new Set(),
@@ -459,34 +494,35 @@ const state = {
  * @param {number} mb 以 MB 为单位的体积
  * @returns {string}
  */
-function fmtMB(mb){
-  const n=Number(mb)||0;
-  if(n>=1024) return (n/1024).toFixed(1)+' GB';
-  if(n>=1) return (Math.round(n*10)/10)+' MB';
-  const bytes=n*1024*1024;
-  if(bytes>=1024) return Math.round(n*1000)+' KB';
-  /* 小于 1 KB：用字节表示，0 与 462 必须可区分 */
-  return Math.max(0,Math.round(bytes))+' B';
-}
+/* fmtMB 单一真源（2026-12-06）：本文件曾逐行复制 `src/core/chart-model.js` 的同名实现，
+   两份实现曾造成过实测事故——只改 core 那份，真机包卡仍显示 `0 KB`
+   （见 docs/DEVELOPER-GUIDE.md 的「双维护」记录）。现在本地定义已删除，
+   函数由 chart-model 直接 import，本地只保留同名调用点，避免全文件改调用面。 */
 function hostIcon(host){ return (HOSTS[host]||{}).icon || HOSTS.luker.icon; }
 function hostName(host){ return (HOSTS[host]||{}).full || t('filter.unknown'); }
 function nowTime(){
-  const d=new Date(); const p=(n,w=2)=>String(n).padStart(w,'0');
-  /* 完整时间戳：日期 + 时刻 + 毫秒，审计场景必须可精确排序。 */
-  return d.getFullYear()+'-'+p(d.getMonth()+1)+'-'+p(d.getDate())
-    +' '+p(d.getHours())+':'+p(d.getMinutes())+':'+p(d.getSeconds())+'.'+p(d.getMilliseconds(),3);
+  /* 时间戳唯一实现来自 core（`logger.formatTimestamp`）：此前本文件有一份手写副本，
+     两处 formatTime 各自演进时曾造成「日志面板时间」与「导出日志时间」精度不一致。
+     这里保留同名包装，只为不改动 20+ 处调用点。 */
+  return formatTimestamp();
 }
 function dtNow(){
   const d=new Date(); const p=n=>String(n).padStart(2,'0');
   return d.getFullYear()+'-'+p(d.getMonth()+1)+'-'+p(d.getDate())+'_'+p(d.getHours())+'-'+p(d.getMinutes())+'-'+p(d.getSeconds());
 }
 function log(level,msg,extra){
-  /* extra 携带 logger 的结构化字段（id / timeMs / detail），供导出时完整还原；旧调用不传也能工作。 */
+  /* extra 携带 logger 的结构化字段（id / timeMs / detail / correlationId 等），
+     供导出与「看日志」按关联 ID 定位时完整还原；旧调用不传也能工作。 */
   const e = { level, msg, time:nowTime() };
   if (extra && typeof extra === 'object') {
     if (extra.id !== undefined) e.id = extra.id;
     if (extra.timeMs !== undefined) e.timeMs = extra.timeMs;
     if (extra.detail !== undefined) e.detail = extra.detail;
+    /* 结构化诊断字段：失败条目与日志行靠同一个 correlationId 互相定位。 */
+    if (extra.correlationId) e.correlationId = extra.correlationId;
+    if (extra.errorCode) e.errorCode = extra.errorCode;
+    if (extra.stage) e.stage = extra.stage;
+    if (extra.entryName) e.entryName = extra.entryName;
   }
   state.log.push(e);
   const limit=logLimit();
@@ -536,7 +572,59 @@ function exportLog(){
   setTimeout(() => URL.revokeObjectURL(url), 60_000);
   toast(t('toast.logExported'));
 }
-function toast(msg){
+/**
+ * 带兜底的翻译：新增键在 locale 里还没落盘时，回退到既有键/纯文本，
+ * 绝不把 `log.focusOn` 这种原始 key 暴露到界面（G-16 / G-23）。
+ *
+ * 只在「键缺失」时兜底；键存在则完全走 `t()`，不复制任何文案。
+ *
+ * @param {string} key 首选键
+ * @param {string} fallback 备用键，或已本地化的兜底文本
+ * @param {object} [params] 插值参数
+ * @returns {string}
+ */
+function tt(key, fallback = '', params = {}) {
+  if (hasKey(key)) return t(key, params);
+  if (fallback && hasKey(fallback)) return t(fallback, params);
+  return String(fallback || key);
+}
+
+/**
+ * 统一提示出口。
+ *
+ * 用户 2026-12-07 明令（实机截图事故）：**所有不成功 / 报错 / 受限场景都禁止
+ * 只报状态或原因**，必须同时给出「原因 + 怎么办」并可点进三联引导。
+ * 因此本函数有两种形态：
+ *
+ * 1. `toast('文案')` —— 纯成功/中性提示，行为完全不变（宿主 toastr → 插件浮层）；
+ * 2. `toast({ level:'error', msg, hint, helpTopic, docSlug, correlationId })`
+ *    —— 富结构失败提示：原因 + 下一步做法 + `?` / 文档 / 看日志三向入口。
+ *
+ * 富结构提示**必须可点击**，所以只能走插件浮层（宿主 toastr 不接受 DOM），
+ * 这是刻意的取舍：可点优先于样式统一。
+ *
+ * @param {string|{level?:string,msg?:string,hint?:string,helpTopic?:string,docSlug?:string,correlationId?:string}} input
+ */
+function toast(input){
+  const rich = input && typeof input === 'object';
+  if (rich) {
+    const level = String(input.level || 'error');
+    const msg = String(input.msg || '').trim();
+    /* 富结构只在「失败/受限」时启用：成功类走宿主 toastr，保持原生观感。 */
+    if (level !== 'success' && (msg || input.hint)) {
+      showRichToast({
+        level,
+        msg,
+        hint: String(input.hint || '').trim(),
+        helpTopic: String(input.helpTopic || ''),
+        docSlug: String(input.docSlug || ''),
+        correlationId: String(input.correlationId || ''),
+      });
+      return;
+    }
+    return toast(msg);
+  }
+  const msg = String(input ?? '');
   // 宿主原生提示优先（酒馆顶部 toastr）；没有宿主时回退插件内浮层。
   const hostToast = globalThis.toastr;
   if (hostToast && typeof hostToast.info === 'function') {
@@ -549,6 +637,70 @@ function toast(msg){
   if(!el) return; /* 红队修复：无 toast 容器时静默跳过，避免解引用报错 */
   el.textContent=msg; el.classList.add('show');
   clearTimeout(el._t); el._t=setTimeout(()=>el.classList.remove('show'),2400);
+}
+
+/**
+ * 富结构浮层：标题 + 原因 + 怎么办 + 三联引导。
+ *
+ * 自动消失计时：普通提示 5.2s；只要带三联引导就**不自动消失**（用户需要点），
+ * 改由右上角 × 或任意一次点击引导按钮关闭。这样「有办法可点」不会被超时吞掉。
+ *
+ * @param {{level:string,msg:string,hint:string,helpTopic:string,docSlug:string,correlationId:string}} data
+ */
+function showRichToast(data){
+  const el = document.getElementById('toast');
+  if (!el) return;
+  const parts = [];
+  if (data.msg) parts.push('<div class="ts-msg">'+escapeHtml(data.msg)+'</div>');
+  if (data.hint) parts.push('<div class="ts-hint">'+escapeHtml(data.hint)+'</div>');
+  const guide = failureGuideHtml({
+    helpTopic: data.helpTopic || 'log',
+    docSlug: data.docSlug || 'queue-and-logs',
+    correlationId: data.correlationId,
+    target: 'toast',
+  });
+  parts.push(guide);
+  /* 关闭键：富提示可能挡住操作，必须随时能关掉（键盘可达）。 */
+  el.innerHTML = '<button type="button" class="ts-close" data-toastclose="1" aria-label="'
+      + escapeHtml(t('header.close')) + '" title="' + escapeHtml(t('header.close')) + '">×</button>'
+    + '<div class="ts-body">' + parts.join('') + '</div>';
+  el.classList.add('show', 'is-rich');
+  el.dataset.level = data.level || 'error';
+  /* 无障碍：失败提示用 alert 语义（读屏会立即播报），普通提示用 status。 */
+  el.setAttribute('role', 'alert');
+  el.setAttribute('aria-live', 'assertive');
+  el.tabIndex = -1;
+  try { el.focus({ preventScroll: true }); } catch { /* 老浏览器不支持 focus 选项 */ }
+  /* 有引导入口 ⇒ 不自动消失：宁可让用户关，也不让「怎么办」来不及点。 */
+  clearTimeout(el._t);
+  el._t = 0;
+  bindRichToastActions(el);
+}
+
+/** 富提示内的事件绑定（每次重绘一次性绑定，禁止在模板里内联 onclick）。 */
+function bindRichToastActions(el){
+  if (!el || el._richBound) return;
+  el._richBound = true;
+  el.addEventListener('click', (e) => {
+    const close = e.target.closest('[data-toastclose]');
+    if (close) { hideRichToast(); return; }
+    const guide = e.target.closest('[data-fguide]');
+    if (guide) { hideRichToast(); runFailureGuide(guide); return; }
+  });
+  /* 键盘：Esc 关闭富提示（与宿主其它浮层一致）。 */
+  el.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') { e.stopPropagation(); hideRichToast(); }
+  });
+}
+function hideRichToast(){
+  const el = document.getElementById('toast');
+  if (!el) return;
+  el.classList.remove('show', 'is-rich');
+  el.innerHTML = '';
+  /* 复位 ARIA：下次普通 toast 不该继续被读成 alert。 */
+  el.removeAttribute('role');
+  el.removeAttribute('aria-live');
+  el.removeAttribute('data-level');
 }
 function findNode(nodes,id){
   for(const n of nodes){
@@ -1115,11 +1267,15 @@ function updateSplitSim(preview){
 }
 
 /* ── 渲染：图表 ── */
-/* 图表目标：勾了包 → 每个勾选的包一组图表；否则看当前来源。
+/* 图表目标：勾了包 → 每个框选的包一组图表；否则看当前来源。
    宿主数据不再作为图表卡出现——它只在配额折叠区里出现一次（禁止重复元素）。 */
+/* 框选多包的上限：2 图并排最舒服，3–4 图仍可读；再多每张都只剩窄条，
+   色带比例失真、图例挤成两行，故硬性封顶为 4（与 PLAN「2–4 图」一致）。 */
+const MAX_ACTIVE_PKGS = 4;
 function chartTargets(){
   /* 2026-11-15 用户裁定：图表显示由**包卡外框点击**驱动（多选累加），
-     复选框只负责列表区批量操作，与图表彻底解耦。 */
+     复选框只负责列表区批量操作，与图表彻底解耦。
+     2026-12-06：解除单选死锁，最多 MAX_ACTIVE_PKGS 个包并排。 */
   const act=[...state.activePkgs].map(id=>state.packages.find(p=>p.id===id)).filter(Boolean);
   if(act.length) return mergeActive(act) ? [{merge:true,pkgs:act}] : act.map(p=>({pkg:p}));
   return [];
@@ -1152,8 +1308,10 @@ function restoreViewPkgs(){
   const key=currentViewKey();
   const mem=state.viewPkgMem[key]||VIEW_PKG_MEM_DEFAULT;
   const alive=new Set(state.packages.map((p)=>p.id));
-  /* 外框框选只允许一个：旧记录即使存了多个，也最多恢复第一个。 */
-  state.activePkgs=new Set((mem.active||[]).filter((id)=>alive.has(id)).slice(0,1));
+  /* 2026-12-06 v1.0.0：解除 `.slice(0,1)` 单选死锁。框选多包 = 多组图表并排，
+     但上限收到 MAX_ACTIVE_PKGS（4）：再多就只剩窄条，图表失去可读性。
+     超出时保留最近加入的 4 个，顺序按记录顺序稳定。 */
+  state.activePkgs=new Set((mem.active||[]).filter((id)=>alive.has(id)).slice(0,MAX_ACTIVE_PKGS));
   state.selectedPkgs=new Set((mem.checked||[]).filter((id)=>alive.has(id)));
   syncSourceToActive();
 }
@@ -1316,7 +1474,7 @@ function renderStorageInspector(){
         b.removeAttribute('title');
         b.removeAttribute('aria-label');
       }
-    });
+     });
   }
   const data=si.data;
   const loading=!!si.loading;
@@ -1578,6 +1736,30 @@ function selectedMbMap(nodes, scope){
   return map;
 }
 function volColorClass(index){ return 'vc-c'+((Math.max(1,index)-1)%VC_PALETTE_SIZE+1); }
+/* 图表内嵌最小图例（2026-12-06 P1）：颜色此前只靠下方树行的 `.tree-dot` 解释，
+   树一折叠 `.vol-chart` 就退化成「一条没有说明的彩色带」。这里在图表本体下方
+   固定渲染「前三类 + 其他 N 类」，折叠与否都有解释，且不依赖 hover（触屏可用）。 */
+function volLegendHtml(items, total){
+  if(!items || !items.length) return '';
+  const TOP = 3;
+  const top = items.slice(0, TOP);
+  const restCount = items.length - top.length;
+  const restMb = items.slice(TOP).reduce((sum, it)=>sum + it.mb, 0);
+  const pct = (mb)=> total>0 ? Math.round((mb/total)*100) : 0;
+  const rows = top.map((it, i)=>'<span class="vc-legend-item" title="'+escapeHtml(it.label+' · '+fmtMB(it.mb))+'">'
+    +'<i class="vc-legend-dot '+volColorClass(i+1)+'"></i>'
+    +'<span class="vc-legend-label">'+escapeHtml(it.label)+'</span>'
+    +'<span class="vc-legend-pct">'+pct(it.mb)+'%</span>'
+    +'</span>').join('');
+  const others = restCount>0
+    ? '<span class="vc-legend-item is-others" title="'+escapeHtml(t('chart.others')+' '+restCount+' · '+fmtMB(restMb))+'">'
+      +'<i class="vc-legend-dot is-others"></i>'
+      +'<span class="vc-legend-label">'+escapeHtml(t('chart.others'))+' '+restCount+'</span>'
+      +'<span class="vc-legend-pct">'+pct(restMb)+'%</span>'
+      +'</span>'
+    : '';
+  return '<div class="vc-legend">'+rows+others+'</div>';
+}
 function volChartHtml(nodes, fmt, mbMap, height){
   const { items, total } = volChartData(nodes, mbMap);
   if(!items.length) return '<div class="vol-chart is-empty" data-volchart="1"></div>';
@@ -1593,13 +1775,15 @@ function volChartHtml(nodes, fmt, mbMap, height){
       offset -= shown;
       return arc;
     }).join('');
-    return '<div class="vol-chart is-donut"'+heightStyle+' data-volchart="1"><svg class="vc-donut" viewBox="0 0 42 42" role="img">'+arcs+'</svg></div>';
+    return '<div class="vol-chart is-donut"'+heightStyle+' data-volchart="1"><svg class="vc-donut" viewBox="0 0 42 42" role="img">'+arcs+'</svg></div>'
+      + volLegendHtml(items, total);
   }
   const segs = items.map((it,i)=>{
     const p = total ? it.mb/total*100 : 0;
     return '<i class="vc-seg '+volColorClass(i+1)+'" style="flex-grow:'+p.toFixed(2)+'" title="'+escapeHtml(it.label)+' · '+fmtMB(it.mb)+'"></i>';
   }).join('');
-  return '<div class="vol-chart is-bar"'+heightStyle+' data-volchart="1"><div class="vc-stack">'+segs+'</div></div>';
+  return '<div class="vol-chart is-bar"'+heightStyle+' data-volchart="1"><div class="vc-stack">'+segs+'</div></div>'
+    + volLegendHtml(items, total);
 }
 function volColorMap(nodes, mbMap){
   const map = {};
@@ -1698,7 +1882,11 @@ function chartHeightOf(key){
   const value = Number(state.chartLayout?.charts?.[key]);
   if(!Number.isFinite(value) || value <= 0) return 0;
   const max = state.view === 'mobile' ? 260 : 600;
-  return Math.round(Math.max(48, Math.min(max, value)));
+  /* 地板必须是 12px，不是 48px（2026-12-06 用户铁律，P0 回归）：
+     拖拽侧 `Math.max(12, ...)` 允许压成 12px 色带，但这里若夹到 48，
+     松手后的任意重渲染都会把图**跳回 48px**，等于铁律失效。
+     两处地板现在同值，`initChartTight()` 也不用再补丁式压高度。 */
+  return Math.round(Math.max(12, Math.min(max, value)));
 }
 function chartCardHtml(o, place){
   const maxed = state.volMaxKey === o.key;
@@ -1842,6 +2030,55 @@ function extensionToolsHtml(pkg, assetPkgs, { scope, nodes } = {}){
     +'</div>';
 }
 
+/* ── 备份计划卡（2026-12-06）：只渲染与派发动作，调度与归一化都在 core/app 层。
+   铁律：`ONLY_WHILE_PAGE_OPEN_NOTE` 必须**原样**展示——后台保活是做不到的事，
+   绝不能靠含糊文案让用户以为关掉页面也会跑。 */
+let bpDraft = null;
+function bpStatusText(plan){
+  const status = String(plan?.lastResult?.status || RESULT_STATUSES.NEVER);
+  return t(`bp.status.${status in RESULT_STATUSES ? status : 'never'}`);
+}
+function formatPlanStamp(ms){
+  const n = Number(ms);
+  if(!Number.isFinite(n) || n<=0) return t('bp.never');
+  return fmtStamp(n) || t('bp.never');
+}
+function renderBackupPlans(){
+  const list = document.getElementById('bp-list');
+  if(!list) return;
+  const note = document.getElementById('bp-open-note');
+  /* 原样常量，不做任何改写：这正是 runner 的硬声明。 */
+  if(note) note.textContent = ONLY_WHILE_PAGE_OPEN_NOTE;
+  if(bpDraft !== null){
+    const editor = document.getElementById('bp-editor');
+    if(editor) editor.hidden = false;
+    const nameEl = document.getElementById('bp-name');
+    if(nameEl && bpDraft) nameEl.value = String(bpDraft.name || '');
+    return;
+  }
+  const plans = Array.isArray(state.backupPlans) ? state.backupPlans : [];
+  if(!plans.length){
+    list.innerHTML = '<div class="ext-note">'+escapeHtml(t('bp.empty'))+'</div>';
+    return;
+  }
+  list.innerHTML = plans.map((plan)=>{
+    const id = escapeHtml(plan.id);
+    const on = plan.enabled === true;
+    return '<div class="bp-row'+(on?' is-on':'')+'" data-bpplan="'+id+'">'
+      +'<label class="bp-toggle"><input type="checkbox" data-bptoggle="'+id+'"'+(on?' checked':'')+'>'
+      +'<span class="bp-row-name">'+escapeHtml(String(plan.name||''))+'</span></label>'
+      +'<div class="bp-row-meta">'
+        +'<span class="bp-kv"><b>'+escapeHtml(t('bp.lastRun'))+'</b>'+escapeHtml(formatPlanStamp(plan.lastRunAt))+'</span>'
+        +'<span class="bp-kv"><b>'+escapeHtml(t('bp.nextRun'))+'</b>'+escapeHtml(formatPlanStamp(plan.nextRunAt))+'</span>'
+        +'<span class="bp-kv bp-status is-'+escapeHtml(String(plan.lastResult?.status||'never'))+'">'
+          +escapeHtml(bpStatusText(plan))+'</span>'
+      +'</div>'
+      +'<div class="bp-row-actions">'
+        +'<button type="button" class="btn" data-bprun="'+id+'">'+escapeHtml(t('bp.runNow'))+'</button>'
+      +'</div>'
+    +'</div>';
+  }).join('');
+}
 /* ── 云端私有件（user/files）：宿主无列表端点，条目来自本地上传登记 ── */
 function userFilesAvailable(){
   return state.mode!=='web' && userFilesSupported(state.host);
@@ -1952,6 +2189,59 @@ function layoutRowRatios(rows){
   const sum = out.reduce((a,b)=>a+b,0) || 1;
   return out.map((v)=>v/sum);
 }
+/* ── 图表网格布局模型（2026-12-06 重写） ──
+   旧实现固定 2 列：n=3 时第 3 张落在 (col1,row3)，右下单元空着，
+   且右侧横分隔条缺失 ⇒ 一块无归属空白；n=5 再叠一块。
+   新实现按数量选版式，并让分隔条**只出现在两侧都有卡的相邻关系上**：
+     n=2 → 1 行 2 列（1 条竖条）
+     n=3 → 1 行 3 列（2 条竖条，零空单元；可拖动分配三列宽度）
+     n=4 → 2 行 2 列（竖条 + 左右两段横条 + 十字手柄）
+   `chartGridModel()` 同时被渲染与拖拽复用，避免两处各算一套比例。 */
+function chartGridModel(n){
+  /* `spans` 必须与卡片一一对应：渲染侧统一按 `model.spans[i]` 解构落位。
+     单图曾返回空数组 ⇒ `spans[0]` 为 undefined ⇒ 单包默认视图直接抛
+     `TypeError: undefined is not iterable`（P0，真实用户默认态就会炸）。 */
+  if(n<=1) return { cols:1, rows:1, spans:[[1,1]], colTpl:'minmax(0,1fr)', rowTpl:'minmax(0,1fr)' };
+  if(n===3){
+    const weights=layoutColWeights(3);
+    return {
+      cols:3, rows:1, spans:[[1,1],[3,1],[5,1]], weights,
+      colTpl:weights.map((w)=>'minmax(0,'+w+'fr)').join(' 6px '),
+      rowTpl:'minmax(0,1fr)',
+    };
+  }
+  const rows=n<=2 ? 1 : Math.ceil(n/2);
+  const weights=layoutColWeights(2);
+  const ratios=layoutRowRatios(rows);
+  const spans=[];
+  for(let i=0;i<n;i++){
+    const r=Math.floor(i/2);
+    spans.push([ i%2===0 ? 1 : 3, 2*r+1 ]);
+  }
+  return {
+    cols:2, rows, spans, weights,
+    colTpl:'minmax(0,'+weights[0]+'fr) 6px minmax(0,'+weights[1]+'fr)',
+    rowTpl:rows===1 ? 'minmax(0,1fr)' : ratios.map((r)=>'minmax(0,'+r+'fr)').join(' 6px '),
+  };
+}
+/* 列宽权重：2 列沿用旧 `chartLayout.col`（默认 0.5，夹在 [0.2,0.8]，
+   避免把某列压成放不下卷头按钮的窄条）；3 列用 `chartLayout.cols`。 */
+function layoutColWeights(count){
+  if(count===3){
+    const list=state.chartLayout.cols||[];
+    const raw=[0,1,2].map((i)=>Math.max(0.15,Math.min(0.7,Number(list[i])||(1/3))));
+    const sum=raw.reduce((a,b)=>a+b,0)||1;
+    return raw.map((v)=>Math.round((v/sum)*1000)/1000);
+  }
+  const col=Math.max(0.2, Math.min(0.8, state.chartLayout.col || 0.5));
+  return [Math.round(col*1000)/1000, Math.round((1-col)*1000)/1000];
+}
+/* 已放置卡片的占用集合：分隔条只在「两侧都有卡」时生成。 */
+function occupiedCells(model){
+  const set=new Set();
+  for(const [col,row] of model.spans) set.add(col+':'+row);
+  return set;
+}
 function chartCanvasHtml(defs){
   if(!defs.length) return '';
   if(state.volMaxKey){
@@ -1959,31 +2249,50 @@ function chartCanvasHtml(defs){
     return '<div class="chart-canvas is-max" data-count="1" style="grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr)">'
       + chartCardHtml(hit) + '</div>';
   }
-  const n = defs.length;
-  if(n===1){
-    return '<div class="chart-canvas" data-count="1" data-rows="1" style="grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr);min-height:100%">'
-      + chartCardHtml(defs[0], { col:1, row:1 }) + '</div>';
-  }
-  const rows = n<=2 ? 1 : Math.ceil(n/2);
-  const col = Math.max(0.2, Math.min(0.8, state.chartLayout.col || 0.5));
-  const ratios = layoutRowRatios(rows);
-  const cols = 'minmax(0,'+col+'fr) 6px minmax(0,'+(1-col)+'fr)';
-  const rowTpl = rows===1 ? 'minmax(0,1fr)' : ratios.map((r)=>'minmax(0,'+r+'fr)').join(' 6px ');
-  const minHeight = rows<=2 ? '100%' : 'calc('+rows+' * 220px)';
-  let html = '<div class="chart-canvas" data-count="'+n+'" data-rows="'+rows+'" style="grid-template-columns:'+cols+';grid-template-rows:'+rowTpl+';min-height:'+minHeight+'">';
-  if(n>=2) html += '<div class="chart-split-v" data-split="col" role="separator" aria-orientation="vertical" title="'+t('chart.dragCol')+'" style="grid-column:2;grid-row:1 / span '+(2*rows-1)+'"></div>';
-  for(let r=0;r<rows-1;r++){
-    html += '<div class="chart-split-h" data-split="row" data-gap="'+r+'" role="separator" aria-orientation="horizontal" title="'+t('chart.dragRow')+'" style="grid-column:1;grid-row:'+(2*r+2)+'"></div>';
-    if(n > 2*(r+1)+1) {
-      html += '<div class="chart-split-h" data-split="row" data-gap="'+r+'" role="separator" aria-orientation="horizontal" title="'+t('chart.dragRow')+'" style="grid-column:3;grid-row:'+(2*r+2)+'"></div>';
+  const n = Math.min(defs.length, MAX_ACTIVE_PKGS);
+  const model = chartGridModel(n);
+  const occupied = occupiedCells(model);
+  /* 高行数不再硬算 `calc(rows*220px)`（它会与 height:100% 打架并在大屏留底白），
+     改由 `--chart-min-row` 给每行一个最小可读高度，实际高度仍随容器伸缩。 */
+  const minRow = model.rows>1 ? 220 : 0;
+  let html = '<div class="chart-canvas" data-count="'+n+'" data-rows="'+model.rows+'"'
+    +' style="grid-template-columns:'+model.colTpl+';grid-template-rows:'+model.rowTpl
+    +(minRow?'--chart-min-row:'+minRow+'px':'')+'">';
+
+  /* 竖分隔条：第 c 列与第 c+2 列之间，只要该行两侧都有卡就画。 */
+  for(let g=0; g<model.cols-1; g++){
+    const colLeft=2*g+1, colRight=2*g+3;
+    for(let r=0; r<model.rows; r++){
+      if(occupied.has(colLeft+':'+(2*r+1)) && occupied.has(colRight+':'+(2*r+1))){
+        html += '<div class="chart-split-v" data-split="col" data-gap="'+g+'"'
+          +' role="separator" aria-orientation="vertical" title="'+escapeHtml(t('chart.dragCol'))+'"'
+          +' style="grid-column:'+(colLeft+1)+';grid-row:'+(2*r+1)+'"></div>';
+      }
     }
-    // 十字交界：横竖分隔条交叉点，可一次同时拖动列宽与该行高度（所有交叉点都要有）。
-    html += '<div class="chart-split-x" data-split="both" data-gap="'+r+'" role="separator" title="'+t('chart.dragBoth')+'" style="grid-column:2;grid-row:'+(2*r+2)+'"></div>';
   }
-  defs.forEach((d,i)=>{
-    const r = Math.floor(i/2);
-    const c = i%2;
-    html += chartCardHtml(d, { col: c===0?1:3, row: 2*r+1 });
+  /* 横分隔条：左右两段各自判断上下是否都有卡；十字手柄只在四象限全有卡时出现。 */
+  for(let g=0; g<model.rows-1; g++){
+    for(let c=0; c<model.cols; c++){
+      const col=2*c+1, top=2*g+1, bottom=2*g+3;
+      if(occupied.has(col+':'+top) && occupied.has(col+':'+bottom)){
+        html += '<div class="chart-split-h" data-split="row" data-gap="'+g+'"'
+          +' role="separator" aria-orientation="horizontal" title="'+escapeHtml(t('chart.dragRow'))+'"'
+          +' style="grid-column:'+col+';grid-row:'+(top+1)+'"></div>';
+      }
+    }
+    for(let c=0; c<model.cols-1; c++){
+      const cl=2*c+1, cr=2*c+3, top=2*g+1, bottom=2*g+3;
+      if(occupied.has(cl+':'+top)&&occupied.has(cr+':'+top)
+        &&occupied.has(cl+':'+bottom)&&occupied.has(cr+':'+bottom)){
+        html += '<div class="chart-split-x" data-split="both" data-gap="'+g+'" data-colgap="'+c+'"'
+          +' role="separator" title="'+escapeHtml(t('chart.dragBoth'))+'"'
+          +' style="grid-column:'+(cl+1)+';grid-row:'+(top+1)+'"></div>';
+      }
+    }
+  }
+  defs.slice(0,n).forEach((d,i)=>{
+    const [col,row]=model.spans[i];
+    html += chartCardHtml(d, { col, row });
   });
   return html + '</div>';
 }
@@ -1998,7 +2307,7 @@ function renderChartMobileSummary(){
       target: state.target,
       compression: t('chart.compression'+state.compression),
       split,
-    });
+     });
   }
   const card=document.getElementById('chart-card');
   const btn=document.getElementById('chart-mobile-settings-toggle');
@@ -2290,7 +2599,7 @@ function applyPrefsToPackage(pkg){
       const k = treeKey(scope,n.id);
       // 只给「尚无用户选择」的节点上默认值：偏好是初始值，不是每次重渲染都覆盖用户操作。
       if(state.sel[k]===undefined) state.sel[k]=val;
-    });
+     });
   });
 }
 function applyTopControlsFromPrefs(){
@@ -2584,7 +2893,7 @@ function renderZoneSide(){
       const on=btn.dataset.sidetab===state.sideTab;
       btn.classList.toggle('active',on);
       btn.setAttribute('aria-pressed',on?'true':'false');
-    });
+     });
   }
   if(zonePanel) zonePanel.hidden=state.sideTab==='git';
   if(gitPanel) gitPanel.hidden=state.sideTab!=='git';
@@ -2962,10 +3271,12 @@ function renderGitVizHeadbar(row){
     +'</div>';
   const reload='<button type="button" class="btn icon git-viz-reload" id="git-viz-reload" title="'+t('gitv.reload')+'">'
     +'<i class="fa-solid fa-rotate"></i></button>';
-  const repo=g.remoteUrl
+  /* `href` 只接受 http(s)：`escapeHtml` 只防标签闭合，防不住 `javascript:` / `data:` 协议本身。 */
+  const repoUrlSafe=isSafeHttpUrl(g.remoteUrl);
+  const repo=repoUrlSafe
     ? '<a class="git-viz-repo" href="'+escapeHtml(g.remoteUrl)+'" target="_blank" rel="noopener" title="'+escapeHtml(g.remoteUrl)+'">'
       +'<i class="fa-solid fa-up-right-from-square"></i></a>'
-    : '';
+    : (g.remoteUrl?'<span class="git-viz-repo" title="'+escapeHtml(g.remoteUrl)+'"><i class="fa-solid fa-up-right-from-square"></i></span>':'');
   /* 2026-11-15 用户裁定：「切换分支」按钮（装到该版本）由开发者页设置控制，**默认关**——
      关：Git 可视化里不显示分支/标签选择与装到按钮；开：才显示。 */
   const refSwitchOn=!!loadSettings().gitRefInstallOn;
@@ -3049,7 +3360,7 @@ function renderGitViz(){
         url: pi.url || cached?.url || '',
         ref: pi.version || '',
         registered: false,
-      });
+       });
     }
   }
   if(!rows.length){
@@ -3131,20 +3442,49 @@ function renderActions(){
       ? '<button class="btn accent" id="btn-upload" disabled title="'+escapeHtml(restoreDisabledReason)+'" aria-label="'+escapeHtml(restoreDisabledReason)+'">'+svg('cloud','ico')+t('action.restore')+'</button>'
       : '<button class="btn accent" id="btn-upload">'+svg('cloud','ico')+t('action.restore')+'</button>')
     : '';
+  /* 布局隔离（2026-12-06）：整包/分项能力都可用的宿主（如 Luker 与 ST）仍需逐包判定
+     布局是否属于本宿主的可恢复族。判据**只来自** `actions.restoreEligibility`
+     （index.js 内 `canRestoreLayout` 单一真源），视图不另写一套族判断。
+     不匹配项：恢复按钮禁用 + 显示原因 + 给「转去导入区」入口（唯一出路是先转换）。 */
+  let eligibilityHtml = '';
+  if(state.zone==='export' && hasSel && !restoreDisabledReason && typeof actions.restoreEligibility==='function'){
+    let verdicts = [];
+    try { verdicts = actions.restoreEligibility([...state.selectedPkgs]) || []; } catch { verdicts = []; }
+    const blocked = verdicts.filter((v)=>v && v.ok === false);
+    if(blocked.length){
+      const first = blocked[0];
+      const reason = first.reasonKey ? t(first.reasonKey) : t('restore.incompatible.needConvert');
+      eligibilityHtml = '<span class="zone-eligibility is-blocked" role="status">'
+        +escapeHtml(t('restore.layoutBlocked', { n: blocked.length }))+' · '+escapeHtml(reason)
+        +'</span>';
+    }else if(verdicts.length){
+      const same = verdicts.find((v)=>v && v.sameFamily && v.reasonKey);
+      if(same) eligibilityHtml = '<span class="zone-eligibility is-warn" role="status">'
+        +escapeHtml(t(same.reasonKey))+'</span>';
+    }
+  }
   if(state.zone==='import'){
     row.innerHTML=taskBtns+selectedLabel
       +(hasSel?'<button class="btn accent" id="btn-generate">'+svg('archive','ico')+t('action.generatePack')+'</button>':'')
       +(hasSel?'<button class="btn" id="btn-delete-selected">'+t('zones.batchDelete')+'</button>':'');
   }else{
-    row.innerHTML=taskBtns+selectedLabel
+    /* 有布局不匹配 ⇒ 恢复按钮必须真的 disabled（不能只显示提示），
+       并给出「转去导入区」跳转（`actions.gotoImportZone` 只切区，不动在选择与在途任务）。 */
+    const blockedCount = eligibilityHtml && eligibilityHtml.includes('is-blocked');
+    const finalRestoreBtn = blockedCount
+      ? '<button class="btn accent" id="btn-upload" disabled title="'+escapeHtml(t('restore.incompatible.needConvert'))+'" aria-label="'+escapeHtml(t('restore.incompatible.needConvert'))+'">'+svg('cloud','ico')+t('action.restore')+'</button>'
+        +'<button class="btn" id="btn-goto-import">'+t('restore.gotoImport')+'</button>'
+      : restoreBtn;
+    row.innerHTML=taskBtns+selectedLabel+eligibilityHtml
       +(hasSel?'<button class="btn" id="btn-download">'+svg('file','ico')+t('action.download')+'</button>':'')
-      +restoreBtn
+      +finalRestoreBtn
       +(hasSel?'<button class="btn" id="btn-copyback">'+svg('folder','ico')+t('action.copyBack')+'</button>':'')
       +(hasSel?'<button class="btn" id="btn-delete-selected">'+t('zones.batchDelete')+'</button>':'');
   }
   row.querySelector('#btn-generate')?.addEventListener('click',()=>doGenerate());
   row.querySelector('#btn-download')?.addEventListener('click',()=>{ actions.download?.([...state.selectedPkgs]); });
   row.querySelector('#btn-upload')?.addEventListener('click',()=>doUploadHost());
+  row.querySelector('#btn-goto-import')?.addEventListener('click',()=>{ actions.gotoImportZone?.(); });
   row.querySelector('#btn-copyback')?.addEventListener('click',()=>doCopyBack());
   row.querySelector('#btn-delete-selected')?.addEventListener('click',()=>doDeleteSelected());
   row.querySelector('#btn-task-pause')?.addEventListener('click',()=>actions.taskPause?.());
@@ -3207,7 +3547,9 @@ function persistGit(patch){
   if(state.tutorialMode) return loadSettings();
   const s=gitSettings(); return saveSettings({ ...s, ...patch });
 }
-function gitStorageMode(){ return gitSettings().gitCredentialStorage === 'browser' ? 'browser' : 'server'; }
+/* 缺省回退必须是 `'browser'`：设置 UI 的「仅浏览器」是默认值，且服务端存储需要显式授权。
+   此前缺省走 `'server'`，与设置面板显示相反，属「说了不算」的数据不一致。 */
+function gitStorageMode(){ return gitSettings().gitCredentialStorage === 'server' ? 'server' : 'browser'; }
 function reasonText(reason){
   const key={ network:'extmgr.reasonNetwork', unauthorized:'extmgr.reasonUnauthorized',
     forbidden:'extmgr.reasonForbidden', 'not-found':'extmgr.reasonNotFound',
@@ -3279,7 +3621,7 @@ async function completeOAuthFromUrl(){
       site:pending.site, baseUrl:pending.baseUrl, clientId:pending.clientId,
       clientSecret:pending.clientSecret, code:cb.code, redirectUri:pending.redirectUri,
       codeVerifier:pending.verifier, proxyUrl:pending.proxyUrl,
-    });
+     });
   } catch (err) {
     /* 红队修复：裸 await 抛错时清掉待处理标记并给错误反馈。 */
     clearPending(); clearUrl();
@@ -3524,6 +3866,11 @@ function oauthHtml(){
       +'<input class="text_pole" data-oauthproxy placeholder="'+t('extmgr.oauthProxy')+'">'
       +'<button type="button" class="btn accent" data-oauthstart>'+t('extmgr.oauthStart')+'</button>'
       +'<button type="button" class="btn" data-tokenguide>'+t('extmgr.tokenGuide')+'</button>'
+      /* 2026-12-06：`gitToken` / `credentials` 两个帮助主题此前**没有任何入口**
+         （审计 P0 死主题）。它们的事实属于本折叠区（Git 账号与凭据存放），
+         故入口就近放在这里，而不是塞进面板头让人猜。 */
+      +'<a class="help-btn" role="button" tabindex="0" data-help="gitToken" data-i18n-title="help.gitToken.title" aria-label="?">?</a>'
+      +'<a class="help-btn" role="button" tabindex="0" data-help="credentials" data-i18n-title="extmgr.tabCred" aria-label="?">?</a>'
     +'</div>'
     +'<div class="ext-note">'+oauthHintText()+'</div>'
   +'</details>';
@@ -3694,6 +4041,10 @@ function renderExtCredentials(body){
   body.querySelector('#extmgr-auto-master')?.addEventListener('change',(e)=>{
     persistDev({ extAutoToolsOn:!!e.target.checked });
     if(!e.target.checked) state.extPolicyOpen=false;
+    /* 2026-12-06：总开关必须**立即**作用于调度器。旧实现关掉开关后旧定时器
+       仍在跑（两套调度并行），用户看到「已关闭却还在自动更新」。现在
+       schedule() 首行读总开关，关闭即停表并清空状态。 */
+    scheduleAutoUpdates();
   });
   body.querySelector('#extmgr-ref-switch')?.addEventListener('change',(e)=>{
     /* 就地切换：只写偏好，不重渲染（下次 Git 可视化渲染时生效） */
@@ -3726,7 +4077,7 @@ function renderExtInstall(body){
           void installPackageExtensionsToHost(state.extSelectedPackageId, names);
         }},
       ]);
-    });
+     });
     return;
   }
   const rows=state.extEntries.map(entryRowHtml).join('');
@@ -3759,7 +4110,7 @@ function renderExtInstall(body){
     body.querySelectorAll('button,input,textarea,select,[tabindex]').forEach((el)=>{
       el.disabled=true;
       el.setAttribute('title',t('extInstallHostOnly'));
-    });
+     });
   }
   const ta=body.querySelector('#extmgr-links');
   ta?.addEventListener('input',()=>{ state.extLinksText=ta.value; });
@@ -3797,7 +4148,7 @@ function renderExtInstall(body){
       const i=Number(el.dataset.extbranch); const e=state.extEntries[i]; if(!e) return;
       e.ref=el.value.trim(); e.branch=e.ref;
       e.refKind=e.ref ? (isCommitRef(e.ref)?'commit':'ref') : '';
-    });
+     });
   });
   body.querySelectorAll('[data-extbranches]').forEach((btn)=>{
     btn.addEventListener('click',()=>{ void listEntryBranches(Number(btn.dataset.extbranches)); });
@@ -3859,7 +4210,7 @@ function bindAccounts(body){
     btn.addEventListener('click',()=>{
       persistAccountList(setDefaultAccount(gitAccountList(), btn.dataset.accdefault));
       renderExtensionView();
-    });
+     });
   });
   body.querySelectorAll('[data-accdel]').forEach((btn)=>{
     btn.addEventListener('click',()=>removeAccountWithConfirm(btn.dataset.accdel));
@@ -3878,7 +4229,7 @@ function bindAccounts(body){
       }
       state.extAccountTests=[{label:acc.label,ok:res.ok,login:res.login||'',reason:res.reason||''}];
       renderExtensionView();
-    });
+     });
   });
   body.querySelector('[data-acctestall]')?.addEventListener('click',()=>{ void testAllAccounts(); });
 }
@@ -3940,13 +4291,13 @@ async function runExtInstallNow(){
       const acc=accountForRepo(e.parsed);
       const credential=acc ? { kind: acc.username?'basic':'token', site:acc.site, username:acc.username, secret:acc.secret } : null;
       return { url:e.url, branch:e.ref, ref:e.ref, credential, replace:false, global:state.extHostAdmin && state.extInstallGlobal===true };
-    });
+     });
     state.extResults=await actions.installExtensions?.(payload)||[];
     /* 失败项补上「该仓库是私有/需要登录」的结论，报告里不再只给一句宿主原文。 */
     state.extResults=(state.extResults||[]).map((r)=>{
       const hit=state.extEntries.find((e)=>e.url===r.url);
       return hit?.privateHint && r.status==='failed' ? { ...r, privateHint:true } : r;
-    });
+     });
     const ok=(state.extResults||[]).filter((r)=>r.status==='ok');
     if(ok.length && !state.tutorialMode && state.mode!=='web'){
       const s=gitSettings();
@@ -4114,7 +4465,7 @@ async function scanRemoteVersionsParallel(force = false) {
         logger.success(t('log.extScanSuccess', { name, local: locVer || '-', remote: remoteVersion, status: statusI18n }));
       }
       debouncedScanRender();
-    });
+     });
   } finally {
     state.extScanningBusy = false;
     saveExtScanCache({ lastScanAt: state.extLastScanAt, results: state.extScanResults });
@@ -4235,7 +4586,7 @@ async function checkExtUpdates(){
           remoteVersion: res.remoteVersion || '',
           status: res.status || 'unknown',
           reason: res.reason || '',
-        });
+         });
       }
     }
     state.extUpdate = { busy: false, rows, note: '' };
@@ -4257,80 +4608,89 @@ function nativeToast(msg,opts){
   return false;
 }
 /**
- * 逐扩展自动更新（2026-11-11 第二轮用户裁定）：规则只在宿主页每条扩展上设置。
- * - 最小 5 秒轮询；`auto` 直接更新，`notify` 先弹原生浮层（可点击取消）。
- * - 读不到本地/远端版本、版本不高于本地、仓库不可达：静默跳过，不伪造结果。
- * - 演示模式只读不写。
+ * 逐扩展自动更新（2026-12-06 重构：调度逻辑收归 `src/app/auto-update-scheduler.js`）。
+ *
+ * 旧实现在本文件里手写了一套定时器 + 退避 + lastAt 记忆，与 app 层调度器
+ * **两套并行**；结果总开关只在旧链路生效，新调度器关不掉，测试也只覆盖后者。
+ * 现在只有一个真源：本文件只提供宿主动作（拉版本 / 应用更新 / 提醒），
+ * 定时与退避全部交给共享调度器；总开关关闭时 `schedule()` 首行即停表。
  */
-let autoUpdateTimer=0;
-const autoUpdateLastAt=new Map();
-/** 连续失败次数：用于指数退避（参数全部来自设置）。 */
-const autoUpdateFailures=new Map();
-function effectiveAutoDelaySec(name, rule, policy){
-  return updateBackoffDelay(rule.intervalSec, autoUpdateFailures.get(name)||0, policy);
-}
+const autoUpdate = createAutoUpdateScheduler({
+  loadSettings: ()=>gitSettings(),
+  /* 契约：`persistLastAt(ruleName, atMs)` —— 落盘进 `gitAutoUpdateRules[name].lastAt`，
+     刷新/重开后不再重复打扰（缺口 3：不得退化成「刷新即全量检查一轮」）。 */
+  persistLastAt: (name, at)=>{
+    const s=gitSettings();
+    const rules={...(s.gitAutoUpdateRules||{})};
+    rules[name]={...(rules[name]||{}),lastAt:at};
+    persistDev({ gitAutoUpdateRules: rules });
+  },
+  /* 契约：`resolveRepo(name, rule) => ({ url, ref, account } | null)`；缺 URL 返回 null 即跳过。 */
+  resolveRepo: (name, rule)=>{
+    const settings=gitSettings();
+    const reg=(settings.gitInstalls||[]).find((r)=>r.name===name);
+    const url=String(reg?.url||rule?.url||'').trim();
+    if(!url) return null;
+    const parsed=parseRepoUrl(url);
+    return { url, ref:reg?.ref||'', account: parsed.ok ? accountForRepo(parsed) : null };
+  },
+  /* 契约：`fetchVersion({ name, rule, knownSha, etag, repo })`。
+     省流：带上 knownSha / etag，命中 304 时调度器既不解析也不更新。 */
+  fetchVersion: async ({ name, rule, knownSha, etag, repo })=>{
+    const remoteUrl=String(repo?.url||rule?.url||'').trim();
+    if(!remoteUrl) return { ok:false, reason:'no-url' };
+    const parsed=parseRepoUrl(remoteUrl);
+    if(!parsed.ok) return { ok:false, reason:'parse' };
+    const res=await gitRemote().remoteManifest(parsed, repo?.ref||'',
+      repo?.account || accountForRepo(parsed), { knownSha: knownSha||'', etag: etag||'' });
+    if(!res.ok){
+      return { ok:false, reason:res.reason, retryAfterMs:res.retryAfterMs, rateLimitResetMs:res.rateLimitResetMs };
+    }
+    if(res.notModified) return { ok:true, notModified:true, sha:res.sha, etag:res.etag };
+    let version='';
+    try { version=String(JSON.parse(res.text).version||''); } catch { return { ok:false, reason:'json' }; }
+    /* 本地版本一并回传：调度器据此判定「远端未更高」，避免无谓更新。 */
+    const localVersion=await fetchLocalManifestVersion(name);
+    return { ok:true, version, localVersion, sha:res.sha, etag:res.etag };
+  },
+  /* 契约：`applyUpdate(ctx)`，ctx = { name, rule, remoteVersion, localVersion, repo, sha, etag }。
+     返回 `{ ok }`，调度器据此清零退避或继续退避。 */
+  applyUpdate: async (ctx)=>{
+    const name=String(ctx?.name||ctx?.rule?.name||'');
+    if(!name) return { ok:false };
+    const s=gitSettings();
+    const reg=(s.gitInstalls||[]).find((r)=>r.name===name);
+    const ok=await updateInstalledExtension(name, {
+      ref:reg?.ref||'', url:reg?.url||ctx?.repo?.url||ctx?.rule?.url||'',
+    });
+    return { ok:!!ok };
+  },
+  notify: (ctx)=>{
+    const name=String(ctx?.name||ctx?.rule?.name||'');
+    nativeToast(t('extmgr.devFound',{
+      name, from:String(ctx?.localVersion||''), to:String(ctx?.remoteVersion||''),
+    }), { onclick:()=>{ toast(t('extmgr.devCancelled')); } });
+  },
+  onState: ()=>{
+    /* 演示模式只读不写：旧行为如此，保持。 */
+    if(state.tutorialMode) return;
+  },
+});
 function scheduleAutoUpdates(){
-  if(autoUpdateTimer){ clearTimeout(autoUpdateTimer); autoUpdateTimer=0; }
   if(state.tutorialMode) return;
-  const settings=loadSettings();
-  const policy=updatePolicyOf(settings);
-  const rules=settings.gitAutoUpdateRules||{};
-  const now=Date.now();
-  let nextAt=Infinity;
-  for(const [name,rule] of Object.entries(rules)){
-    if(!rule) continue;
-    const delaySec=effectiveAutoDelaySec(name,rule,policy);
-    const last=autoUpdateLastAt.get(name)||0;
-    nextAt=Math.min(nextAt, last+delaySec*1000);
-  }
-  if(!Number.isFinite(nextAt)) return;
-  const wait=Math.max(policy.min*1000, nextAt-now);
-  autoUpdateTimer=setTimeout(()=>{ autoUpdateTimer=0; void runAutoUpdateTick(); }, wait);
+  /* 总开关关闭 ⇒ 明确 `stop()`（停表 + 清态），不留空转定时器；
+     打开或首次 ⇒ `start()`（幂等：已在跑时只补 nextAt，不踩回已排时刻）。 */
+  if(!loadSettings().extAutoToolsOn){ autoUpdate.stop(); return; }
+  autoUpdate.start();
 }
 async function runAutoUpdateTick(){
-  const settings=gitSettings();
-  const policy=updatePolicyOf(settings);
-  const rules=settings.gitAutoUpdateRules||{};
-  const now=Date.now();
-  for(const [name,rule] of Object.entries(rules)){
-    if(!rule) continue;
-    const delaySec=effectiveAutoDelaySec(name,rule,policy);
-    const last=autoUpdateLastAt.get(name)||0;
-    if(now-last < delaySec*1000) continue;
-    autoUpdateLastAt.set(name, now);
-    const reg=(settings.gitInstalls||[]).find((r)=>r.name===name);
-    const remoteUrl=String(reg?.url||rule.url||'').trim();
-    if(!remoteUrl) continue;
-    const parsed=parseRepoUrl(remoteUrl);
-    if(!parsed.ok){ autoUpdateFailures.set(name,(autoUpdateFailures.get(name)||0)+1); continue; }
-    const acc=accountForRepo(parsed);
-    const localVersion=await fetchLocalManifestVersion(name);
-    if(!localVersion){ autoUpdateFailures.set(name,(autoUpdateFailures.get(name)||0)+1); continue; }
-    const res=await gitRemote().remoteManifest(parsed, reg?.ref||'', acc);
-    if(!res.ok){ autoUpdateFailures.set(name,(autoUpdateFailures.get(name)||0)+1); continue; }
-    let remoteVersion='';
-    try { remoteVersion=String(JSON.parse(res.text).version||''); }
-    catch { autoUpdateFailures.set(name,(autoUpdateFailures.get(name)||0)+1); continue; }
-    if(!remoteVersion || compareVersions(remoteVersion, localVersion)<=0){
-      autoUpdateFailures.set(name,0);
-      continue;
-    }
-    const runUpdate=async()=>{
-      const ok=await updateInstalledExtension(name,{ref:reg?.ref||'', url:remoteUrl});
-      autoUpdateFailures.set(name, ok ? 0 : (autoUpdateFailures.get(name)||0)+1);
-    };
-    if(rule.mode==='auto'){ await runUpdate(); continue; }
-    let cancelled=false;
-    nativeToast(t('extmgr.devFound',{name,from:localVersion,to:remoteVersion}), {
-      onclick:()=>{ cancelled=true; toast(t('extmgr.devCancelled')); },
-    });
-    /* 提醒等待时长同样来自设置；不超过本轮间隔。 */
-    const waitSec=Math.max(1, Math.min(policy.notifyTimeoutSec, rule.intervalSec));
-    await new Promise((resolve)=>setTimeout(resolve, waitSec*1000));
-    if(!cancelled) await runUpdate();
-    else autoUpdateFailures.set(name,0);
-  }
-  scheduleAutoUpdates();
+  await autoUpdate.tick();
+}
+/** 规则被重置（删除/改名/关自动更新）时重排定时：调度器按设置快照重算，
+ *  已删除的规则不再出现在 `gitAutoUpdateRules` 里，自然不再被调度
+ *  （不额外侵入 scheduler 的内部状态）。 */
+function resetAutoUpdateRule(){
+  autoUpdate.schedule();
 }
 /** 格式化远端仓库展示：repo 即插件名，作者跟在后面；无远端时回退本地目录名，绝不截断。 */
 function formatExtRemoteUrlHtml(rawUrl, fallbackName = ''){
@@ -4423,7 +4783,7 @@ function serverPluginBlockHtml(){
     +(state.extServerEnabled===false?'<span class="ext-flag-warn">'+t('extmgr.serverDisabled')+'</span>':'');
   let inner;
   if(state.extServerError){
-    inner='<div class="ext-note ext-server-note">'+t('extmgr.serverUnavailable',{reason:state.extServerError})+'</div>';
+    inner='<div class="ext-note ext-server-note">'+escapeHtml(t('extmgr.serverUnavailable',{reason:state.extServerError}))+'</div>';
   } else if(state.extServerPlugins===null){
     inner='<div class="ext-note ext-server-note">'+t('extmgr.serverLoading')+'</div>';
   } else {
@@ -4580,9 +4940,11 @@ function saveUpdateRule(name, mode, intervalSec, extra = {}){
     if(extra.url) rules[name].url=String(extra.url);
     if(extra.global) rules[name].global=!!extra.global;
   }
-  /* 用户手动改规则即清零失败计数（退避只惩罚自动失败，不惩罚人工操作）。 */
-  autoUpdateFailures.delete(name);
+  /* 用户手动改规则即清零失败计数与省流缓存（退避只惩罚自动失败，不惩罚人工操作）。 */
+  resetAutoUpdateRule();
   persistDev({ gitAutoUpdateRules:rules });
+  /* 规则变化立刻重排定时（关总开关时 schedule() 首行就停表，不会留下空转定时器）。 */
+  scheduleAutoUpdates();
 }
 /** 解析自动更新要用的远端地址：优先安装登记，其次宿主 .git 的 origin。 */
 async function resolveUpdateRepo(name){
@@ -4853,20 +5215,20 @@ function batchPackWithConfirm(names){
         const name=parent.dataset.packname;
         const mode=currentModes[name];
         parent.querySelectorAll('.seg-btn').forEach((b)=>b.classList.toggle('active', b.dataset.mode===mode));
-      });
+       });
     };
     dialogRoot.querySelector('#pack-rec-btn')?.addEventListener('click',()=>{
       analysis.forEach((a)=>{ currentModes[a.name]=a.recMode; });
       updateRows();
-    });
+     });
     dialogRoot.querySelector('#pack-all-full')?.addEventListener('click',()=>{
       analysis.forEach((a)=>{ currentModes[a.name]='full'; });
       updateRows();
-    });
+     });
     dialogRoot.querySelector('#pack-all-manifest')?.addEventListener('click',()=>{
       analysis.forEach((a)=>{ currentModes[a.name]='manifest'; });
       updateRows();
-    });
+     });
     dialogRoot.querySelectorAll('.pack-seg-toggle .seg-btn').forEach((btn)=>{
       btn.addEventListener('click',()=>{
         const parent=btn.closest('.pack-seg-toggle');
@@ -4876,7 +5238,7 @@ function batchPackWithConfirm(names){
           currentModes[name]=mode;
           parent.querySelectorAll('.seg-btn').forEach((b)=>b.classList.toggle('active', b.dataset.mode===mode));
         }
-      });
+       });
     });
   };
 
@@ -4893,8 +5255,13 @@ function batchPackWithConfirm(names){
   );
 
   setTimeout(()=>{
-    const dialog=document.querySelector('.dialogue_popup, .popup, #view-settings, .modal-dialog') || document.body;
-    bindEvents(dialog);
+    /* 本仓没有 `.modal-dialog` / `.dialogue_popup` 这类宿主类名，`#view-settings` 也不是模态；
+       旧选择器恒为 null，事件被绑到 `document.body` 上——等于整页监听，且每开一次批量打包就多绑一份。
+       真实模态根是 `#confirm-dialog`（`<dialog>`）与 `#st-converter-modal-overlay`。 */
+    const dialog=document.getElementById('confirm-dialog')
+      || document.getElementById('st-converter-modal-overlay')
+      || document.getElementById('lan-scan');
+    if(dialog) bindEvents(dialog);
   }, 60);
 }
 /** 宿主已装扩展的稳定记录（名字 / 版本 / 来源），排序与持久化都基于它。 */
@@ -5022,7 +5389,7 @@ function packageExtensionItems(pkg){
       kind: 'manifest',
       url: String(m.url || m.link || m.homePage || m.homepage || ''),
       entry: m,
-    });
+     });
   }
   let rawExts = Array.isArray(pkg.extensions) ? pkg.extensions : [];
   if(!rawExts.length){
@@ -5061,7 +5428,7 @@ function packageExtensionItems(pkg){
         entry: e,
         mb: e.mb || 0,
         files: e.files || 0,
-      });
+       });
     }
   }
   return items;
@@ -5155,7 +5522,9 @@ async function renderExtInstalled(body){
     || null;
   if(!isHost && selectedPkg){
     state.extSelectedPackageId = selectedPkg.id;
-    if(!(state.activePkgs && state.activePkgs.size===1 && state.activePkgs.has(selectedPkg.id))){
+    /* 只在完全没框选时才补选：多选状态下不要再把 activePkgs 压回单个
+       （否则从图表切到扩展管理再切回，2–4 图并排会被无声清成 1 图）。 */
+    if(!(state.activePkgs && state.activePkgs.size && state.activePkgs.has(selectedPkg.id))){
       state.activePkgs = new Set([selectedPkg.id]);
       syncSourceToActive();
     }
@@ -5448,7 +5817,7 @@ async function renderExtInstalled(body){
       e.stopPropagation();
       try { await navigator.clipboard.writeText(el.dataset.copyurl||''); toast(t('lan.copied')); }
       catch { toast(t('toast.copyFailed')); }
-    });
+     });
   }
   body.querySelector('#extmgr-check-updates')?.addEventListener('click',()=>{ void checkExtUpdates(); });
   body.querySelector('#extmgr-refresh-installed')?.addEventListener('click',()=>{ state.extInstalled=null; state.extUpdate=null; state.extUpdateFail={}; renderExtensionView(); });
@@ -5472,18 +5841,18 @@ async function renderExtInstalled(body){
         dragName=row.dataset.extrow;
         row.classList.add('is-dragging');
         try { e.dataTransfer.setData('text/plain', dragName); e.dataTransfer.effectAllowed='move'; } catch { /* 忽略 */ }
-      });
+       });
       row.addEventListener('dragend',()=>{ row.classList.remove('is-dragging'); dragName=''; });
       row.addEventListener('dragover',(e)=>{
         if(!dragName) return;
         e.preventDefault();
         try { e.dataTransfer.dropEffect='move'; } catch { /* 忽略 */ }
-      });
+       });
       row.addEventListener('drop',(e)=>{
         if(!dragName) return;
         e.preventDefault();
         reorderInstalled(dragName, row.dataset.extrow);
-      });
+       });
     });
   }
 
@@ -5496,7 +5865,7 @@ async function renderExtInstalled(body){
       if(!name) return;
       state.gitViz.name=name;
       body.querySelectorAll('.ext-ext-row').forEach((r)=>r.classList.toggle('is-active', r.dataset.extrow===name));
-    });
+     });
   });
 
   /* 版本号点击：打开 Git 可视化（移动端同时展开数据包抽屉并滚到 Git 面板）。 */
@@ -5505,7 +5874,7 @@ async function renderExtInstalled(body){
       e.stopPropagation();
       const name=el.dataset.gitopen;
       if(name) openGitVizFor(name);
-    });
+     });
   });
 
   refreshInstallArea();
@@ -5553,7 +5922,7 @@ async function renderExtInstalled(body){
       if(btn.hasAttribute('data-extall')) box.checked=true;
       else if(btn.hasAttribute('data-extinvert')) box.checked=!box.checked;
       else box.checked=false;
-    });
+     });
     selCount();
   }));
 
@@ -5618,7 +5987,7 @@ async function renderExtInstalled(body){
           void pruneSelectedFromPackage(state.extSelectedPackageId, [name], { keepManifest:true });
         }},
       ]);
-    });
+     });
   });
 
   /* 扫描包内扩展动作 */
@@ -5731,13 +6100,14 @@ function extScopeNotesHtml(pkgs){
   }
   if(!shadowed.size && !builtin.size) return '';
   let html='<div class="ext-scope-notes">';
+  /* 扩展名来自包内清单（用户可控）：拼进 HTML 前必须转义，否则可注入标签。 */
   if(shadowed.size){
-    html+='<div class="ext-scope-note is-warn"><b>'+t('extmgr.scopeShadowedTitle',{n:shadowed.size})+'</b>'
-      +'<span>'+t('extmgr.scopeShadowedHint',{list:[...shadowed].sort().join(', ')})+'</span></div>';
+    html+='<div class="ext-scope-note is-warn"><b>'+escapeHtml(t('extmgr.scopeShadowedTitle',{n:shadowed.size}))+'</b>'
+      +'<span>'+escapeHtml(t('extmgr.scopeShadowedHint',{list:[...shadowed].sort().join(', ')}))+'</span></div>';
   }
   if(builtin.size){
-    html+='<div class="ext-scope-note"><b>'+t('extmgr.scopeBuiltinTitle',{n:builtin.size})+'</b>'
-      +'<span>'+t('extmgr.scopeBuiltinHint',{list:[...builtin].sort().join(', ')})+'</span></div>';
+    html+='<div class="ext-scope-note"><b>'+escapeHtml(t('extmgr.scopeBuiltinTitle',{n:builtin.size}))+'</b>'
+      +'<span>'+escapeHtml(t('extmgr.scopeBuiltinHint',{list:[...builtin].sort().join(', ')}))+'</span></div>';
   }
   return html+'</div>';
 }
@@ -5810,7 +6180,7 @@ function renderExtPack(body){
       unit.leaves.forEach((n)=>setChecked(n,scope,el.checked));
       renderChart();
       renderExtensionView();
-    });
+     });
   });
   body.querySelectorAll('[data-packall],[data-packnone]').forEach((btn)=>{
     btn.addEventListener('click',()=>{
@@ -5824,7 +6194,7 @@ function renderExtPack(body){
       units.forEach((u)=>u.leaves.forEach((n)=>setChecked(n,scope,val)));
       renderChart();
       renderExtensionView();
-    });
+     });
   });
   body.querySelectorAll('[data-packgit]').forEach((sel)=>{
     sel.addEventListener('change',()=>{
@@ -5833,7 +6203,7 @@ function renderExtPack(body){
         ? sel.value : GIT_MODES.KEEP;
       renderChart();
       renderExtensionView();
-    });
+     });
   });
 }
 function renderExtensionView(){
@@ -5876,6 +6246,8 @@ function renderExtensionView(){
 
 function renderTransfer(){
   if(state.lan?.scanning && state.transfer?.tab!=='lan') finishLanScan();
+  /* 备份计划卡随传输视图一起重绘（计划增删改后由调用方 refreshBackupPlans 再触发）。 */
+  if(state.transfer.open) renderBackupPlans();
   document.querySelectorAll('[data-transfer-tab]').forEach(b=>{
     const on=b.dataset.transferTab===state.transfer.tab;
     b.classList.toggle('active',on);
@@ -6009,14 +6381,16 @@ function renderLan(){
   const rp=document.getElementById('lan-recv-phase'); if(rp) rp.textContent=L.recv.phase||t('action.waiting');
   const rd=document.getElementById('lan-recv-detail'); if(rd) rd.textContent=L.recv.detail||'';
   setLanBar('lan-recv-bar','lan-recv-pct',L.recv.pct);
-  /* 全屏扫码 overlay：扫描中显示，结束隐藏。识别框三态由 onDetect 直接更新，不走整页重绘。 */
+  /* 全屏扫码 overlay：扫描中或兜底中显示，结束隐藏。
+     识别框三态由控制器直接更新；这里**不覆盖** fallback/error 的可见性，
+     否则整页重绘会把「拍照/选图」兜底按钮重新藏掉（线上就是这么闪退的）。 */
   const scanBox=document.getElementById('lan-scan'); if(scanBox) scanBox.hidden=!L.scanning;
   if(!L.scanning){
     const st=document.getElementById('lan-scan-status');
     if(st){ st.dataset.state='idle'; st.textContent=t('qr.scanIdle'); }
+    const fb=document.getElementById('lan-scan-fallback'); if(fb) fb.hidden=true;
+    const err=document.getElementById('lan-scan-error'); if(err){ err.hidden=true; err.textContent=''; }
   }
-  const err=document.getElementById('lan-scan-error');
-  if(err){ err.hidden=!L.scanError; err.textContent=L.scanError||''; }
 }
 
 /* ── 连续任务队列（生成 / 拉取 / 恢复 / 云端 / 下载 / 复制 / 导入共用） ── */
@@ -6050,6 +6424,128 @@ function taskActionsHtml(item){
     +(ctl.down?'<button type="button" class="tree-mini" data-lqact="down" data-lqid="'+id+'" title="'+t('taskq.down')+'">↓</button>':'')
     +(ctl.remove?'<button type="button" class="tree-mini" data-lqact="remove" data-lqid="'+id+'" title="'+t('taskq.remove')+'">×</button>':'');
 }
+/**
+ * 失败三联引导：`?` 帮助 / 文档站 / 看日志。
+ *
+ * 用户 2026-12-07 明令：**任何不成功、报错的场景都必须三向可达**，
+ * 不许只给一句「失败」。三条入口的分工：
+ *  - `?`：本机离线帮助（KB 派生，零网络依赖）；
+ *  - 文档：已部署文档站对应页（URL 全部由 `docsPageUrl()` 动态拼，禁止硬编码）；
+ *  - 日志：一键展开日志面板并按 correlationId 定位到那一条。
+ *
+ * @param {{helpTopic?:string, docSlug?:string, correlationId?:string, target?:string}} opts
+ * @returns {string} 已转义的按钮组 HTML（无可用入口时返回空串）
+ */
+function failureGuideHtml(opts = {}) {
+  const topic = String(opts.helpTopic || '').trim();
+  const slug = String(opts.docSlug || '').trim();
+  const corr = String(opts.correlationId || '').trim();
+  const target = String(opts.target || 'row').trim();
+  const data = ' data-fguide-target="' + escapeHtml(target) + '"'
+    + (corr ? ' data-fguide-corr="' + escapeHtml(corr) + '"' : '');
+  const buttons = [];
+  const helpLabel = tt('guide.help', 'log.help');
+  const docsLabel = tt('guide.docs', 'header.docs');
+  const logLabel = tt('guide.log', 'extmgr.openLog');
+  if (topic) {
+    buttons.push('<button type="button" class="fguide-btn" data-fguide="help" data-fguide-topic="'
+      + escapeHtml(topic) + '"' + data + ' aria-label="' + escapeHtml(helpLabel) + '" title="'
+      + escapeHtml(helpLabel) + '">?</button>');
+  }
+  if (slug) {
+    /* 先解析再决定是否出按钮：坐标/基址都取不到时（离线且无默认仓）
+       宁可少一个入口，也不给一个点了跳到空白页的「文档」按钮。 */
+    const href = resolveGuideDocsUrl(slug);
+    if (isSafeHttpUrl(href)) {
+      buttons.push('<button type="button" class="fguide-btn" data-fguide="docs" data-fguide-slug="'
+        + escapeHtml(slug) + '"' + data + ' title="' + escapeHtml(docsLabel) + '">' + escapeHtml(docsLabel) + '</button>');
+    }
+  }
+  buttons.push('<button type="button" class="fguide-btn" data-fguide="log"' + data
+    + ' title="' + escapeHtml(logLabel) + '">' + escapeHtml(logLabel) + '</button>');
+  return '<div class="fguide" role="group" aria-label="'
+    + escapeHtml(tt('guide.title', 'log.help')) + '">' + buttons.join('') + '</div>';
+}
+
+/** 复制按钮：把一份完整诊断文本写进剪贴板（失败如实提示，不静默）。 */
+async function copyDiagnostic(text) {
+  const content = String(text || '');
+  if (!content) { toast(t('toast.copyFailed')); return false; }
+  if (!navigator.clipboard || typeof navigator.clipboard.writeText !== 'function') {
+    toast(t('toast.copyFailed'));
+    return false;
+  }
+  try {
+    await navigator.clipboard.writeText(content);
+    toast(t('toast.diagCopied'));
+    return true;
+  } catch {
+    toast(t('toast.copyFailed'));
+    return false;
+  }
+}
+
+/**
+ * 失败详情块：结构化诊断（阶段 / 错误码 / 关联 ID / 原因 / 建议 / 出错条目 / 原始明细）
+ * 直显在队列条目里，并给出「复制完整诊断」与三联引导。
+ *
+ * 用户 2026-12-05 明令：失败不许只剩「转换失败，详见日志」。
+ * 字段由 `index.js` 的 `diagnoseJobError()` 写入
+ * `job.errorStage/errorCode/errorReason/errorHint/errorEntry/errorDetail`，
+ * 经 `queueSnapshot()` 整体透传；老 job（无结构化字段）退化为单行 `item.error`，不留空白。
+ *
+ * @param {object} item 队列条目快照
+ * @returns {string}
+ */
+function taskErrorBoxHtml(item){
+  if(String(item.status||'')!=='failed') return '';
+  const reason=String(item.errorReason||item.error||'').trim();
+  const hint=String(item.errorHint||'').trim();
+  const stage=String(item.errorStage||'').trim();
+  const entry=String(item.errorEntry||'').trim();
+  const code=String(item.errorCode||'').trim();
+  const corr=String(item.correlationId||'').trim();
+  const rawDetail=String(item.errorDetail||'').trim();
+  if(!reason && !hint && !stage && !entry && !code) return '';
+  /* 类名与 style.css 的 `.lqe-row / .lqe-k / .lqe-v / .lqe-hint` 逐字对齐：
+     此前视图输出 `.lq-error-line/.lq-error-*`，CSS 里没有任何对应规则，失败详情完全没有排版。 */
+  const line=(key,cls,value)=>'<div class="lqe-row '+cls+'"><span class="lqe-k">'+escapeHtml(t(key))+'</span><b class="lqe-v">'+escapeHtml(value)+'</b></div>';
+  /* 「复制完整诊断」= 用户报障时要贴的那一份。字段顺序固定，便于他人按行读取；
+     原始明细只在存在时追加，且已由 core 的 `scrubDetailKeys`/`redact` 处理过凭据键名。 */
+  const diagText=[
+    '[ST-pack-transfer] '+tt('taskq.failTitle','taskq.failReason'),
+    tt('taskq.failLabel','taskq.type')+' '+(item.label||''),
+    tt('taskq.failStage','taskq.failStage')+' '+stage,
+    tt('taskq.failCode','taskq.failStage')+' '+code,
+    tt('taskq.failCorrelationId','taskq.detail')+' '+corr,
+    tt('taskq.failReason','taskq.failReason')+' '+reason,
+    tt('taskq.failEntry','taskq.failEntry')+' '+entry,
+    tt('taskq.failHint','taskq.failHint')+' '+hint,
+    tt('taskq.failDetail','taskq.detail')+' '+rawDetail,
+  ].filter((row)=>row.replace(/^\S+\s*$/,'').trim().length>0).join('\n');
+  const copyLabel = tt('taskq.copyDiag','issue.copy');
+  return '<div class="lq-error-box" data-lqerror="'+escapeHtml(code||'unknown')+'"'
+      +(corr?' data-lqcorr="'+escapeHtml(corr)+'"':'')+'>'
+    +(stage?line('taskq.failStage','lqe-stage',stage):'')
+    +(code?line(tt('taskq.failCode','taskq.failStage'),'lqe-code',code):'')
+    +(corr?line(tt('taskq.failCorrelationId','taskq.detail'),'lqe-corr',corr):'')
+    +(reason||hint?line('taskq.failReason','lqe-reason',reason||t('taskq.failUnknown')):'')
+    +(entry?line('taskq.failEntry','lqe-entry',entry):'')
+    +(hint?line('taskq.failHint','lqe-hint',hint):'')
+    +(rawDetail?line(tt('taskq.failDetail','taskq.detail'),'lqe-detail',rawDetail):'')
+    +'<div class="lqe-acts">'
+      +'<button type="button" class="fguide-btn" data-lqcopy="'+escapeHtml(String(item.id||''))+'"'
+        +' title="'+escapeHtml(copyLabel)+'">'+escapeHtml(copyLabel)+'</button>'
+      +failureGuideHtml({
+        helpTopic: String(item.errorHelpTopic||'log'),
+        docSlug: String(item.errorDocSlug||'queue-and-logs'),
+        correlationId: corr,
+        target: 'row',
+      })
+      +'<span class="lqe-raw" hidden>'+escapeHtml(diagText)+'</span>'
+    +'</div>'
+  +'</div>';
+}
 function taskDetailHtml(item){
   const rows=[];
   const add=(k,v)=>{ if(v) rows.push('<span>'+escapeHtml(k)+'</span><b>'+escapeHtml(v)+'</b>'); };
@@ -6059,10 +6555,13 @@ function taskDetailHtml(item){
   add(t('taskq.finishedAt'),taskClock(item.finishedAt));
   add(t('taskq.elapsed'),taskElapsed(item));
   add(t('taskq.progress'),(Math.max(0,Math.min(100,Math.round(Number(item.pct)||0)))+'%'));
-  if(item.error) add(t('taskq.error'),String(item.error));
+  /* 结构化诊断已含原因，避免同一句话在详情里重复两遍。 */
+  const hasDiag=!!(item.errorReason||item.errorStage||item.errorHint||item.errorEntry);
+  if(item.error && !hasDiag) add(t('taskq.error'),String(item.error));
   if(item.detail) add(t('taskq.detail'),String(item.detail));
   const acts=taskActionsHtml(item);
-  return '<div class="lq-detail-grid">'+(rows.join('') || '<span>'+t('taskq.noDetail')+'</span><b></b>')+'</div>'
+  return taskErrorBoxHtml(item)
+    +'<div class="lq-detail-grid">'+(rows.join('') || '<span>'+t('taskq.noDetail')+'</span><b></b>')+'</div>'
     +(acts?'<div class="lq-detail-acts">'+acts+'</div>':'');
 }
 function queueRowHtml(item){
@@ -6086,6 +6585,15 @@ function renderLogQueue(items){
   const host=document.getElementById('lq-list');
   if(!host) return;
   const list=Array.isArray(items)?items:[];
+  /* 失败条目默认展开：用户必须直接看到「失败在哪一步 / 为什么 / 下一步做什么」，
+     不许再让用户自己点开猜。已手动收起过的 id 记在 logQueueCollapsed，不反复弹开。 */
+  list.forEach((item)=>{
+    const id=String(item?.id||'');
+    if(!id) return;
+    if(String(item.status||'')==='failed'){
+      if(!state.logQueueCollapsed.has(id)) state.logQueueOpen.add(id);
+    }
+  });
   const count=document.getElementById('lq-count');
   if(count) count.textContent=t('taskq.count',{n:list.length});
   host.innerHTML=list.map((item)=>queueRowHtml(item)).join('')
@@ -6097,6 +6605,60 @@ function renderTaskQueue(items){
   /* 任务队列只存在于日志面板内（半展开或全展开的队列页签），不再有独立区块。 */
   renderLogQueue(list);
 }
+
+/**
+ * 反馈渠道快照：由根控制器（`setFeedbackChannels`）从 core 的
+ * `resolveFeedbackChannels()` 注入。UI 层**绝不硬编码** Discord / GitHub 地址。
+ */
+let feedbackChannels = { channels: [], recommended: '', provenance: 'unset' };
+
+/**
+ * 渲染日志面板底部的「导出脱敏日志 + 双反馈出口」。
+ *
+ * 用户 2026-12-07 明令三条：
+ * 1. 必须先引导「导出脱敏日志」再去反馈（凭据 / 绝对路径 / 角色卡不得外泄）；
+ * 2. 社区渠道（类脑扩展发布帖）必须来自配置真源，禁止硬编码；
+ * 3. 必须明确「推荐优先在 GitHub 走设置里的标准 Issue 流程」。
+ */
+function renderLogFeedback(){
+  const host=document.getElementById('log-feedback-channels');
+  if(!host) return;
+  const list=Array.isArray(feedbackChannels.channels)?feedbackChannels.channels:[];
+  const rows=[];
+  /* 推荐项由 core 解析器给出（`recommended` 只在该渠道真的可用时非 null），
+     文案按 `labelKey` 取——渠道对象里没有 `.label` 字段，不臆造。 */
+  if(feedbackChannels.recommended && feedbackChannels.recommended.url){
+    const rec=feedbackChannels.recommended;
+    const recLabel=hasKey(rec.labelKey)?t(rec.labelKey):tt('log.feedbackIssue','issue.submit');
+    rows.push('<span class="lf-rec">'+escapeHtml(tt('log.feedbackRecommended','issue.privacyWarning'))+'</span>'
+      +'<a class="fguide-btn lf-link" href="'+escapeHtml(String(rec.url))+'"'
+      +' target="_blank" rel="noopener noreferrer" data-fbchannel="'+escapeHtml(String(rec.id||''))+'"'
+      +' title="'+escapeHtml(hasKey(rec.summaryKey)?t(rec.summaryKey):'')+'">'
+      +escapeHtml(recLabel)+'</a>');
+  }
+  for(const ch of list){
+    const url=String(ch?.url||'');
+    /* 只渲染解析器给出、且为绝对 http(s) 的地址：
+       `url` 为空串表示该渠道当前不可用（解析器明确约定），UI 必须隐藏。 */
+    if(!isSafeHttpUrl(url)) continue;
+    if(feedbackChannels.recommended && ch.id===feedbackChannels.recommended.id) continue;
+    const label=hasKey(ch?.labelKey)?t(ch.labelKey):'';
+    if(!label) continue;
+    rows.push('<a class="fguide-btn lf-link" href="'+escapeHtml(url)+'" target="_blank" rel="noopener noreferrer"'
+      +' title="'+escapeHtml(hasKey(ch?.summaryKey)?t(ch.summaryKey):'')+'" data-fbchannel="'+escapeHtml(String(ch?.id||''))+'">'
+      +escapeHtml(label)+'</a>');
+  }
+  /* GitHub Issue 标准流程入口：无论渠道解析结果如何都必须给出，
+     它是用户明令的「推荐优先」路径（跳设置页问题报告区块，不拼接 Issue URL）。 */
+  rows.push('<button type="button" class="fguide-btn" id="log-feedback-issue">'
+    +escapeHtml(tt('log.feedbackIssue','issue.submit'))+'</button>');
+  if(rows.length===1 && !feedbackChannels.available){
+    /* 除 Issue 入口外零可用渠道：如实说明「未提供」，不假装有社区渠道。 */
+    host.innerHTML='<span class="lf-note">'+escapeHtml(tt('log.feedbackNoChannel','issue.unavailable'))+'</span>'+rows.join('');
+    return;
+  }
+  host.innerHTML=rows.join('');
+}
 function renderLogTab(){
   const tab=state.logTab==='queue'?'queue':'log';
   document.querySelectorAll('#log-tabs [data-logtab]').forEach((b)=>{
@@ -6107,6 +6669,10 @@ function renderLogTab(){
   if(logPane) logPane.hidden=tab!=='log';
   if(queuePane) queuePane.hidden=tab!=='queue';
   if(tab==='queue') renderLogQueue(state.taskQueueItems);
+  /* 反馈页脚只属于「日志」页签：放在队列页签会让人以为导出的是队列。 */
+  const feedback=document.getElementById('log-feedback');
+  if(feedback) feedback.hidden=tab!=='log';
+  if(tab!=='queue') renderLogFeedback();
 }
 
 /* ── 云端包仓库（S3 兼容；凭据默认只存本机浏览器，不可用时如实降级） ── */
@@ -6242,7 +6808,7 @@ function cloudClient() {
       config: cfg,
       fetchImpl: (url, init) => fetch(url, init),
       proxyUrl: gitSettings().netProxyUrl || '',
-    });
+     });
     return {
       ready: dav.ready,
       ensureCollection: (path) => dav.ensureCollection(path),
@@ -6432,7 +6998,7 @@ async function testWebdavConnection(){
       config: cfg,
       fetchImpl: (url, init) => fetch(url, init),
       proxyUrl: gitSettings().netProxyUrl || '',
-    });
+     });
     res = await dav.selfTest({ prefix: cfg.prefix || '' });
   } catch (err) {
     res = { ok: false, steps: [], failedStep: 'client', code: String(err?.message || err) };
@@ -6502,7 +7068,7 @@ async function cloudRefresh() {
         entryCount: parsed?.entryCount ?? null,
         encrypted: Boolean(parsed?.encrypted),
         lastModified: item.lastModified,
-      });
+       });
       continue;
     }
     packs.set(item.key, { key: item.key, size: item.size, lastModified: item.lastModified });
@@ -6524,7 +7090,7 @@ async function cloudRefresh() {
           entries: snapshot.entries,
           size: snapshot.size,
           lastModified: snapshot.createdAt || entry.updatedAt || '',
-        });
+         });
       }
     }
   }
@@ -6580,7 +7146,7 @@ async function cloudDownload(key) {
       C.status = t('cloud.downloadingChunk', {
         done: (Number(progress.downloadedBytes) / 1048576).toFixed(1),
         total: (Number(progress.totalBytes) / 1048576).toFixed(1),
-      });
+       });
       const total = Number(progress.totalBytes) || 0;
       if (total > 0) act?.update(Math.round((Number(progress.downloadedBytes) / total) * 100));
       renderCloud();
@@ -6594,8 +7160,20 @@ async function cloudDownload(key) {
     renderCloud();
     return;
   }
+  /* 大包（> inlineBytesMax，默认 64 MiB）时 `runner.download()` 不再整包驻留 Uint8Array（移动端 OOM 根因），
+     改为返回 `{ ok, blob, oversized:true, size, verified }`。这里按需从 blob 取字节；
+     小包行为不变（`res.bytes` 仍然存在）。 */
   let bytes = res.bytes;
+  if (!bytes && res.blob) bytes = new Uint8Array(await res.blob.arrayBuffer());
   let name = String(key).split('/').pop() || 'pack.zip';
+  /* 既没有内联字节也没有 blob：不能继续——`new Blob([undefined])` 会生成一个内容为
+     "undefined" 的坏 zip，用户下载后才发现不可用（静默失败）。显式报错并落状态。 */
+  if (!bytes && !res.blob) {
+    C.status = cloudErrorText('empty-download');
+    act?.fail('empty-download');
+    renderCloud();
+    return;
+  }
   if (isEncrypted(bytes)) {
     if (!cfg.passphrase) {
       C.status = t('cloud.needPassphrase');
@@ -6668,7 +7246,7 @@ async function cloudRestoreSnapshot(key) {
         act?.update(Math.round((Number(progress.done) / total) * 100));
         renderCloud();
       },
-    });
+     });
   } catch (error) {
     result = { ok: false, code: String(error?.message || error) };
   }
@@ -6768,6 +7346,75 @@ let lanScanToken=0;          // 每次开始/结束自增，取消后延迟回�
 let lanScanHitPending=false; // 已命中本工具码、等待高亮后跳出，避免重复触发
 let lanScanAbortCtrl=null;   // 扫码 AbortController，关闭时立即中止流获取与检测
 
+/* 扫码状态机委托给 `lan-scan-controller.js`（2026-12-05）：
+   相机不可用（HTTP 局域网 / 权限拒绝 / 无摄像头 / 被占用）不再静默关层，
+   统一落 fallback 并保留「拍照 / 相册选图」离线解码通道。视图只做两件事：
+   1) 把控制器状态投影到 `state.lan.scan*`；2) 把命中码按 kind 分流到动作。 */
+let lanScanCtl=null;
+function lanScanEls(){
+  return {
+    root:document.getElementById('lan-scan'),
+    video:document.getElementById('lan-scan-video'),
+    canvas:document.getElementById('lan-scan-canvas'),
+    status:document.getElementById('lan-scan-status'),
+    error:document.getElementById('lan-scan-error'),
+    fallback:document.getElementById('lan-scan-fallback'),
+    pickBtn:document.getElementById('lan-scan-pick-btn'),
+    fileInput:document.getElementById('lan-scan-file'),
+  };
+}
+/** 控制器单例：元素每次重新取（视图重渲染后节点会换），回调只走 actions。 */
+function lanScanController(){
+  if(lanScanCtl) return lanScanCtl.bind(lanScanEls());
+  lanScanCtl=createLanScanController({
+    els:lanScanEls(),
+    /* 用视图传入的 qr 适配器：独立 Web / 宿主扩展 / 离线单文件三形态同源。 */
+    qrApi:qr,
+    onChange:(scanState,detail)=>{
+      const open=scanState!==SCAN_STATES.IDLE;
+      state.lan.scanning=open ? (detail?.kind || state.lan.scanning || 'peer') : null;
+      /* 只有真正「无路可走」才写错误；fallback 是可用通道，不是错误。 */
+      state.lan.scanError=scanState===SCAN_STATES.ERROR ? (detail?.message || '') : '';
+      /* 只更新扫码层自身节点，不整页 renderLan：避免打断实时取景。 */
+      const box=document.getElementById('lan-scan'); if(box) box.hidden=!open;
+      const fb=document.getElementById('lan-scan-fallback');
+      if(fb) fb.hidden=scanState!==SCAN_STATES.FALLBACK;
+      const err=document.getElementById('lan-scan-error');
+      if(err){
+        /* fallback 才是主路径：HTTP 局域网地址下相机必然不可用，原因必须一直可见；
+           显式按状态置位，不靠「上一步有没有先藏起来」的顺序侥幸。 */
+        err.hidden=!(scanState===SCAN_STATES.FALLBACK || scanState===SCAN_STATES.ERROR);
+      }
+    },
+    onResult:(text,kind)=>handleLanScanHit(text,kind),
+  });
+  return lanScanCtl;
+}
+/** 命中分流：peer 走互联码、offer 走发起方码、answer 走应答码。 */
+function handleLanScanHit(raw,kind){
+  const target=kind || state.lan.scanning || 'peer';
+  lanScanHitPending=true;
+  if(target==='peer'){
+    const el=document.getElementById('lan-peer-input');
+    if(el) el.value=raw;
+    state.lan.peer.code=raw;
+    actions.lan?.peerConnect?.(raw);
+  }else if(target==='offer'){
+    const el=document.getElementById('lan-offer-input');
+    if(el) el.value=raw;
+    state.lan.recv.offer=raw;
+    actions.lan?.acceptOffer?.(raw);
+  }else{
+    const el=document.getElementById('lan-answer-input');
+    if(el) el.value=raw;
+    state.lan.send.answer=raw;
+    actions.lan?.applyAnswer?.(raw);
+  }
+  /* 命中即关层：先落值并触发动作，再立刻 `finishLanScan()` 收起 `#lan-scan` 全屏遮罩。
+     此前只调 `renderLan()`，而 `state.lan.scanning` 仍为真，遮罩会一直盖在页面上。 */
+  finishLanScan();
+}
+
 function releaseScanVideo(){
   try {
     const v=document.getElementById('lan-scan-video');
@@ -6789,8 +7436,12 @@ function finishLanScan(){
     lanScanAbortCtrl=null;
   }
   if(stopLanScan){ try{ stopLanScan(); }catch{ /* 已停止 */ } stopLanScan=null; }
+  /* 控制器负责停轨道、停循环、复位状态；视图只兜底清理一次视频元素。 */
+  try{ lanScanCtl?.stop?.(); }catch{ /* 未初始化 */ }
+  const fallback=document.getElementById('lan-scan-fallback'); if(fallback) fallback.hidden=true;
   releaseScanVideo();
   state.lan.scanning=null;
+  state.lan.scanError='';
   const st=document.getElementById('lan-scan-status');
   if(st){ st.dataset.state='idle'; st.textContent=t('qr.scanIdle'); }
   renderLan();
@@ -6800,79 +7451,195 @@ async function copyLanText(text){
   try { await navigator.clipboard.writeText(text); toast(t('lan.copied')); }
   catch { toast(t('lan.copyFailed')); }
 }
+/**
+ * 打开扫码层。
+ *
+ * **不变量**：无论相机是否可用，`#lan-scan` 都保持打开——
+ * 相机失败切 fallback 并显示原因与「拍照 / 选图」按钮，绝不闪退。
+ * @param {'peer'|'offer'|'answer'} kind 命中后的分流目标
+ */
 async function startLanScan(kind){
-  if(typeof qr?.scan!=='function'){ toast(t('lan.scanUnsupported')); return; }
+  const canCamera=typeof qr?.scan==='function';
+  const canImage=typeof qr?.decodeImageFile==='function';
+  if(!canCamera && !canImage){ toast(t('lan.scanUnsupported')); return; }
   if(state.lan.scanning) finishLanScan();
   const myToken=++lanScanToken;
   lanScanHitPending=false;
-  lanScanAbortCtrl = new AbortController();
-  const mySignal = lanScanAbortCtrl.signal;
-  state.lan.scanError=''; state.lan.scanning=kind; renderLan();
+  lanScanAbortCtrl = typeof AbortController==='function' ? new AbortController() : null;
+  state.lan.scanError='';
+  state.lan.scanning=kind||'peer';
+  /* 先开层再起相机：用户点下去必须立刻看到扫码界面，不能等 getUserMedia 才显示。 */
+  const box=document.getElementById('lan-scan'); if(box) box.hidden=false;
+  const fallback=document.getElementById('lan-scan-fallback'); if(fallback) fallback.hidden=true;
+  const errBox=document.getElementById('lan-scan-error'); if(errBox) errBox.hidden=true;
   const status=document.getElementById('lan-scan-status');
-  const setStatus=(stateKey,i18nKey)=>{ if(status&&lanScanToken===myToken){ status.dataset.state=stateKey; status.textContent=t(i18nKey); } };
-  setStatus('idle','qr.scanIdle');
+  const setStatus=(stateKey,i18nKey)=>{
+    if(lanScanToken!==myToken || !status) return;
+    status.dataset.state=stateKey;
+    status.textContent=t(i18nKey);
+  };
+  setStatus('starting','qr.scanStarting');
   try {
-    const stopper = await qr.scan({
-      video:document.getElementById('lan-scan-video'),
-      canvas:document.getElementById('lan-scan-canvas'),
-      signal:mySignal,
-      /* 识别框三态：本工具码高亮后跳出；其他码提示继续扫。返回 false 让扫描器继续。 */
-      onDetect:(raw)=>{
-        if(lanScanToken!==myToken) return false;
-        if(!qr.isOurCode(raw)){ setStatus('other','qr.scanOther'); return false; }
-        if(lanScanHitPending) return false;
-        lanScanHitPending=true;
-        setStatus('hit','qr.scanHit');
-        setTimeout(()=>{
-          if(lanScanToken!==myToken) return; // 期间用户取消
-          state.lan.scanning=null;           // 停止扫描循环（onResult 后不再继续）
-          if(stopLanScan){ try{ stopLanScan(); }catch{} stopLanScan=null; }
-          releaseScanVideo();
-          if(kind==='peer'){
-            const el=document.getElementById('lan-peer-input');
-            if(el) el.value=raw;
-            state.lan.peer.code=raw;
-            actions.lan?.peerConnect?.(raw);
-          }else if(kind==='offer'){
-            const el=document.getElementById('lan-offer-input');
-            if(el) el.value=raw;
-            state.lan.recv.offer=raw;
-            actions.lan?.acceptOffer?.(raw);
-          }else{
-            const el=document.getElementById('lan-answer-input');
-            if(el) el.value=raw;
-            state.lan.send.answer=raw;
-            actions.lan?.applyAnswer?.(raw);
-          }
-          lanScanToken+=1;
-          renderLan();
-        },450);
-        return false; // 延迟期间继续帧循环，但 hitPending 防止重复
-      },
-      onError:(msg)=>{ if(lanScanToken!==myToken) return; state.lan.scanError=msg||t('lan.cameraUnavailable'); finishLanScan(); },
-    });
-    if(lanScanToken!==myToken || !state.lan.scanning || mySignal.aborted){
-      try{ stopper?.(); }catch{}
-      releaseScanVideo();
-      return;
-    }
-    stopLanScan = stopper;
+    await lanScanController().start(kind||'peer');
   } catch(err) {
     if(lanScanToken!==myToken) return;
-    state.lan.scanError=err?.message||t('lan.cameraUnavailable');
-    finishLanScan();
+    /* 控制器内部已兜底；这里只兜控制器初始化失败的例外，**绝不关层**。 */
+    state.lan.scanError=err?.message||t('qr.fallbackUnknown');
+    if(errBox){ errBox.hidden=false; errBox.textContent=state.lan.scanError; }
+    if(fallback) fallback.hidden=false;
+    setStatus('fallback','qr.scanFallbackIdle');
   }
+  if(lanScanToken!==myToken) return;
 }
 
 /* ── 渲染：日志 ── */
 const LOG_LEVELS_UI=['DEBUG','INFO','WARN','ERROR','SUCCESS'];
+/**
+ * 展开日志面板并把某条关联 ID 定位出来（「看日志」三联入口的落点）。
+ *
+ * 用户明令：失败提示里的「看日志」必须**真的把用户带到那一条**，不是把面板
+ * 打开就算完成。因此这里做三件事：
+ * 1. 切到全展开 + 日志页签（队列页签看不到原始堆栈）；
+ * 2. 把该 correlationId 设为定位过滤器（`state.logFocus`），日志列表只显示匹配行；
+ * 3. 滚到该行并高亮，同时给一条可见提示告诉用户当前处于「按关联 ID 过滤」状态。
+ *
+ * 过滤态必须可一键清除：否则用户会以为「日志丢了」（隐藏态比报错更糟）。
+ *
+ * @param {string} correlationId
+ * @returns {boolean} 是否命中了日志行
+ */
+function focusLogByCorrelation(correlationId){
+  const corr=String(correlationId||'').trim();
+  if(!corr) return false;
+  state.logFocus=corr;
+  /* 定位时把级别筛选全部打开：目标行可能是 INFO（成功路径上的关联行）。 */
+  state.logLevels=new Set(LOG_LEVELS_UI);
+  setLogExpand('full');
+  state.logTab='log';
+  renderLogTab();
+  renderLog();
+  return true;
+}
+/** 清除关联 ID 定位过滤（恢复常规级别筛选视图）。 */
+function clearLogFocus(){
+  if(!state.logFocus) return;
+  state.logFocus='';
+  renderLog();
+}
+
+/**
+ * 失败三联引导的统一入口（`?` 帮助 / 文档站 / 看日志）。
+ *
+ * 三条入口都必须**真的到达目标**，不是画个按钮：
+ * - 帮助：走本机 KB 派生的帮助面板（离线可用）；
+ * - 文档：`docsPageUrl(slug)` 动态拼绝对地址（自定义文档基址与部署站两条都吃）；
+ * - 看日志：展开全展开态并只留下该 correlationId 的日志行。
+ *
+ * @param {Element} btn 带 `data-fguide` 的按钮
+ */
+function runFailureGuide(btn){
+  const kind=String(btn?.dataset?.fguide||'');
+  if(!kind) return;
+  if(kind==='help'){
+    openHelp(String(btn.dataset.fguideTopic||'log'));
+    return;
+  }
+  if(kind==='docs'){
+    const slug=String(btn.dataset.fguideSlug||'');
+    /* URL 一律经 core 的 resolveDocsUrl() 派生（禁止在 UI 拼 GitHub Pages 主机名）：
+       自定义文档基址 → 显式 baseUrl；否则用解析好的仓库坐标。lang 跟随当前语言。 */
+    const url=resolveGuideDocsUrl(slug);
+    if(!isSafeHttpUrl(url)){ toast(tt('guide.docsUnavailable','settings.docsInvalid')); return; }
+    try{ window.open(url,'_blank','noopener,noreferrer'); }
+    catch{ toast(tt('guide.docsUnavailable','settings.docsInvalid')); }
+    return;
+  }
+  if(kind==='log'){
+    const corr=String(btn.dataset.fguideCorr||'');
+    if(corr && focusLogByCorrelation(corr)) return;
+    /* 没有关联 ID（老失败记录 / 非任务类报错）：至少把用户带到日志全展开态。 */
+    state.logFocus='';
+    setLogExpand('full');
+    state.logTab='log';
+    renderLogTab();
+    renderLog();
+  }
+}
+
+/**
+ * 把 slug 解析成真实文档地址：唯一派生点是 core 的 `resolveDocsUrl()`。
+ *
+ * 三级来源（全部来自 core，UI 不持有任何主机名）：
+ * 1. 设置里的自定义 `docsBaseUrl`（用户显式覆盖，优先级最高）；
+ * 2. 已解析的仓库坐标（`resolveUpstreamChannels()` 的 current / upstream）；
+ * 3. core 的 `resolveDocsBase('')` 权威部署站基址。
+ *
+ * 第 3 级是**兜底必需**：离线、无 Git remote、宿主内嵌运行这三种情况下
+ * 前两级都可能为空，此时若返回空串，「文档」按钮会整颗消失——
+ * 用户面对报错却少一条出路（本轮 CDP 实测抓到的真实缺陷）。
+ *
+ * @param {string} slug 文档页 slug（如 `queue-and-logs`）
+ * @returns {string} 绝对地址；连 core 的权威基址都取不到时返回空串
+ */
+function resolveGuideDocsUrl(slug){
+  const base=docsBaseOverride();
+  const lang=getLocale().startsWith('en')?'en':'zh';
+  try{
+    const viaResolver=resolveDocsUrl(slug,{ baseUrl:base||undefined, coords:guideDocsCoords(), lang });
+    if(isSafeHttpUrl(viaResolver)) return String(viaResolver);
+  }catch{ /* 坐标解析异常时继续走权威基址 */ }
+  try{
+    const fallback=resolveDocsUrl(slug,{ baseUrl:base||resolveDocsBase(''), lang });
+    return isSafeHttpUrl(fallback)?String(fallback):'';
+  }catch{ return ''; }
+}
+/**
+ * 仓库坐标快照：由根控制器通过 `setGuideDocsCoords()` 注入（来自
+ * `resolveUpstreamChannels()`）。UI 不自行访问 Git remote 或网络。
+ */
+let guideDocsCoordsValue=null;
+function guideDocsCoords(){ return guideDocsCoordsValue; }
+/** 自定义文档基址（设置项）；读不到就交给 `resolveDocsUrl` 回退仓库坐标。 */
+function docsBaseOverride(){
+  try{ return String(loadSettings().docsBaseUrl||''); }
+  catch{ return ''; }
+}
 function renderLog(){
   const lines=document.getElementById('log-lines');
   const levels=state.logLevels;
-  const list=state.log.filter(l=>levels.has(l.level));
-  const emptyText=levels.size?t('log.empty'):t('log.none');
+  const focus=String(state.logFocus||'');
+  const byLevel=state.log.filter(l=>levels.has(l.level));
+  const list=focus?byLevel.filter(l=>String(l.correlationId||'')===focus):byLevel;
+  const emptyText=focus
+    ? t('log.focusEmpty',{ id:focus })
+    : (levels.size?t('log.empty'):t('log.none'));
   /* 红队修复：日志容器可能未挂载，逐处判空后再解引用。 */
-  if(lines) lines.innerHTML=list.map(l=>'<div class="log-line '+String(l.level||'').toLowerCase()+'"><span class="t">['+escapeHtml(l.time)+']</span> <span class="lv">['+escapeHtml(l.level)+']</span> '+escapeHtml(l.msg)+'</div>').join('') || '<div class="log-line">'+emptyText+'</div>';
+  if(lines){
+    lines.innerHTML=list.map(l=>{
+      const corr=String(l.correlationId||'');
+      const hit=focus&&corr===focus;
+      return '<div class="log-line '+String(l.level||'').toLowerCase()+(hit?' is-focus':'')+'"'
+        +(corr?' data-logcorr="'+escapeHtml(corr)+'"':'')+'>'
+        +'<span class="t">['+escapeHtml(l.time)+']</span> '
+        +'<span class="lv">['+escapeHtml(l.level)+']</span> '
+        +escapeHtml(l.msg)
+        +(l.errorCode?' <span class="ec">['+escapeHtml(String(l.errorCode))+']</span>':'')
+        +(corr?' <span class="corr">#'+escapeHtml(corr)+'</span>':'')
+        +'</div>';
+    }).join('') || '<div class="log-line">'+escapeHtml(emptyText)+'</div>';
+  }
+  /* 定位态提示条：告诉用户当前只看一条关联链，并给出退出入口（隐藏态必须可解释）。 */
+  const focusBar=document.getElementById('log-focus-bar');
+  if(focusBar){
+    if(focus){
+      focusBar.hidden=false;
+      focusBar.innerHTML='<span class="lfb-text">'+escapeHtml(t('log.focusOn',{ id:focus }))+'</span>'
+        +'<button type="button" class="fguide-btn" id="log-focus-clear">'+escapeHtml(t('log.focusClear'))+'</button>';
+    }else{
+      focusBar.hidden=true;
+      focusBar.innerHTML='';
+    }
+  }
   const last=state.log[state.log.length-1];
   const latestEl=document.getElementById('log-latest');
   if(latestEl) latestEl.textContent=last?last.msg:t('log.empty');
@@ -6890,10 +7657,18 @@ function renderLog(){
   });
   const dot=document.getElementById('log-dot');
   if(dot){ const n=counts.WARN+counts.ERROR; dot.hidden=n===0; dot.title=t('log.dotTitle',{n}); }
-  const body=document.getElementById('log-body'); body.scrollTop=body.scrollHeight;
+  const body=document.getElementById('log-body');
+  if(body){
+    body.scrollTop=body.scrollHeight;
+    /* 定位态：滚到高亮行，而不是停在最底部（最底部会看不见那条错误）。 */
+    if(focus){
+      const hit=lines?.querySelector('.log-line.is-focus');
+      if(hit && typeof hit.scrollIntoView==='function') hit.scrollIntoView({ block:'center' });
+    }
+  }
   renderLogQueue(state.taskQueueItems);
 }
-function escapeHtml(s){ return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+/* 转义统一走 `./escape.js`（G-35 单一实现）：本地私有副本已删除。 */
 
 /* ── 动作 ── */
 function doFetch(){ actions.fetch?.(); return undefined; }
@@ -7154,57 +7929,38 @@ function openTrafficModal(onConfirm, { enabled = true, onNever, onCancel } = {})
   ]);
 }
 
-/* ── 帮助视图 ── */const HELP={
-  chart:{ title:'help.chart.title', sections:[
-    { title:'help.chart.storageTitle', points:['help.chart.storageP1','help.chart.storageP2','help.chart.storageP3'] },
-    { title:'help.chart.rulesTitle', points:['help.chart.ruleST','help.chart.ruleL','help.chart.ruleTT','help.chart.rulePT'] },
-    { title:'help.chart.selectTitle', points:['help.chart.selectP1','help.chart.selectP2','help.chart.selectP3','help.chart.selectP4'] },
-    { title:'help.chart.compatTitle', points:['help.chart.compatP1','help.chart.compatP2','help.chart.compatP3'] },
-    { title:'help.chart.chunkTitle', points:['help.chart.chunkP1','help.chart.chunkP2','help.chart.chunkP3'] },
-  ]},
-  zone:{ title:'help.zone.title', sections:[
-    { title:'help.zone.uploadTitle', points:['help.zone.uploadP1','help.zone.uploadP2','help.zone.uploadP3','help.zone.uploadP4'] },
-    { title:'help.zone.manifestTitle', points:['help.zone.manifestP1','help.zone.manifestP2','help.zone.manifestP3','help.zone.manifestP4','help.zone.manifestP5'] },
-    { title:'help.zone.extTitle', points:['help.zone.extP1','help.zone.extP2','help.zone.extP3','help.zone.extP4'] },
-    { title:'help.zone.assetTitle', points:['help.zone.assetP1','help.zone.assetP2','help.zone.assetP3'] },
-  ]},
-  transfer:{ title:'help.transfer.title', intro:'help.transfer.intro', sections:[
-    { title:'help.transfer.lanTitle', points:['help.transfer.lanP1','help.transfer.lanP2','help.transfer.lanP3'] },
-    { title:'help.transfer.cloudTitle', points:['help.transfer.cloudP1','help.transfer.cloudP2','help.transfer.cloudP3'] },
-    { title:'help.transfer.restoreTitle', points:['help.transfer.restoreP1','help.transfer.restoreP2','help.transfer.restoreP3'] },
-  ]},
-  action:{ title:'help.action.title', sections:[
-    { title:'help.action.flowTitle', points:['help.action.p1','help.action.p2','help.action.p3'] },
-  ]},
-  extmgr:{ title:'help.extmgr.title', intro:'help.extmgr.intro', sections:[
-    { title:'help.extmgr.hostTitle', points:['help.extmgr.hostP1','help.extmgr.hostP2','help.extmgr.hostP3'] },
-    { title:'help.extmgr.installTitle', points:['help.extmgr.installP1','help.extmgr.installP2','help.extmgr.installP3'] },
-    { title:'help.extmgr.packTitle', points:['help.extmgr.packP1','help.extmgr.packP2'] },
-    { title:'help.extmgr.reportTitle', points:['help.extmgr.reportP1','help.extmgr.reportP2'] },
-    { title:'help.extmgr.devTitle', points:['help.extmgr.devP1','help.extmgr.devP2','help.extmgr.devP3'] },
-    { title:'help.extmgr.kindTitle', points:['help.extmgr.kindP1','help.extmgr.kindP2','help.extmgr.kindP3'] },
-    { title:'help.extmgr.gitTitle', points:['help.extmgr.gitP1','help.extmgr.gitP2','help.extmgr.gitP3'] },
-    { title:'help.extmgr.dataTitle', points:['help.extmgr.dataP1','help.extmgr.dataP2'] },
-  ]},
-  gitToken:{ title:'help.gitToken.title', intro:'help.gitToken.intro', sections:[
-    { title:'help.gitToken.githubTitle', points:['help.gitToken.githubP1','help.gitToken.githubP2','help.gitToken.githubP3','help.gitToken.githubP4'],
-      links:[{href:'https://github.com/settings/personal-access-tokens/new',label:'help.gitToken.githubOpen'},{href:'https://github.com/settings/tokens/new?scopes=repo&description=ST-pack-transfer',label:'help.gitToken.githubClassic'}] },
-    { title:'help.gitToken.gitlabTitle', points:['help.gitToken.gitlabP1','help.gitToken.gitlabP2','help.gitToken.gitlabP3'],
-      links:[{href:'https://gitlab.com/-/user_settings/personal_access_tokens',label:'help.gitToken.gitlabOpen'}] },
-    { title:'help.gitToken.giteeTitle', points:['help.gitToken.giteeP1','help.gitToken.giteeP2','help.gitToken.giteeP3'],
-      links:[{href:'https://gitee.com/profile/personal_access_tokens',label:'help.gitToken.giteeOpen'}] },
-    { title:'help.gitToken.giteaTitle', points:['help.gitToken.giteaP1','help.gitToken.giteaP2'] },
-    { title:'help.gitToken.securityTitle', points:['help.gitToken.securityP1','help.gitToken.securityP2','help.gitToken.securityP3'] },
-  ]},
-  log:{ title:'help.log.title', points:['help.log.p1','help.log.p2','help.log.p3'] },
-  credentials:{ title:'help.credentials.title', intro:'help.credentials.intro', sections:[
-    { title:'help.credentials.gitTitle', points:['help.credentials.gitP1','help.credentials.gitP2','help.credentials.gitP3','help.credentials.gitP4'],
-      links:[{href:'https://github.com/settings/personal-access-tokens/new',label:'help.gitToken.githubOpen'},{href:'https://gitlab.com/-/user_settings/personal_access_tokens',label:'help.gitToken.gitlabOpen'},{href:'https://gitee.com/profile/personal_access_tokens',label:'help.gitToken.giteeOpen'}] },
-    { title:'help.credentials.s3Title', points:['help.credentials.s3P1','help.credentials.s3P2','help.credentials.s3P3'] },
-    { title:'help.credentials.webdavTitle', points:['help.credentials.webdavP1','help.credentials.webdavP2','help.credentials.webdavP3'] },
-    { title:'help.credentials.storageTitle', points:['help.credentials.storageP1','help.credentials.storageP2','help.credentials.storageP3','help.credentials.storageP4'] },
-  ]},
-};
+/* ── 帮助视图 ──
+   2026-12-06 v1.0.0：帮助文案不再写在 i18n 的 `help.*` 手抄副本里，改为
+   **KB 同构真源**驱动（`src/shared/kb/features.json` → `kb.*` 扁平 key）。
+   旧 `HELP` 表（8 主题 / 60+ 段手抄文案）已删除：它导致
+     · 6 个主题写了文案却没有任何入口（死主题）；
+     · 「恢复模式」等事实与 docs 正面冲突；
+     · 同一句话在 locale 与 docs 各维护一份（G-25 反例）。
+   现在：主题列表来自 KB，无害主题自动全部可达；每个 topic 的 `?` 入口
+   直接打开对应主题。`DEFAULT_HELP_TOPIC` 是裸 `?`（无 data-help）的落点。 */
+const DEFAULT_HELP_TOPIC = 'chart';
+
+/** 帮助面板的主题顺序与可见性：只列 KB 里真实存在且 UI 可达的主题。 */
+const HELP_TOPIC_ORDER = Object.freeze([
+  'chart', 'zone', 'transfer', 'extmgr', 'gitToken', 'credentials', 'report', 'credSi', 'log',
+]);
+
+/** 主题 → 面板标题（复用各视图既有标题 key，避免再写一份标题）。 */
+const HELP_TOPIC_TITLE = Object.freeze({
+  chart: 'chart.title',
+  zone: 'zones.title',
+  transfer: 'transfer.title',
+  extmgr: 'extmgr.title',
+  gitToken: 'help.gitToken.title',
+  credentials: 'extmgr.tabCred',
+  report: 'issue.title',
+  credSi: 'si.title',
+  log: 'log.title',
+});
+
+function helpTopics(){
+  return HELP_TOPIC_ORDER.filter((topic)=>kbFeaturesOf(topic).length);
+}
 function closeHelp(){
   const title=document.getElementById('help-title');
   const body=document.getElementById('help-body');
@@ -7212,26 +7968,35 @@ function closeHelp(){
   if(body) body.innerHTML='';
   if(state.pane==='help') backToWorkbench();
 }
-function openHelp(key){
-  const topic=HELP[key]; if(!topic) return;
+/* 帮助面板：主题导航 + 当前主题正文。导航让每个主题都可有 1 次点击可达，
+   正文则完全由 KB 派生（title / summary / point 三级，无手抄文案）。 */
+function openHelp(topic){
+  const topics=helpTopics();
+  if(!topics.length) return;
+  const active=topics.includes(topic) ? topic : DEFAULT_HELP_TOPIC;
   const title=document.getElementById('help-title');
   const body=document.getElementById('help-body');
   if(!title||!body) return;
-  title.textContent=t(topic.title);
-  const linksHtml=(links)=>links&&links.length
-    ? '<div class="help-links">'+links.map((l)=>'<a href="'+l.href+'" target="_blank" rel="noopener noreferrer">'+t(l.label)+'</a>').join('')+'</div>'
-    : '';
-  const introHtml=topic.intro ? '<p class="help-intro">'+t(topic.intro)+'</p>' : '';
-  if(topic.sections){
-    body.innerHTML=introHtml+topic.sections.map(s=>
-      '<section class="help-sec"><h4>'+t(s.title)+'</h4><ul>'
-        +s.points.map(x=>'<li>'+t(x)+'</li>').join('')
-      +'</ul>'+linksHtml(s.links)
-      +'</section>'
-    ).join('');
-  }else{
-    body.innerHTML=introHtml+'<ul>'+topic.points.map(x=>'<li>'+t(x)+'</li>').join('')+'</ul>'+linksHtml(topic.links);
-  }
+  title.textContent=t(HELP_TOPIC_TITLE[active] || 'chart.title');
+  const nav='<div class="help-nav" role="tablist">'
+    +topics.map((id)=>'<button type="button" role="tab" class="help-nav-btn'
+      +(id===active?' is-active':'')+'" data-helptopic="'+escapeHtml(id)+'"'
+      +' aria-selected="'+(id===active?'true':'false')+'">'
+      +escapeHtml(t(HELP_TOPIC_TITLE[id] || 'chart.title'))+'</button>').join('')
+    +'</div>';
+  const sections=kbFeaturesOf(active).map((feature)=>{
+    const keys=kbKeysOf(feature.id);
+    return '<section class="help-sec">'
+      +'<h4>'+escapeHtml(t(keys.title))+'</h4>'
+      +'<p class="help-intro">'+escapeHtml(t(keys.summary))+'</p>'
+      +'<ul>'+feature.points.map((point)=>'<li>'+escapeHtml(t(keys.point(point)))+'</li>').join('')+'</ul>'
+      +'</section>';
+  }).join('');
+  /* 正文仍然只含 escapeHtml 后的纯文本：KB 是受控真源，但不把「受控」当安全前提。 */
+  body.innerHTML=nav+sections;
+  body.querySelectorAll('[data-helptopic]').forEach((btn)=>{
+    btn.addEventListener('click',()=>openHelp(btn.dataset.helptopic));
+  });
   showPane('help');
 }
 
@@ -7324,14 +8089,49 @@ function buildDemoHostTree(){
  *  2. 轻量：不在每个动作上写模拟实现，写操作统一走 demoTutorialActions 拦截门面。
  *  3. 可逆：退出教程时整份 state 快照还原。
  */
+/**
+ * 教程演示模式下的只读动作白名单：这些入口在演示态照常透传，
+ * 否则教程里点什么都弹提示，用户学不到任何操作。
+ */
+const tutorialReadOnly = new Set([
+  'activity', 'onProgress', 'queuePause', 'queueResume', 'queueMove', 'queueRemove',
+  'pendingRemove', 'pendingClear', 'pendingDownload', 'pendingStash',
+  'openExtensionManifest', 'gotoImportZone', 'inspectPackage', 'storageInspector',
+  'restoreEligibility', 'settingsRead', 'onActivePackage', 'onTargetChange',
+  'openHelp', 'openLog', 'reportDownload', 'exportAssetList',
+]);
+
+/**
+ * 动作的本地化名称：优先用动作表里登记过的任务类型名，
+ * 兜底用本地化的「演示模式」短名（不暴露内部动作名给用户）。
+ * @param {string} action
+ * @returns {string}
+ */
+function tutorialActionLabel(action){
+  const key='taskq.type.'+String(action||'');
+  return hasKey(key)?t(key):t('tutorial.modeBannerShort');
+}
+
 function demoTutorialActions(real){
-  const demoOnly=()=>toast(t('toast.tutorialDemoOnly'));
-  const wrap={};
+  /* 演示模式守卫统一走声明式策略表（`tutorial-guard.js`）：
+     旧实现对所有函数一律弹「教程演示模式：不会写入真实数据或宿主」，
+     用户既不知道这一步在演练什么、也不知道怎么真正执行（2026-12-07 实机截图事故）。
+     现在按策略表区分只读/写操作，写操作给出「演练什么 + 点右上角退出教程」。 */
+  const demoOnly=(label)=>(notice)=>{
+    /* 提示出口优先富结构：原因 + 怎么办 + 三联引导。 */
+    if(typeof showRichToast==='function') showRichToast(notice);
+    else toast(notice.msg||t('toast.tutorialDemoOnly'));
+  };
+  const notify=demoOnly();
+  const wrap=wrapWithTutorialGuard(real,{
+    t,
+    notify,
+    labelOf:(key)=>tutorialActionLabel(key),
+    /* 只读入口透传：教程要能真的点着学，不能全拦截。 */
+    isReadOnly:(key)=>tutorialReadOnly.has(key),
+  });
   /* 教程=不写真实数据的轻量模式（主人 2026-11-21 定性）：
-     写操作一律拦截为演示态提示，绝不触达真实持久化通道；只读浏览入口透传静态数据。 */
-  for(const key of Object.keys(real||{})){
-    wrap[key]=typeof real[key]==='function' ? demoOnly : real[key];
-  }
+     只读浏览入口透传静态数据；写操作一律由策略表拦截为富结构提示。 */
   /* 只读数据源：扩展清单走静态 demo 数据（不触发真实网络 / 宿主读取）。 */
   wrap.listHostExtensions=async()=>({ items: demoExtensionsData.items });
   /* 私有文件：返回空集，不读真实文件。 */
@@ -7875,24 +8675,37 @@ function bind(){
     row.hidden=!open;
     if(btn){ btn.setAttribute('aria-expanded',open?'true':'false'); btn.classList.toggle('is-open',open); }
   });
-  if(typeof window!=='undefined'){
-    window.addEventListener('resize',()=>{ syncView(); syncMainView(); scheduleSwitchDensity(); });
-  }
+  /* 幂等：`bind()` 会在视图重建时重复调用，匿名监听会一路累积。
+     先解绑上一轮的同名句柄（可能为 null，removeEventListener 对 null 安全跳过）。 */
+  if(bindOnResize) window.removeEventListener('resize',bindOnResize);
+  bindOnResize=()=>{ syncView(); syncMainView(); scheduleSwitchDensity(); };
+  window.addEventListener('resize',bindOnResize);
   /* 容器宽度变化同样要重判（插件模态拉宽/拉窄时 window 尺寸不变）。
      rAF 合帧：拖拽模态边缘会连续触发，逐次重排会卡。 */
   if(typeof ResizeObserver!=='undefined'){
     const app=document.getElementById('app');
     if(app){
+      if(bindAppRO){ bindAppRO.disconnect(); bindAppRO=null; }
       let raf=0;
-      const ro=new ResizeObserver(()=>{
+      bindAppRO=new ResizeObserver(()=>{
         if(raf) return;
         raf=requestAnimationFrame(()=>{ raf=0; syncView(); syncMainView(); });
-      });
-      ro.observe(app);
+       });
+      bindAppRO.observe(app);
     }
   }
 
-  document.querySelectorAll('[data-help]').forEach(b=>b.addEventListener('click',e=>{ e.stopPropagation(); openHelp(b.dataset.help); }));
+  /* `?` 入口（2026-12-06）：全部 `.help-btn` 都可点；`a[role=button]` 不响应 Enter，
+     键盘用户此前按回车毫无反应（审计 P0）。补齐 Enter / Space，并统一阻止冒泡
+     （否则点问号会连带触发面板切换）。 */
+  document.querySelectorAll('[data-help]').forEach((b)=>{
+    const open=()=>openHelp(b.dataset.help);
+    b.addEventListener('click',(e)=>{ e.stopPropagation(); e.preventDefault(); open(); });
+    b.addEventListener('keydown',(e)=>{
+      if(e.key!=='Enter' && e.key!==' ' && e.key!=='Spacebar') return;
+      e.stopPropagation(); e.preventDefault(); open();
+    });
+  });
 
   // ── 数据包模式行：导入时显示「从宿主拉取」，导出时显示覆盖/增量 ──
   document.getElementById('btn-fetch')?.addEventListener('click',()=>doFetch());
@@ -7971,12 +8784,24 @@ function bind(){
   document.getElementById('lan-btn-scan-offer')?.addEventListener('click',()=>startLanScan('offer'));
   document.getElementById('lan-btn-scan-answer')?.addEventListener('click',()=>startLanScan('answer'));
   document.getElementById('lan-scan-cancel')?.addEventListener('click',()=>finishLanScan());
+  /* 相册 / 拍照兜底（非 HTTPS 与无摄像头环境的关键通道）：
+     点按钮唤起系统文件选择器，`capture` 让手机直接起相机；选中后走离线解码。 */
+  document.getElementById('lan-scan-pick-btn')?.addEventListener('click',()=>{
+    lanScanController().pickImage();
+  });
+  document.getElementById('lan-scan-file')?.addEventListener('change',(e)=>{
+    const file=e.target?.files?.[0];
+    if(file) void lanScanController().acceptFile(file);
+  });
   document.getElementById('lan-scan')?.addEventListener('click',(e)=>{
     if(e.target && e.target.id==='lan-scan') finishLanScan();
   });
-  window.addEventListener('keydown',(e)=>{
+  /* 幂等：同上，`bind()` 重复调用不得累积 keydown。 */
+  if(bindOnKeydown) window.removeEventListener('keydown',bindOnKeydown);
+  bindOnKeydown=(e)=>{
     if(e.key==='Escape' && state.lan.scanning) finishLanScan();
-  });
+  };
+  window.addEventListener('keydown',bindOnKeydown);
 
   // ── 云端包仓库 ──
   document.getElementById('cloud-save')?.addEventListener('click',()=>cloudSave());
@@ -7989,19 +8814,87 @@ function bind(){
       mode: 'plain',
       setName: cfg.setName || 'default',
       retention: cfg.retention || 10,
-    });
+     });
     await cloudRefresh();
   });
   document.getElementById('cloud-backup-selected')?.addEventListener('click',async()=>{
     const cfg = activeCloudConfig();
+    /* 2026-12-06：备份**集合**（mode=set）必须是完整快照。增量补丁包一旦混进
+       集合，恢复端会得到「看起来完整、实际只有几个文件」的快照并部分覆盖目标
+       （`src/core/backup-set.js` 注释里的最隐蔽数据损坏路径）。
+       内容证据（`_delta_manifest.json`）要开包才知道；文件名是**零成本前置证据**，
+       故在发起备份前先按名字拦一次，给用户更早、更具体的提示。 */
+    if((cfg.mode || 'full') === 'set'){
+      const sel = [...state.selectedPkgs].map((id)=>state.packages.find((p)=>p.id===id)).filter(Boolean);
+      const hit = sel.find((p)=>isDeltaArchiveName(p?.name));
+      if(hit){
+        toast(t('cloud.setRejectDelta', { name: hit.name }));
+        log('WARN', t('cloud.setRejectDelta', { name: hit.name }));
+        return;
+      }
+    }
     await actions.backupSelectedToCloud?.({
       provider: state.cloud.provider,
       config: cfg,
       mode: cfg.mode || 'full',
       setName: cfg.setName || 'default',
       retention: cfg.retention || 10,
-    });
+     });
     await cloudRefresh();
+  });
+  /* ── 备份计划卡（2026-12-06）──
+     只派发动作；归一化与调度分别在 core/backup-plans 与 app/backup-plan-runner。 */
+  document.getElementById('bp-new')?.addEventListener('click',()=>{
+    bpDraft = createBackupPlan({}, { id:`plan_${Date.now()}` });
+    renderBackupPlans();
+    document.getElementById('bp-name')?.focus();
+  });
+  document.getElementById('bp-cancel')?.addEventListener('click',()=>{
+    bpDraft = null;
+    const editor = document.getElementById('bp-editor');
+    if(editor) editor.hidden = true;
+    renderBackupPlans();
+  });
+  document.getElementById('bp-save')?.addEventListener('click',async()=>{
+    if(!bpDraft) return;
+    const nameEl = document.getElementById('bp-name');
+    const kindEl = document.getElementById('bp-schedule-kind');
+    const minEl = document.getElementById('bp-every-min');
+    const everyMin = Math.max(PLAN_LIMITS.minIntervalMinutes,
+      Math.min(PLAN_LIMITS.maxIntervalMinutes, Number(minEl?.value) || 360));
+    const next = createBackupPlan({
+      ...bpDraft,
+      name: String(nameEl?.value || bpDraft.name || '').trim() || bpDraft.name,
+      schedule: { kind: kindEl?.value === 'daily' ? 'daily' : 'interval', everyMin },
+      enabled: bpDraft.enabled === true,
+    }, { id: bpDraft.id });
+    const res = await actions.saveBackupPlan?.(persistablePlan(next));
+    if(res?.ok === false){ toast(t('bp.saveFailed')); return; }
+    bpDraft = null;
+    const editor = document.getElementById('bp-editor');
+    if(editor) editor.hidden = true;
+    await actions.listBackupPlans?.();
+    renderBackupPlans();
+    toast(t('bp.saved'));
+  });
+  document.getElementById('bp-list')?.addEventListener('click',async(e)=>{
+    const run = e.target.closest('[data-bprun]');
+    if(run){
+      const res = await actions.runBackupPlan?.(run.dataset.bprun);
+      if(res && res.ok === false) toast(t('bp.runFailed'));
+      await actions.listBackupPlans?.();
+      renderBackupPlans();
+    }
+  });
+  document.getElementById('bp-list')?.addEventListener('change',async(e)=>{
+    const box = e.target.closest('[data-bptoggle]');
+    if(!box) return;
+    const plan = (state.backupPlans||[]).find((p)=>p?.id===box.dataset.bptoggle);
+    if(plan){
+      await actions.saveBackupPlan?.(persistablePlan({ ...plan, enabled: !!box.checked }));
+      await actions.listBackupPlans?.();
+      renderBackupPlans();
+    }
   });
   document.getElementById('cloud-auto-backup')?.addEventListener('click',async()=>{
     const cfg = activeCloudConfig();
@@ -8011,7 +8904,7 @@ function bind(){
       mode: cfg.mode || 'full',
       setName: cfg.setName || 'default',
       retention: cfg.retention || 10,
-    });
+     });
     await cloudRefresh();
   });
   document.getElementById('cloud-list')?.addEventListener('click',(e)=>{
@@ -8138,7 +9031,7 @@ function bind(){
         const cur=isChecked(n,scope);
         state.sel[treeKey(scope,n.id)] = mode==='all' ? true : mode==='none' ? false : !cur;
       }
-    });
+     });
     if(!quiet) renderChart();
   };
   const closeGroup=(id)=>{
@@ -8220,7 +9113,7 @@ function bind(){
         const on=b.dataset.prefextmode==='manifest'?manifest:full;
         b.classList.toggle('active',on);
         b.setAttribute('aria-pressed',on?'true':'false');
-      });
+       });
       return;
     }
     const sub=e.target.closest('[data-suball]');
@@ -8398,7 +9291,7 @@ function bind(){
         list.forEach(p=>{
           if(state.selectedPkgs.has(p.id)) state.selectedPkgs.delete(p.id);
           else state.selectedPkgs.add(p.id);
-        });
+         });
         logger.info(t('log.pkgAllChecked', { total: state.selectedPkgs.size }));
       }else{
         list.forEach(p=>state.selectedPkgs.delete(p.id));
@@ -8433,13 +9326,19 @@ function bind(){
         if(pkg) logger.info(t(already?'log.pkgUnchecked':'log.pkgChecked', { name: pkg.name, size: fmtMB(pkg.mb||0), total: state.selectedPkgs.size }));
         renderZones(); renderCloud(); return;
       }
-      const wasActive=state.activePkgs.size===1 && state.activePkgs.has(id);
+      const wasActive=state.activePkgs.has(id);
       if(wasActive){
-        state.activePkgs=new Set();
-        state.extSelectedPackageId='';
+        state.activePkgs.delete(id);
+        if(!state.activePkgs.size) state.extSelectedPackageId='';
+        else if(state.extSelectedPackageId===id) state.extSelectedPackageId=[...state.activePkgs].pop();
       }else{
-        /* 外框框选是单选：新包替换旧包，绝不允许两个框同时亮。 */
-        state.activePkgs=new Set([id]);
+        /* 2026-12-06：外框框选改为**多选累加**（2–4 图并排的入口）。
+           超过上限时淘汰最早加入的那个，保证集合大小恒 ≤ MAX_ACTIVE_PKGS。 */
+        state.activePkgs.add(id);
+        while(state.activePkgs.size>MAX_ACTIVE_PKGS){
+          const first=state.activePkgs.values().next().value;
+          state.activePkgs.delete(first);
+        }
         state.extSelectedPackageId=id;
         const activatedPkg = (state.packages||[]).find(p=>p.id===id);
         if(activatedPkg){
@@ -8476,6 +9375,8 @@ function bind(){
       if(!id) return;
       const open=!state.logQueueOpen.has(id);
       if(open) state.logQueueOpen.add(id); else state.logQueueOpen.delete(id);
+      /* 记住用户的显式收起：失败条目默认展开，但用户点了折叠就不再自动弹开。 */
+      if(open) state.logQueueCollapsed.delete(id); else state.logQueueCollapsed.add(id);
       row.classList.toggle('is-open',open);
       const summary=row.querySelector('[data-lqtoggle]');
       if(summary) summary.setAttribute('aria-expanded',open?'true':'false');
@@ -8496,16 +9397,28 @@ function bind(){
         else if(kind==='remove') actions.queueRemove?.(id);
         return;
       }
+      /* 「复制完整诊断」：把失败条目的结构化字段整份写进剪贴板。
+         文本已由渲染期生成并转义进 `.lqe-raw`，这里只读不回拼，
+         避免复制路径与展示路径两份格式化互相漂移。 */
+      const copy=e.target.closest('[data-lqcopy]');
+      if(copy){
+        const row=copy.closest('.lq-row');
+        const raw=row?.querySelector('.lqe-raw');
+        void copyDiagnostic(raw?.textContent||'');
+        return;
+      }
+      const guide=e.target.closest('[data-fguide]');
+      if(guide){ runFailureGuide(guide); return; }
       const toggle=e.target.closest('[data-lqtoggle]');
       if(toggle){ toggleRow(toggle.closest('.lq-row')); }
-    });
+     });
     lqList.addEventListener('keydown',(e)=>{
       if(e.key!=='Enter' && e.key!==' ') return;
       const toggle=e.target.closest('[data-lqtoggle]');
       if(!toggle) return;
       e.preventDefault();
       toggleRow(toggle.closest('.lq-row'));
-    });
+     });
   }
 
   // 进度条即日志入口：0 收起 → 1 半展开任务队列 → 2 全展开日志/队列 → 0
@@ -8521,10 +9434,37 @@ function bind(){
     progressBar.addEventListener('click',cycleLogView);
     progressBar.addEventListener('keydown',(e)=>{
       if(e.key==='Enter'||e.key===' '){ e.preventDefault(); cycleLogView(); }
-    });
+     });
   }
   document.getElementById('log-close').addEventListener('click',backToWorkbench);
-  document.getElementById('help-close').addEventListener('click',closeHelp);
+  /* 日志页脚三件套（一次性绑定，不随重绘重复）：
+     ① 导出脱敏日志 → 走 logger 的脱敏导出（与「复制」同一通道，凭据不外泄）；
+     ② 社区渠道 / 推荐 Issue 入口 → 委托给 #log-feedback 容器（渠道是动态渲染的）；
+     ③ 定位提示条 → 清除关联 ID 过滤。 */
+  document.getElementById('log-export-redacted')?.addEventListener('click',()=>{
+    /* 明示「先导出脱敏日志再反馈」：导出的就是 `logger.exportText()`，
+       它硬走 `buildExportText(true)`（脱敏），与 `exportRaw()` 区分开。 */
+    exportLog();
+  });
+  const feedbackHost=document.getElementById('log-feedback');
+  feedbackHost?.addEventListener('click',(e)=>{
+    const issueBtn=e.target.closest('#log-feedback-issue');
+    if(issueBtn){
+      /* 推荐路径：跳到设置页的「问题报告」分组（不拼接 Issue URL，不预填内容）。
+         设置正文由根控制器用 buildSettingsHtml 生成，视图不自行拼装。 */
+      if(typeof actions.openIssueReporter==='function'){
+        actions.openIssueReporter();
+        return;
+      }
+      /* 根控制器未接线时如实告知，不留一个点了没反应的按钮。 */
+      toast({ level:'error', msg:tt('log.feedbackIssue','issue.submit'),
+        hint:tt('log.feedbackIssueMissing','issue.helpHint'), helpTopic:'report', docSlug:'issue-report' });
+      return;
+    }
+  });
+  document.getElementById('log-focus-bar')?.addEventListener('click',(e)=>{
+    if(e.target.closest('#log-focus-clear')) clearLogFocus();
+  });  document.getElementById('help-close').addEventListener('click',closeHelp);
   document.getElementById('modal-close').addEventListener('click',closeModal);
   /* 体检面板：只展示包卡体检结果，外部文件入口已移除。 */
   inspectPanel = mountInspectPanel({
@@ -8600,14 +9540,20 @@ function bind(){
     if(!state.tutorialOpen || tutorialRaf) return;
     tutorialRaf=requestAnimationFrame(()=>{ tutorialRaf=0; renderTutorial(); });
   };
-  document.addEventListener('scroll',scheduleTutorial,true);
-  window.addEventListener('resize',()=>{ scheduleTutorial(); fitPackageNames(); });
+  /* 幂等守卫：重复调用 initTutorial 时先解绑旧的，避免 scroll/resize/RO 一路累积。 */
+  if(tutorialOnScroll){ document.removeEventListener('scroll',tutorialOnScroll,true); tutorialOnScroll=null; }
+  if(tutorialOnResize){ window.removeEventListener('resize',tutorialOnResize); tutorialOnResize=null; }
+  if(tutorialRO){ tutorialRO.disconnect(); tutorialRO=null; }
+  tutorialOnScroll=scheduleTutorial;
+  document.addEventListener('scroll',tutorialOnScroll,true);
+  tutorialOnResize=()=>{ scheduleTutorial(); fitPackageNames(); };
+  window.addEventListener('resize',tutorialOnResize);
   if(typeof ResizeObserver!=='undefined'){
-    const ro=new ResizeObserver(scheduleTutorial);
+    tutorialRO=new ResizeObserver(scheduleTutorial);
     const stack=document.getElementById('chart-stack');
     const overlay=document.getElementById('st-pt-tutorial-overlay');
-    if(stack) ro.observe(stack);
-    if(overlay) ro.observe(overlay);
+    if(stack) tutorialRO.observe(stack);
+    if(overlay) tutorialRO.observe(overlay);
   }
 }
 
@@ -8620,14 +9566,14 @@ function initSplitters(){
     sv.addEventListener('pointerdown',e=>{
       on=true; sv.classList.add('is-dragging'); sv.setPointerCapture(e.pointerId);
       document.body.style.cursor='col-resize'; e.preventDefault();
-    });
+     });
     sv.addEventListener('pointermove',e=>{
       if(!on) return;
       const r=main.getBoundingClientRect();
       let pct=((e.clientX-r.left)/r.width)*100;
       pct=Math.max(30,Math.min(80,pct));
       main.style.setProperty('--split-left',pct.toFixed(2)+'%');
-    });
+     });
     const stop=()=>{ on=false; sv.classList.remove('is-dragging'); document.body.style.cursor=''; };
     sv.addEventListener('pointerup',stop); sv.addEventListener('pointercancel',stop);
   }
@@ -8676,7 +9622,8 @@ function initChartSplitters(){
     if(!bar) return;
     const canvas=bar.closest('.chart-canvas');
     if(!canvas) return;
-    drag={ kind:bar.dataset.split, gap:Number(bar.dataset.gap)||0, canvas, bar };
+    drag={ kind:bar.dataset.split, gap:Number(bar.dataset.gap)||0,
+      colGap:Number(bar.dataset.colgap)||0, canvas, bar };
     bar.classList.add('is-dragging');
     try { bar.setPointerCapture(e.pointerId); } catch { /* 老浏览器 */ }
     document.body.style.cursor = drag.kind==='col' ? 'col-resize' : (drag.kind==='row' ? 'row-resize' : 'move');
@@ -8686,7 +9633,9 @@ function initChartSplitters(){
     if(dragVol){
       const cardH=dragVol.card.getBoundingClientRect().height;
       const max=Math.max(64, Math.min(state.view==='mobile'?260:600, cardH-140));
-      const h=Math.max(48, Math.min(max, dragVol.startH + (e.clientY-dragVol.startY)));
+      /* 用户铁律（2026-12-05）：条形占用图最小可压到 12px，只留一条色带也必须看得出各分类颜色比例；
+         下限从 48 降到 12，绝不因为「太小」就把图整块藏掉。 */
+      const h=Math.max(12, Math.min(max, dragVol.startH + (e.clientY-dragVol.startY)));
       dragVol.currentH=Math.round(h);
       dragVol.chart.style.height=dragVol.currentH+'px';
       return;
@@ -8695,9 +9644,29 @@ function initChartSplitters(){
     const { kind, gap, canvas } = drag;
     const rect = canvas.getBoundingClientRect();
     const applyCol=()=>{
+      const count=Math.max(1, Number(canvas.dataset.count)||1);
+      const weights=layoutColWeights(count===3?3:2);
+      if(count===3){
+        /* 三列：拖动任一竖条只重分配它**左右两列**的像素宽度，第三列保持不动。
+           先在像素域算（含两条 6px 分隔），再归一化回 fr，避免比例换算互相污染。 */
+        const gap=drag.colGap||0;
+        const usable=Math.max(1, rect.width-12);
+        const px=weights.map((w)=>w*usable);
+        const boundary=px.slice(0,gap+1).reduce((a,b)=>a+b,0)+6*gap;
+        const delta=(e.clientX-rect.left)-boundary;
+        const pair=px[gap]+px[gap+1];
+        const min=Math.max(24, Math.min(usable*0.15, pair-24));
+        const left=Math.max(min, Math.min(pair-min, px[gap]+delta));
+        px[gap]=left;
+        px[gap+1]=pair-left;
+        const next=px.map((w)=>Math.round((w/usable)*1000)/1000);
+        state.chartLayout.cols=next;
+        canvas.style.gridTemplateColumns=next.map((w)=>'minmax(0,'+w+'fr)').join(' 6px ');
+        return;
+      }
       const col=Math.max(0.2, Math.min(0.8, (e.clientX-rect.left)/rect.width));
       state.chartLayout.col=col;
-      canvas.style.gridTemplateColumns='minmax(0,'+col+'fr) 6px minmax(0,'+(1-col)+'fr)';
+      canvas.style.gridTemplateColumns='minmax(0,'+(Math.round(col*1000)/1000)+'fr) 6px minmax(0,'+(Math.round((1-col)*1000)/1000)+'fr)';
     };
     const applyRow=()=>{
       const count=Math.max(2, Number(canvas.dataset.rows)||2);
@@ -8714,16 +9683,20 @@ function initChartSplitters(){
       canvas.style.gridTemplateRows=rows.map(r=>'minmax(0,'+r+'fr)').join(' 6px ');
     };
     if(kind==='col'){ applyCol(); return; }
-    if(kind==='row'){ applyRow(); return; }
-    // 十字交界：一次同时改列宽与该行高度
+    if(kind==='row'){ if(Number(canvas.dataset.rows)>1) applyRow(); return; }
+    // 十字交界：一次同时改列宽与该行高度（单行版式没有行可调，只改列宽）
     applyCol();
-    applyRow();
+    if(Number(canvas.dataset.rows)>1) applyRow();
   });
   stack.addEventListener('pointerup',stop);
   stack.addEventListener('pointercancel',stop);
 }
 
-/* ── 图表卡片「空间不够」判定：优先隐藏占用可视化，保留标题与勾选 ── */
+/* ── 图表卡片空间自适应：三档，永不把占用图整块藏掉 ──
+   normal：正常渲染；
+   is-tight：卡片偏矮/偏窄，仅收紧副标题与图注（颜色条保持可见）；
+   is-band：空间极小，切紧凑色带——`.vol-chart.is-bar` 压到 12px 仍显示各分类色块比例。
+   用户铁律（2026-12-05）：禁止 `display:none` 式隐藏占用图。 */
 function initChartTight(){
   const stack=document.getElementById('chart-stack');
   if(!stack || typeof ResizeObserver==='undefined') return;
@@ -8731,9 +9704,32 @@ function initChartTight(){
   const apply=()=>{
     raf=0;
     stack.querySelectorAll('.vol-card').forEach(card=>{
-      const tight = card.clientHeight < 190 || card.clientWidth < 300;
+      const h=card.clientHeight;
+      const w=card.clientWidth;
+      const tight = h < 190 || w < 300;
+      /* 色带档看的是「图还剩多少可用高」而不是卡片总高：卡片被拖到极限时 total 可能仍 >150，
+         但扣掉标题/勾选后留给图的空间已不足一条色带。 */
+      const chart=card.querySelector('.vol-chart');
+      const head=card.querySelector('.vol-head');
+      const chartH=chart ? chart.getBoundingClientRect().height : 0;
+      const headH=head ? head.getBoundingClientRect().height : 0;
+      const spare = h - headH;
+      const band = h < 150 || (!chart && spare < 90) || (chart && spare < 78 && chartH <= 40);
       card.classList.toggle('is-tight', tight);
-    });
+      card.classList.toggle('is-band', band);
+      if(chart){
+        /* 内联 height 是渲染时按 dragVol 持久化高度写死的；卡片被拖矮后这个值不会自己变小，
+           于是图表撑破卡片、色带/圆环被裁。这里统一按色带档放开地板并让高度跟随可用空间：
+           - is-bar：允许压到 12px（不改写用户拖出的高度，仅放开 CSS 84px 地板）
+           - is-donut：只用 max-width 压扁会变形，同步压 height 才能保持正圆并完整可见。 */
+        if(chart.classList.contains('is-bar')){
+          chart.style.minHeight = band ? '12px' : '';
+        } else if(chart.classList.contains('is-donut')){
+          chart.style.minHeight = band ? '12px' : '';
+          chart.style.height = band ? '12px' : '';
+        }
+      }
+     });
   };
   const schedule=()=>{ if(!raf) raf=requestAnimationFrame(apply); };
   /* 幂等守卫：重复调用时先断开旧 observer，避免累积监听。 */
@@ -8839,7 +9835,7 @@ void refreshHostIdentity();
       // 仅清单模式：扩展条目不能排除，否则转换器看不到 manifest/git 元数据。
       if (manifestOnly && extIds.has(n.id)) return;
       if (!isChecked(n, scope)) excluded.add(n.label && n.path ? n.path : n.id);
-    });
+     });
     return excluded;
   }
 
@@ -8862,7 +9858,7 @@ void refreshHostIdentity();
         if (n.action === 'DROP') return;
         if (mergedManifestOnly && String(n.path || '').startsWith('extensions/')) return;
         if (!isChecked(n, scope)) excluded.add(n.path || n.id);
-      });
+       });
       excludedByPkg[pkg.id] = excluded;
     }
     const optionsByPkg = {};
@@ -8877,7 +9873,7 @@ void refreshHostIdentity();
           keepDev: state.keepDev,
           target: state.target,
         },
-      });
+       });
       const names = extensionPackNames(packageNodes(pkg).nodes);
       const manifestNames = mergedManifestOnly
         ? names
@@ -8922,7 +9918,7 @@ void refreshHostIdentity();
         target: state.target,
         engine: state.engine,
       },
-    });
+     });
     opts.extensionManifestNames = manifestNames;
     opts.extensionFullNames = fullNames;
     // 引擎侧数据不受 excludedPaths 约束：只有选了引擎时，才把类目勾选一并带上，
@@ -9049,7 +10045,9 @@ void refreshHostIdentity();
       for (const id of [...state.activePkgs]) {
         if (!alive.has(id)) state.activePkgs.delete(id);
       }
-      if (state.activePkgs.size > 1) state.activePkgs = new Set([...state.activePkgs].slice(0,1));
+      if (state.activePkgs.size > MAX_ACTIVE_PKGS) {
+        state.activePkgs = new Set([...state.activePkgs].slice(0, MAX_ACTIVE_PKGS));
+      }
       if (state.activePkgs.size === 1) state.extSelectedPackageId = [...state.activePkgs][0];
       syncSourceToActive();
       if (fresh.length) {
@@ -9138,7 +10136,7 @@ void refreshHostIdentity();
         if (rules.some((pre) => path === pre.replace(/\/$/, '') || path.startsWith(pre))) {
           state.sel[treeKey(scope, n.id)] = false;
         }
-      });
+       });
       renderChart();
     },
     setPrivateFiles(list) { if(tutorialWriteBlocked()) return; state.privateFiles = Array.isArray(list) ? list : []; renderChart(); },
@@ -9181,8 +10179,14 @@ void refreshHostIdentity();
     setExtensionResults(results){ state.extResults=Array.isArray(results)?results:[]; renderExtensionView(); },
     setActivePackage(id, { exclusive = false } = {}) {
       if(tutorialWriteBlocked()) return;
-      /* 外框框选永远是单选；exclusive 参数仅为兼容旧调用保留。 */
-      state.activePkgs = id ? new Set([id]) : new Set();
+      /* 兼容旧调用：默认仍是「只显示这一个包」；显式 additive 时才累加。
+         2026-12-06：外框框选的多选走包卡点击链路，本入口保持单选语义，
+         避免设置面板 / 恢复流程等外部调用意外把图表撑成多宫格。 */
+      if(id && !exclusive && state.activePkgs.has(id) && state.activePkgs.size>1){
+        state.activePkgs = new Set([...state.activePkgs].filter((x)=>x!==id));
+      }else{
+        state.activePkgs = id ? new Set([id]) : new Set();
+      }
       state.extSelectedPackageId = id || '';
       autoEngineForPackage(state.packages.find((p)=>p.id===id));
       state.source = id ? { type: 'package', pkgId: id } : { type: 'host', pkgId: null };
@@ -9218,6 +10222,36 @@ void refreshHostIdentity();
     },
     openTutorial,
     renderLog,
+    /** 由根控制器注入反馈渠道快照（来自 core 的 resolveFeedbackChannels）。 */
+    setFeedbackChannels(next){
+      const raw=next&&typeof next==='object'?next:{};
+      feedbackChannels={
+        channels:Array.isArray(raw.channels)?raw.channels:[],
+        recommended:raw.recommended||null,
+        provenance:String(raw.provenance||'unset'),
+        available:raw.available===true,
+      };
+      renderLogFeedback();
+    },
+    getFeedbackChannels(){ return feedbackChannels; },
+    /** 由根控制器注入文档坐标快照（来自 resolveUpstreamChannels）。 */
+    setGuideDocsCoords(coords){
+      guideDocsCoordsValue=coords&&typeof coords==='object'?coords:null;
+    },
+    /** 失败三联引导的统一入口（Toast / 队列行 / 外部调用都走它）。 */
+    runFailureGuide,
+    /** 按关联 ID 定位日志（供根控制器与 E2E 断言复用）。 */
+    focusLogByCorrelation,
+    clearLogFocus,
+    /** 富结构提示（原因 + 怎么办 + 三联引导），根控制器可直接调用。 */
+    notifyFailure(opts){ showRichToast({
+      level:'error',
+      msg:String(opts?.msg||''),
+      hint:String(opts?.hint||''),
+      helpTopic:String(opts?.helpTopic||'log'),
+      docSlug:String(opts?.docSlug||'queue-and-logs'),
+      correlationId:String(opts?.correlationId||''),
+    }); },
   };
 }
 

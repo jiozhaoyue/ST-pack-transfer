@@ -1,189 +1,177 @@
 {
   "version": 1,
   "files": {
-    "docs/DEVELOPER-GUIDE.md": "491597ef5be74e901a5048120a6cb98930a9271084fc1f88e5bbf15640839d1f",
-    "docs/HANDOFF-2026-11-21-quality-pass.md": "a7776f26a24c91e1fcf74d3bd82e56a770e6482ea03109790cf69c8943a4913d",
-    "docs/HANDOFF-2026-11-21.md": "0a44fb5ffc7d874be138aca3f83a1032c39b612eb20295af47c15e1a442896bd",
-    "docs/HANDOFF-2026-11-22.md": "ad05ef47eb0647aa1e9644900825983eed91f60553f24f1269ba74e017e4d446",
-    "docs/_config.yml": "4158c65372fa1362448cd0cbbe10c1f176a5aa70ace9c765594cd5c9360a009c",
-    "docs/_layouts/default.html": "a31a991d951dc7284e0c00c27734e343b7498c7f929b233e5209cb4ca03e5764",
-    "docs/assets/review-shots/01-desktop-tutorial-overlay-clean.png": "ff0c326a0e60ed72312d0ff94ca49d443ece095741c4c439258a62b82d043ff2",
-    "docs/assets/review-shots/02-desktop-zone-single-header.png": "fe74fb190a2055d97f842876993e06e3b89d1c629e3b448df2f97bb4d993a16b",
-    "docs/assets/review-shots/03-desktop-ext-package-single-line.png": "e8ea7f933b5415f9d5fd2fd4a812be34ff6958c409671e1d4468363161ddf838",
-    "docs/assets/review-shots/04-desktop-workbench-full.png": "abfbef0b3a8a758a43d5cba3af70cb70a4b3c93ce83e1af91948a54bb53cf1b5",
-    "docs/assets/review-shots/05-mobile-ext-package-responsive.png": "fe5dbb0661b43caf03769cc92158d621a7f88f93492d1c502f0d757b8042dcb4",
-    "docs/assets/review-shots/06-mobile-zone-drawer.png": "f95c15d40e6a5534575ad5cc554ecedcfea1aa252eccfd002f28d974fa72f349",
-    "docs/assets/shots/desktop-01-tutorial-goal.png": "1ee73c8c80e9b0d3bcd537385d9b8803f2b33741950a4ad42df03bd3be42bd47",
-    "docs/assets/shots/desktop-02-tutorial-step.png": "8d9a69ca958231d44e9a5c164fd391e1966ec9c90361e7e07e0dc6094b9664fc",
-    "docs/assets/shots/desktop-03-workbench-demo.png": "b367cfa3062627f7fa204c486305d6b1771d92ddb2bed8e05f12574c4a9c90af",
-    "docs/assets/shots/desktop-04-export-area.png": "b107e355e0d2f9d6aa7cb53d84443d8c4f268156ed52da24aa1e6c9d7ac45ebe",
-    "docs/assets/shots/desktop-05-extension-manager.png": "d4622dc04a6ad0e77561f5b1e21c40499823f35ffc6d7c277adb23fa45c6c311",
-    "docs/assets/shots/desktop-06-extension-pack.png": "2cefb99d674a0d4fb0589211d9bd0470ff54cbb906bd07477a751279b2fad33f",
-    "docs/assets/shots/desktop-07-transfer-lan.png": "a7811534f4b22f76d58875d7228f3fb62f984b730948f2cd803a77d836f1ccd0",
-    "docs/assets/shots/desktop-08-transfer-cloud.png": "0642c3f8287ff98610062c4b723538c5e7d3d16c30f29b6adf6e94c196a88f37",
-    "docs/assets/shots/desktop-09-transfer-webdav.png": "748b2f7b7923218736edf29b634f3ce2e75ed58a0b4fa117506dd6d9fee14d8e",
-    "docs/assets/shots/desktop-10-storage-inspector.png": "b1a07f498083ab703844c65055b4e7436ce6f8ee7ea561e7596eebb33449d159",
-    "docs/assets/shots/desktop-11-storage-localstorage.png": "e089c381adca861693bc3aeecb596bfb8cfdf6e31d1d67208bd830c2da893627",
-    "docs/assets/shots/desktop-12-log-view.png": "8a5168fcd7e99de81da575d1e22c50d15f196171073ebdc10c406f338e0535f1",
-    "docs/assets/shots/desktop-13-task-queue.png": "f86b34b8a8c2c57b9a637670c81846afcb329690f5f1633e9512ff99c4ee73e2",
-    "docs/assets/shots/desktop-14-settings.png": "f38beaf0bfb5b952b7c9a29bb2fdfa4daa59d931565cccf2205093574b11f551",
-    "docs/assets/shots/desktop-15-changelog.png": "2e621401b8cc38a4fbebfa79a6eccd0513c8c5ed01a9cc95d0142f850378dfd2",
-    "docs/assets/shots/mobile-01-tutorial-goal.png": "73f567fbcd79c700d52e8ffb0866001d5575e326af29ef2b76b473a813b200e8",
-    "docs/assets/shots/mobile-02-tutorial-step.png": "463da97b71b77e38c4393033568468e81d512b331c70c187772d2257e9405d0f",
-    "docs/assets/shots/mobile-03-workbench-demo.png": "e7a4b4de2929a5b7ea41be62656ecf6f57dee671446dd5e76dadf11487de99ad",
-    "docs/assets/shots/mobile-04-extension-manager.png": "f80e3f00f96c8c9506bbc9171732861a80cd7a4caa26d763ba4c8f05b32ed50a",
-    "docs/assets/shots/mobile-05-extension-pack.png": "2a311f113d8f8fdce47a0bbfbd951de7870fe9e8d984a6258009c3cc6dd407ee",
-    "docs/assets/shots/mobile-06-transfer.png": "b4973050d51f9e4e80039242115d22d1b913301ddfb2e928d0fe4750fb6624e9",
-    "docs/assets/shots/mobile-07-export-area.png": "d85a85c9c8a7b5dd9c157fc4fc44cb66306a4f448f54928ec7faa20d0428ccca",
-    "docs/assets/shots/mobile-08-task-queue.png": "56aea067d8d43a307cda46d12bbf04fb0aecfb82e9e1629642a77dd879ce5a48",
-    "docs/assets/shots/mobile-09-log-view.png": "2731c8017e1b27baea19b4747d48e60ed1b14ab41e6071fa45e1ffe6d6619670",
-    "docs/convert.en.md": "0562decd24df0855eb51d5797dbe118766ddadf8b23b428284baf84363d06440",
-    "docs/convert.md": "c1ca1b4295f72f2daf2dead1056b03aa7531b0d7baecc4d21bebfd91f97cfb73",
-    "docs/docs.js": "1a7d87fee8478f33afea889413f6bb5aa8c0315d7faf4fdca09328284a660692",
-    "docs/engines.en.md": "0c4bfc583cc1f66537f7947e7415e8b584e81312b59f017e06ecc8d74a4b269f",
-    "docs/engines.md": "b09e08b96cad50235ec476d07f11ac0188e378cc2ea8d3d0bfb09a66df4b3785",
-    "docs/extensions.en.md": "fb4f826c2d13f8ce02d036a970641bbe7a20e808363ea74250dbf40a0786dc47",
-    "docs/extensions.md": "75a34dfe7d38660cdbef99e214fa25118059319c8f2108fdd6958348546dbb0a",
-    "docs/faq.en.md": "7fe69cc11c9824f7f35173a8a4614fc35985593f255d549344e5e37fb4d8b3ac",
-    "docs/faq.md": "f2266f10f302aefa0210eba812578eb59a4794fc43c7b411b44fd8ee9674e0c8",
-    "docs/form-factor-matrix.md": "1b1475937dece517f4e14f79e894b8ce3b5c5168befa3a7df3e0977ff4bed42c",
-    "docs/formats.en.md": "7d5e0edc523c4d3ae5bd1da5c85f24377727b9a8da3779c867eff7df72165b9c",
-    "docs/formats.md": "c228b5bd169c38e06990ee1459aa43bfe18ae3056d17d82172cb63bf839921ac",
-    "docs/host-pull.en.md": "b8f22d31d8463f2ded2596ec82e52d0dfb66ca141f8ab42ca8b4747b3f021676",
-    "docs/host-pull.md": "2d88338e5d4555b2949fee0f13720061dec1a9891700f5d055f93f4824b1e6ac",
-    "docs/index.en.md": "f370ed503a39ed0d465020a8be2d68f7d58e877e35a5ef874bcd6789add32b28",
-    "docs/index.md": "281681b87cc7dbb6de240ca6fd71819f4afcd6e19e580916d98fd1c340d410b6",
-    "docs/install.en.md": "b897b8a27927eb709186d47ed54127c0918818b925f672c476b9077042d0bf15",
-    "docs/install.md": "c83216dd7dcbb90d2dd8a66e680d9195ea5ae57e742dfb5157d8205142b64d12",
-    "docs/issue-report.en.md": "b5f381f7449f9ddc0b3c2e5aa92a17332b329b4334804c8120b06f765b8996eb",
-    "docs/issue-report.md": "315833eb2da199aaa8f9ec4cacd6b2d3691f8bd9ddd0d1c8fc4866180baf8a0d",
-    "docs/privacy.en.md": "e5309fb73af63b5d6f257ec6de3de44e66f25faa6c09da60e22327fcd356865f",
-    "docs/privacy.md": "2b55b0a437e7a3223bd9623b44f914a92e379f3aaa285fd6b1d9e1039090ecb0",
-    "docs/queue-and-logs.en.md": "65cd1744bb49f1273525c39dcd29bd5da7f060fe222f8ae3f38eecd9e4da69eb",
-    "docs/queue-and-logs.md": "8282ffe1c998d6bf646e075cfe561121d106f3f4c5c8fbc081536623a33810a8",
-    "docs/restore.en.md": "1f4c61fd497775d4aab4de64497c2ceb449b9bd9edf580ba195ee2842aa59dd0",
-    "docs/restore.md": "f124bdd1150ca8cbae2f9ec1103d07adff0a8b9c3e8710d4f44056e05eb4fa2e",
-    "docs/storage.en.md": "b1a9b1225f687a8ffd0c82930d5679a5b851d14e3c9cfe60c4d728a50f620946",
-    "docs/storage.md": "724c03853183a3fc54a9102d57d28da878319df854727aa0f652c11f3962e18d",
-    "docs/style.css": "8b36b66b39c27f1d6a37d919c423b81cb7bf5087030e03e9aa7fdec656f6a5d8",
-    "docs/testing.en.md": "f0efdf5f07d57959a6338ac4e5338f7b9728b2071ff1f31c46228c75bb4ed50c",
-    "docs/testing.md": "1a9c69c9fc05820631736d98a55f9efcea1f0c49d9b3fb02110950eaee9ddc71",
-    "docs/transfer.en.md": "a77d403b1a1def1c22c68e1847ff5210d3f6b90cee9d5a30f8cd1e132de0c963",
-    "docs/transfer.md": "af02f2e4699e9d633812516e74502ecdda6b1e512a800bcf843955b80cdc908f",
-    "docs/tutorial.en.md": "69aaa943201be9165fb3c03cc8a454b23303d4ade25c2731be8b4a558ed0f2b2",
-    "docs/tutorial.md": "c27e29f6de36b3ae6e7dc81362fad808d1c688a920215099c4ea5f8151a1ddd0"
+    "docs/dev/DEVELOPER-GUIDE.md": "a80c995e05f62291608568e069ad0add926ccf1ffa852bfc95acf551c76689d9",
+    "docs/dev/form-factor-matrix.md": "1b1475937dece517f4e14f79e894b8ce3b5c5168befa3a7df3e0977ff4bed42c",
+    "docs/public/_config.yml": "10db7381f8c8d05c0baea44b4632548dc79cb57186da61727a8faf32dd25b1e7",
+    "docs/public/_data/kb/errors.json": "43474080846d5719c500e901c1abaa86287eb4b226928b33be07ddbf7b9356c4",
+    "docs/public/_data/kb/features.json": "ed4107bcfea97b0e98e579748d1865e4395f4eab3a6ebf36afff3f6601a4bac7",
+    "docs/public/_data/kb/hosts.json": "c016e4dccd4e82a5ac4f3bb1530318c3d70297b5c8c731cfaa36c1d4991e0c74",
+    "docs/public/_data/kb/limits.json": "1a4b864296b9c67d2c008b04378cc1d9b3645ed4e0fab7167a81ce56d275c0a9",
+    "docs/public/_includes/capability-matrix.html": "7c5cd1dd5e5ac72efb1b06a4a18081d487c3464c18397fb9a8ae8c1f9ee0f6f6",
+    "docs/public/_includes/kb-block.html": "a41385f362fe9ea4d06e27359076bc6ee8b7ecfdc72dd369d0042b772d71bf45",
+    "docs/public/_layouts/default.html": "72b5c8f7169c17cbd201f2c3c829b64ab8eed5c778d6cdfbbb924d00580e548d",
+    "docs/public/convert.en.md": "24af1564885a006867e3934c3681c34cb95626e24a2d8a554585f771c576a4fe",
+    "docs/public/convert.md": "2a274a8603beb9fd574cdd2b999979590ea5b9e797b378a61aa829b74843f91d",
+    "docs/public/docs.js": "62c16770be961f4e8a88e20310797a4ff1b241696f4cccb42ace46817b44f3c9",
+    "docs/public/engines.en.md": "0c4bfc583cc1f66537f7947e7415e8b584e81312b59f017e06ecc8d74a4b269f",
+    "docs/public/engines.md": "b09e08b96cad50235ec476d07f11ac0188e378cc2ea8d3d0bfb09a66df4b3785",
+    "docs/public/extensions.en.md": "fb4f826c2d13f8ce02d036a970641bbe7a20e808363ea74250dbf40a0786dc47",
+    "docs/public/extensions.md": "75a34dfe7d38660cdbef99e214fa25118059319c8f2108fdd6958348546dbb0a",
+    "docs/public/faq.en.md": "198756e3b81048be73d6285280a4a79580b99b8bca8c67ea309fadab25c3f0b1",
+    "docs/public/faq.md": "442c50edc568206286b963b248684d8fb65fc31a2a3c85810fce0d37a12d2f3b",
+    "docs/public/formats.en.md": "7d5e0edc523c4d3ae5bd1da5c85f24377727b9a8da3779c867eff7df72165b9c",
+    "docs/public/formats.md": "c228b5bd169c38e06990ee1459aa43bfe18ae3056d17d82172cb63bf839921ac",
+    "docs/public/host-pull.en.md": "b8f22d31d8463f2ded2596ec82e52d0dfb66ca141f8ab42ca8b4747b3f021676",
+    "docs/public/host-pull.md": "2d88338e5d4555b2949fee0f13720061dec1a9891700f5d055f93f4824b1e6ac",
+    "docs/public/index.en.md": "993c79b791191d47d64529a15b702537388f1d5128a5831efac33875daf9dcd4",
+    "docs/public/index.md": "490e473c6a03792c6842598629290edd63eb067c29cfe9cfbeaefd558d0776e5",
+    "docs/public/install.en.md": "b897b8a27927eb709186d47ed54127c0918818b925f672c476b9077042d0bf15",
+    "docs/public/install.md": "c83216dd7dcbb90d2dd8a66e680d9195ea5ae57e742dfb5157d8205142b64d12",
+    "docs/public/issue-report.en.md": "b5f381f7449f9ddc0b3c2e5aa92a17332b329b4334804c8120b06f765b8996eb",
+    "docs/public/issue-report.md": "315833eb2da199aaa8f9ec4cacd6b2d3691f8bd9ddd0d1c8fc4866180baf8a0d",
+    "docs/public/privacy.en.md": "e5309fb73af63b5d6f257ec6de3de44e66f25faa6c09da60e22327fcd356865f",
+    "docs/public/privacy.md": "2b55b0a437e7a3223bd9623b44f914a92e379f3aaa285fd6b1d9e1039090ecb0",
+    "docs/public/queue-and-logs.en.md": "65cd1744bb49f1273525c39dcd29bd5da7f060fe222f8ae3f38eecd9e4da69eb",
+    "docs/public/queue-and-logs.md": "8282ffe1c998d6bf646e075cfe561121d106f3f4c5c8fbc081536623a33810a8",
+    "docs/public/restore.en.md": "7376ffab92cef21fc7e55fc019d5557ae531ffde5915a066d9732c83c5fc4119",
+    "docs/public/restore.md": "4d1e2e2743cc0eb525735da9ea50eb56c63f3f24f60de599dfcd72ef2b7368df",
+    "docs/public/search.json": "825023725d3fe32760f5cee03be20c9bad7c1336ec07eed3a798e3ce9c1a20b5",
+    "docs/public/storage.en.md": "b1a9b1225f687a8ffd0c82930d5679a5b851d14e3c9cfe60c4d728a50f620946",
+    "docs/public/storage.md": "724c03853183a3fc54a9102d57d28da878319df854727aa0f652c11f3962e18d",
+    "docs/public/style.css": "f0315006315691f837a8077d5b28a28a352472adaa07a5efd697164569267c85",
+    "docs/public/testing.en.md": "f0efdf5f07d57959a6338ac4e5338f7b9728b2071ff1f31c46228c75bb4ed50c",
+    "docs/public/testing.md": "1a9c69c9fc05820631736d98a55f9efcea1f0c49d9b3fb02110950eaee9ddc71",
+    "docs/public/transfer.en.md": "e9af664b192ee3fc5904abfd89b8376e727857d727bace6d6fff5e6469973182",
+    "docs/public/transfer.md": "5f97fd052ad41c9491f1df29e658bb567ffe7e6ff2c977d04ecabe400cc4324a",
+    "docs/public/tutorial.en.md": "69aaa943201be9165fb3c03cc8a454b23303d4ade25c2731be8b4a558ed0f2b2",
+    "docs/public/tutorial.md": "c27e29f6de36b3ae6e7dc81362fad808d1c688a920215099c4ea5f8151a1ddd0"
   },
   "pairs": [
     {
-      "zh": "docs/index.md",
-      "en": "docs/index.en.md",
+      "zh": "docs/public/index.md",
+      "en": "docs/public/index.en.md",
       "translation": "required",
-      "sourceHash": "281681b87cc7dbb6de240ca6fd71819f4afcd6e19e580916d98fd1c340d410b6",
-      "translationHash": "f370ed503a39ed0d465020a8be2d68f7d58e877e35a5ef874bcd6789add32b28"
+      "sourceHash": "490e473c6a03792c6842598629290edd63eb067c29cfe9cfbeaefd558d0776e5",
+      "translationHash": "993c79b791191d47d64529a15b702537388f1d5128a5831efac33875daf9dcd4"
     },
     {
-      "zh": "docs/install.md",
-      "en": "docs/install.en.md",
+      "zh": "docs/public/install.md",
+      "en": "docs/public/install.en.md",
       "translation": "required",
       "sourceHash": "c83216dd7dcbb90d2dd8a66e680d9195ea5ae57e742dfb5157d8205142b64d12",
       "translationHash": "b897b8a27927eb709186d47ed54127c0918818b925f672c476b9077042d0bf15"
     },
     {
-      "zh": "docs/formats.md",
-      "en": "docs/formats.en.md",
+      "zh": "docs/public/formats.md",
+      "en": "docs/public/formats.en.md",
       "translation": "required",
       "sourceHash": "c228b5bd169c38e06990ee1459aa43bfe18ae3056d17d82172cb63bf839921ac",
       "translationHash": "7d5e0edc523c4d3ae5bd1da5c85f24377727b9a8da3779c867eff7df72165b9c"
     },
     {
-      "zh": "docs/convert.md",
-      "en": "docs/convert.en.md",
+      "zh": "docs/public/convert.md",
+      "en": "docs/public/convert.en.md",
       "translation": "required",
-      "sourceHash": "c1ca1b4295f72f2daf2dead1056b03aa7531b0d7baecc4d21bebfd91f97cfb73",
-      "translationHash": "0562decd24df0855eb51d5797dbe118766ddadf8b23b428284baf84363d06440"
+      "sourceHash": "2a274a8603beb9fd574cdd2b999979590ea5b9e797b378a61aa829b74843f91d",
+      "translationHash": "24af1564885a006867e3934c3681c34cb95626e24a2d8a554585f771c576a4fe"
     },
     {
-      "zh": "docs/host-pull.md",
-      "en": "docs/host-pull.en.md",
+      "zh": "docs/public/host-pull.md",
+      "en": "docs/public/host-pull.en.md",
       "translation": "required",
       "sourceHash": "2d88338e5d4555b2949fee0f13720061dec1a9891700f5d055f93f4824b1e6ac",
       "translationHash": "b8f22d31d8463f2ded2596ec82e52d0dfb66ca141f8ab42ca8b4747b3f021676"
     },
     {
-      "zh": "docs/restore.md",
-      "en": "docs/restore.en.md",
+      "zh": "docs/public/restore.md",
+      "en": "docs/public/restore.en.md",
       "translation": "required",
-      "sourceHash": "f124bdd1150ca8cbae2f9ec1103d07adff0a8b9c3e8710d4f44056e05eb4fa2e",
-      "translationHash": "1f4c61fd497775d4aab4de64497c2ceb449b9bd9edf580ba195ee2842aa59dd0"
+      "sourceHash": "4d1e2e2743cc0eb525735da9ea50eb56c63f3f24f60de599dfcd72ef2b7368df",
+      "translationHash": "7376ffab92cef21fc7e55fc019d5557ae531ffde5915a066d9732c83c5fc4119"
     },
     {
-      "zh": "docs/extensions.md",
-      "en": "docs/extensions.en.md",
+      "zh": "docs/public/extensions.md",
+      "en": "docs/public/extensions.en.md",
       "translation": "required",
       "sourceHash": "75a34dfe7d38660cdbef99e214fa25118059319c8f2108fdd6958348546dbb0a",
       "translationHash": "fb4f826c2d13f8ce02d036a970641bbe7a20e808363ea74250dbf40a0786dc47"
     },
     {
-      "zh": "docs/transfer.md",
-      "en": "docs/transfer.en.md",
+      "zh": "docs/public/transfer.md",
+      "en": "docs/public/transfer.en.md",
       "translation": "required",
-      "sourceHash": "af02f2e4699e9d633812516e74502ecdda6b1e512a800bcf843955b80cdc908f",
-      "translationHash": "a77d403b1a1def1c22c68e1847ff5210d3f6b90cee9d5a30f8cd1e132de0c963"
+      "sourceHash": "5f97fd052ad41c9491f1df29e658bb567ffe7e6ff2c977d04ecabe400cc4324a",
+      "translationHash": "e9af664b192ee3fc5904abfd89b8376e727857d727bace6d6fff5e6469973182"
     },
     {
-      "zh": "docs/storage.md",
-      "en": "docs/storage.en.md",
+      "zh": "docs/public/storage.md",
+      "en": "docs/public/storage.en.md",
       "translation": "required",
       "sourceHash": "724c03853183a3fc54a9102d57d28da878319df854727aa0f652c11f3962e18d",
       "translationHash": "b1a9b1225f687a8ffd0c82930d5679a5b851d14e3c9cfe60c4d728a50f620946"
     },
     {
-      "zh": "docs/engines.md",
-      "en": "docs/engines.en.md",
+      "zh": "docs/public/engines.md",
+      "en": "docs/public/engines.en.md",
       "translation": "required",
       "sourceHash": "b09e08b96cad50235ec476d07f11ac0188e378cc2ea8d3d0bfb09a66df4b3785",
       "translationHash": "0c4bfc583cc1f66537f7947e7415e8b584e81312b59f017e06ecc8d74a4b269f"
     },
     {
-      "zh": "docs/privacy.md",
-      "en": "docs/privacy.en.md",
+      "zh": "docs/public/privacy.md",
+      "en": "docs/public/privacy.en.md",
       "translation": "required",
       "sourceHash": "2b55b0a437e7a3223bd9623b44f914a92e379f3aaa285fd6b1d9e1039090ecb0",
       "translationHash": "e5309fb73af63b5d6f257ec6de3de44e66f25faa6c09da60e22327fcd356865f"
     },
     {
-      "zh": "docs/tutorial.md",
-      "en": "docs/tutorial.en.md",
+      "zh": "docs/public/tutorial.md",
+      "en": "docs/public/tutorial.en.md",
       "translation": "required",
       "sourceHash": "c27e29f6de36b3ae6e7dc81362fad808d1c688a920215099c4ea5f8151a1ddd0",
       "translationHash": "69aaa943201be9165fb3c03cc8a454b23303d4ade25c2731be8b4a558ed0f2b2"
     },
     {
-      "zh": "docs/faq.md",
-      "en": "docs/faq.en.md",
+      "zh": "docs/public/faq.md",
+      "en": "docs/public/faq.en.md",
       "translation": "required",
-      "sourceHash": "f2266f10f302aefa0210eba812578eb59a4794fc43c7b411b44fd8ee9674e0c8",
-      "translationHash": "7fe69cc11c9824f7f35173a8a4614fc35985593f255d549344e5e37fb4d8b3ac"
+      "sourceHash": "442c50edc568206286b963b248684d8fb65fc31a2a3c85810fce0d37a12d2f3b",
+      "translationHash": "198756e3b81048be73d6285280a4a79580b99b8bca8c67ea309fadab25c3f0b1"
     },
     {
-      "zh": "docs/testing.md",
-      "en": "docs/testing.en.md",
+      "zh": "docs/public/testing.md",
+      "en": "docs/public/testing.en.md",
       "translation": "required",
       "sourceHash": "1a9c69c9fc05820631736d98a55f9efcea1f0c49d9b3fb02110950eaee9ddc71",
       "translationHash": "f0efdf5f07d57959a6338ac4e5338f7b9728b2071ff1f31c46228c75bb4ed50c"
     },
     {
-      "zh": "docs/queue-and-logs.md",
-      "en": "docs/queue-and-logs.en.md",
+      "zh": "docs/public/queue-and-logs.md",
+      "en": "docs/public/queue-and-logs.en.md",
       "translation": "required",
       "sourceHash": "8282ffe1c998d6bf646e075cfe561121d106f3f4c5c8fbc081536623a33810a8",
       "translationHash": "65cd1744bb49f1273525c39dcd29bd5da7f060fe222f8ae3f38eecd9e4da69eb"
     },
     {
-      "zh": "docs/DEVELOPER-GUIDE.md",
+      "zh": "docs/public/issue-report.md",
+      "en": "docs/public/issue-report.en.md",
+      "translation": "required",
+      "sourceHash": "315833eb2da199aaa8f9ec4cacd6b2d3691f8bd9ddd0d1c8fc4866180baf8a0d",
+      "translationHash": "b5f381f7449f9ddc0b3c2e5aa92a17332b329b4334804c8120b06f765b8996eb"
+    },
+    {
+      "zh": "docs/dev/DEVELOPER-GUIDE.md",
       "en": null,
       "translation": "pending",
-      "sourceHash": "491597ef5be74e901a5048120a6cb98930a9271084fc1f88e5bbf15640839d1f",
+      "sourceHash": "a80c995e05f62291608568e069ad0add926ccf1ffa852bfc95acf551c76689d9",
+      "translationHash": null
+    },
+    {
+      "zh": "docs/dev/form-factor-matrix.md",
+      "en": null,
+      "translation": "pending",
+      "sourceHash": "1b1475937dece517f4e14f79e894b8ce3b5c5168befa3a7df3e0977ff4bed42c",
       "translationHash": null
     }
   ],
@@ -194,106 +182,106 @@
       "style.css",
       "tooling/capture-docs-shots.cjs"
     ],
-    "sourcesHash": "b229433d0b1fc996a4070ec3d0e8914568c605cb84e65fa5b9d77540307cda8c",
+    "sourcesHash": "7f0609361bf6d6aafa7f2e752ccb5f438647e42cef02a19c9ce1cfef313fe4df",
     "pages": {
-      "docs/convert.en.md": [
-        "docs/assets/shots/desktop-03-workbench-demo.png",
-        "docs/assets/shots/desktop-04-export-area.png",
-        "docs/assets/shots/mobile-07-export-area.png"
+      "docs/public/convert.en.md": [
+        "docs/public/assets/shots/desktop-03-workbench-demo.png",
+        "docs/public/assets/shots/desktop-04-export-area.png",
+        "docs/public/assets/shots/mobile-07-export-area.png"
       ],
-      "docs/convert.md": [
-        "docs/assets/shots/desktop-03-workbench-demo.png",
-        "docs/assets/shots/desktop-04-export-area.png",
-        "docs/assets/shots/mobile-07-export-area.png"
+      "docs/public/convert.md": [
+        "docs/public/assets/shots/desktop-03-workbench-demo.png",
+        "docs/public/assets/shots/desktop-04-export-area.png",
+        "docs/public/assets/shots/mobile-07-export-area.png"
       ],
-      "docs/extensions.en.md": [
-        "docs/assets/shots/desktop-05-extension-manager.png",
-        "docs/assets/shots/desktop-06-extension-pack.png",
-        "docs/assets/shots/mobile-04-extension-manager.png",
-        "docs/assets/shots/mobile-05-extension-pack.png"
+      "docs/public/extensions.en.md": [
+        "docs/public/assets/shots/desktop-05-extension-manager.png",
+        "docs/public/assets/shots/desktop-06-extension-pack.png",
+        "docs/public/assets/shots/mobile-04-extension-manager.png",
+        "docs/public/assets/shots/mobile-05-extension-pack.png"
       ],
-      "docs/extensions.md": [
-        "docs/assets/shots/desktop-05-extension-manager.png",
-        "docs/assets/shots/desktop-06-extension-pack.png",
-        "docs/assets/shots/mobile-04-extension-manager.png",
-        "docs/assets/shots/mobile-05-extension-pack.png"
+      "docs/public/extensions.md": [
+        "docs/public/assets/shots/desktop-05-extension-manager.png",
+        "docs/public/assets/shots/desktop-06-extension-pack.png",
+        "docs/public/assets/shots/mobile-04-extension-manager.png",
+        "docs/public/assets/shots/mobile-05-extension-pack.png"
       ],
-      "docs/install.en.md": [
-        "docs/assets/shots/desktop-01-tutorial-goal.png",
-        "docs/assets/shots/desktop-02-tutorial-step.png"
+      "docs/public/install.en.md": [
+        "docs/public/assets/shots/desktop-01-tutorial-goal.png",
+        "docs/public/assets/shots/desktop-02-tutorial-step.png"
       ],
-      "docs/install.md": [
-        "docs/assets/shots/desktop-01-tutorial-goal.png",
-        "docs/assets/shots/desktop-02-tutorial-step.png"
+      "docs/public/install.md": [
+        "docs/public/assets/shots/desktop-01-tutorial-goal.png",
+        "docs/public/assets/shots/desktop-02-tutorial-step.png"
       ],
-      "docs/storage.en.md": [
-        "docs/assets/shots/desktop-10-storage-inspector.png",
-        "docs/assets/shots/desktop-11-storage-localstorage.png"
+      "docs/public/storage.en.md": [
+        "docs/public/assets/shots/desktop-10-storage-inspector.png",
+        "docs/public/assets/shots/desktop-11-storage-localstorage.png"
       ],
-      "docs/storage.md": [
-        "docs/assets/shots/desktop-10-storage-inspector.png",
-        "docs/assets/shots/desktop-11-storage-localstorage.png"
+      "docs/public/storage.md": [
+        "docs/public/assets/shots/desktop-10-storage-inspector.png",
+        "docs/public/assets/shots/desktop-11-storage-localstorage.png"
       ],
-      "docs/transfer.en.md": [
-        "docs/assets/shots/desktop-07-transfer-lan.png",
-        "docs/assets/shots/desktop-08-transfer-cloud.png",
-        "docs/assets/shots/desktop-09-transfer-webdav.png",
-        "docs/assets/shots/mobile-06-transfer.png"
+      "docs/public/transfer.en.md": [
+        "docs/public/assets/shots/desktop-07-transfer-lan.png",
+        "docs/public/assets/shots/desktop-08-transfer-cloud.png",
+        "docs/public/assets/shots/desktop-09-transfer-webdav.png",
+        "docs/public/assets/shots/mobile-06-transfer.png"
       ],
-      "docs/transfer.md": [
-        "docs/assets/shots/desktop-07-transfer-lan.png",
-        "docs/assets/shots/desktop-08-transfer-cloud.png",
-        "docs/assets/shots/desktop-09-transfer-webdav.png",
-        "docs/assets/shots/mobile-06-transfer.png"
+      "docs/public/transfer.md": [
+        "docs/public/assets/shots/desktop-07-transfer-lan.png",
+        "docs/public/assets/shots/desktop-08-transfer-cloud.png",
+        "docs/public/assets/shots/desktop-09-transfer-webdav.png",
+        "docs/public/assets/shots/mobile-06-transfer.png"
       ],
-      "docs/tutorial.en.md": [
-        "docs/assets/shots/desktop-12-log-view.png",
-        "docs/assets/shots/desktop-13-task-queue.png",
-        "docs/assets/shots/desktop-14-settings.png",
-        "docs/assets/shots/desktop-15-changelog.png",
-        "docs/assets/shots/mobile-01-tutorial-goal.png",
-        "docs/assets/shots/mobile-02-tutorial-step.png",
-        "docs/assets/shots/mobile-03-workbench-demo.png",
-        "docs/assets/shots/mobile-08-task-queue.png",
-        "docs/assets/shots/mobile-09-log-view.png"
+      "docs/public/tutorial.en.md": [
+        "docs/public/assets/shots/desktop-12-log-view.png",
+        "docs/public/assets/shots/desktop-13-task-queue.png",
+        "docs/public/assets/shots/desktop-14-settings.png",
+        "docs/public/assets/shots/desktop-15-changelog.png",
+        "docs/public/assets/shots/mobile-01-tutorial-goal.png",
+        "docs/public/assets/shots/mobile-02-tutorial-step.png",
+        "docs/public/assets/shots/mobile-03-workbench-demo.png",
+        "docs/public/assets/shots/mobile-08-task-queue.png",
+        "docs/public/assets/shots/mobile-09-log-view.png"
       ],
-      "docs/tutorial.md": [
-        "docs/assets/shots/desktop-12-log-view.png",
-        "docs/assets/shots/desktop-13-task-queue.png",
-        "docs/assets/shots/desktop-14-settings.png",
-        "docs/assets/shots/desktop-15-changelog.png",
-        "docs/assets/shots/mobile-01-tutorial-goal.png",
-        "docs/assets/shots/mobile-02-tutorial-step.png",
-        "docs/assets/shots/mobile-03-workbench-demo.png",
-        "docs/assets/shots/mobile-08-task-queue.png",
-        "docs/assets/shots/mobile-09-log-view.png"
+      "docs/public/tutorial.md": [
+        "docs/public/assets/shots/desktop-12-log-view.png",
+        "docs/public/assets/shots/desktop-13-task-queue.png",
+        "docs/public/assets/shots/desktop-14-settings.png",
+        "docs/public/assets/shots/desktop-15-changelog.png",
+        "docs/public/assets/shots/mobile-01-tutorial-goal.png",
+        "docs/public/assets/shots/mobile-02-tutorial-step.png",
+        "docs/public/assets/shots/mobile-03-workbench-demo.png",
+        "docs/public/assets/shots/mobile-08-task-queue.png",
+        "docs/public/assets/shots/mobile-09-log-view.png"
       ]
     },
     "files": {
-      "docs/assets/shots/desktop-01-tutorial-goal.png": "1ee73c8c80e9b0d3bcd537385d9b8803f2b33741950a4ad42df03bd3be42bd47",
-      "docs/assets/shots/desktop-02-tutorial-step.png": "8d9a69ca958231d44e9a5c164fd391e1966ec9c90361e7e07e0dc6094b9664fc",
-      "docs/assets/shots/desktop-03-workbench-demo.png": "b367cfa3062627f7fa204c486305d6b1771d92ddb2bed8e05f12574c4a9c90af",
-      "docs/assets/shots/desktop-04-export-area.png": "b107e355e0d2f9d6aa7cb53d84443d8c4f268156ed52da24aa1e6c9d7ac45ebe",
-      "docs/assets/shots/desktop-05-extension-manager.png": "d4622dc04a6ad0e77561f5b1e21c40499823f35ffc6d7c277adb23fa45c6c311",
-      "docs/assets/shots/desktop-06-extension-pack.png": "2cefb99d674a0d4fb0589211d9bd0470ff54cbb906bd07477a751279b2fad33f",
-      "docs/assets/shots/desktop-07-transfer-lan.png": "a7811534f4b22f76d58875d7228f3fb62f984b730948f2cd803a77d836f1ccd0",
-      "docs/assets/shots/desktop-08-transfer-cloud.png": "0642c3f8287ff98610062c4b723538c5e7d3d16c30f29b6adf6e94c196a88f37",
-      "docs/assets/shots/desktop-09-transfer-webdav.png": "748b2f7b7923218736edf29b634f3ce2e75ed58a0b4fa117506dd6d9fee14d8e",
-      "docs/assets/shots/desktop-10-storage-inspector.png": "b1a07f498083ab703844c65055b4e7436ce6f8ee7ea561e7596eebb33449d159",
-      "docs/assets/shots/desktop-11-storage-localstorage.png": "e089c381adca861693bc3aeecb596bfb8cfdf6e31d1d67208bd830c2da893627",
-      "docs/assets/shots/desktop-12-log-view.png": "8a5168fcd7e99de81da575d1e22c50d15f196171073ebdc10c406f338e0535f1",
-      "docs/assets/shots/desktop-13-task-queue.png": "f86b34b8a8c2c57b9a637670c81846afcb329690f5f1633e9512ff99c4ee73e2",
-      "docs/assets/shots/desktop-14-settings.png": "f38beaf0bfb5b952b7c9a29bb2fdfa4daa59d931565cccf2205093574b11f551",
-      "docs/assets/shots/desktop-15-changelog.png": "2e621401b8cc38a4fbebfa79a6eccd0513c8c5ed01a9cc95d0142f850378dfd2",
-      "docs/assets/shots/mobile-01-tutorial-goal.png": "73f567fbcd79c700d52e8ffb0866001d5575e326af29ef2b76b473a813b200e8",
-      "docs/assets/shots/mobile-02-tutorial-step.png": "463da97b71b77e38c4393033568468e81d512b331c70c187772d2257e9405d0f",
-      "docs/assets/shots/mobile-03-workbench-demo.png": "e7a4b4de2929a5b7ea41be62656ecf6f57dee671446dd5e76dadf11487de99ad",
-      "docs/assets/shots/mobile-04-extension-manager.png": "f80e3f00f96c8c9506bbc9171732861a80cd7a4caa26d763ba4c8f05b32ed50a",
-      "docs/assets/shots/mobile-05-extension-pack.png": "2a311f113d8f8fdce47a0bbfbd951de7870fe9e8d984a6258009c3cc6dd407ee",
-      "docs/assets/shots/mobile-06-transfer.png": "b4973050d51f9e4e80039242115d22d1b913301ddfb2e928d0fe4750fb6624e9",
-      "docs/assets/shots/mobile-07-export-area.png": "d85a85c9c8a7b5dd9c157fc4fc44cb66306a4f448f54928ec7faa20d0428ccca",
-      "docs/assets/shots/mobile-08-task-queue.png": "56aea067d8d43a307cda46d12bbf04fb0aecfb82e9e1629642a77dd879ce5a48",
-      "docs/assets/shots/mobile-09-log-view.png": "2731c8017e1b27baea19b4747d48e60ed1b14ab41e6071fa45e1ffe6d6619670"
+      "docs/public/assets/shots/desktop-01-tutorial-goal.png": "1ee73c8c80e9b0d3bcd537385d9b8803f2b33741950a4ad42df03bd3be42bd47",
+      "docs/public/assets/shots/desktop-02-tutorial-step.png": "8d9a69ca958231d44e9a5c164fd391e1966ec9c90361e7e07e0dc6094b9664fc",
+      "docs/public/assets/shots/desktop-03-workbench-demo.png": "b367cfa3062627f7fa204c486305d6b1771d92ddb2bed8e05f12574c4a9c90af",
+      "docs/public/assets/shots/desktop-04-export-area.png": "b107e355e0d2f9d6aa7cb53d84443d8c4f268156ed52da24aa1e6c9d7ac45ebe",
+      "docs/public/assets/shots/desktop-05-extension-manager.png": "d4622dc04a6ad0e77561f5b1e21c40499823f35ffc6d7c277adb23fa45c6c311",
+      "docs/public/assets/shots/desktop-06-extension-pack.png": "2cefb99d674a0d4fb0589211d9bd0470ff54cbb906bd07477a751279b2fad33f",
+      "docs/public/assets/shots/desktop-07-transfer-lan.png": "a7811534f4b22f76d58875d7228f3fb62f984b730948f2cd803a77d836f1ccd0",
+      "docs/public/assets/shots/desktop-08-transfer-cloud.png": "0642c3f8287ff98610062c4b723538c5e7d3d16c30f29b6adf6e94c196a88f37",
+      "docs/public/assets/shots/desktop-09-transfer-webdav.png": "748b2f7b7923218736edf29b634f3ce2e75ed58a0b4fa117506dd6d9fee14d8e",
+      "docs/public/assets/shots/desktop-10-storage-inspector.png": "b1a07f498083ab703844c65055b4e7436ce6f8ee7ea561e7596eebb33449d159",
+      "docs/public/assets/shots/desktop-11-storage-localstorage.png": "e089c381adca861693bc3aeecb596bfb8cfdf6e31d1d67208bd830c2da893627",
+      "docs/public/assets/shots/desktop-12-log-view.png": "8a5168fcd7e99de81da575d1e22c50d15f196171073ebdc10c406f338e0535f1",
+      "docs/public/assets/shots/desktop-13-task-queue.png": "f86b34b8a8c2c57b9a637670c81846afcb329690f5f1633e9512ff99c4ee73e2",
+      "docs/public/assets/shots/desktop-14-settings.png": "f38beaf0bfb5b952b7c9a29bb2fdfa4daa59d931565cccf2205093574b11f551",
+      "docs/public/assets/shots/desktop-15-changelog.png": "2e621401b8cc38a4fbebfa79a6eccd0513c8c5ed01a9cc95d0142f850378dfd2",
+      "docs/public/assets/shots/mobile-01-tutorial-goal.png": "73f567fbcd79c700d52e8ffb0866001d5575e326af29ef2b76b473a813b200e8",
+      "docs/public/assets/shots/mobile-02-tutorial-step.png": "463da97b71b77e38c4393033568468e81d512b331c70c187772d2257e9405d0f",
+      "docs/public/assets/shots/mobile-03-workbench-demo.png": "e7a4b4de2929a5b7ea41be62656ecf6f57dee671446dd5e76dadf11487de99ad",
+      "docs/public/assets/shots/mobile-04-extension-manager.png": "f80e3f00f96c8c9506bbc9171732861a80cd7a4caa26d763ba4c8f05b32ed50a",
+      "docs/public/assets/shots/mobile-05-extension-pack.png": "2a311f113d8f8fdce47a0bbfbd951de7870fe9e8d984a6258009c3cc6dd407ee",
+      "docs/public/assets/shots/mobile-06-transfer.png": "b4973050d51f9e4e80039242115d22d1b913301ddfb2e928d0fe4750fb6624e9",
+      "docs/public/assets/shots/mobile-07-export-area.png": "d85a85c9c8a7b5dd9c157fc4fc44cb66306a4f448f54928ec7faa20d0428ccca",
+      "docs/public/assets/shots/mobile-08-task-queue.png": "56aea067d8d43a307cda46d12bbf04fb0aecfb82e9e1629642a77dd879ce5a48",
+      "docs/public/assets/shots/mobile-09-log-view.png": "2731c8017e1b27baea19b4747d48e60ed1b14ab41e6071fa45e1ffe6d6619670"
     }
   }
 }

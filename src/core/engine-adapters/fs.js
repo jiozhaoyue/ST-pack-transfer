@@ -26,6 +26,8 @@ import {
   parseDocValue,
   serializeDocValue,
 } from '../engine-model.js';
+// 十六进制唯一真源（2026-12-06 审计 A-4 去重）。
+import { toHex } from '../codec-utils.js';
 
 const PRESET_RECORDS_DIRECTORY = '.luker-preset-records';
 
@@ -60,8 +62,8 @@ export function presetRecordPath(dirKey, kind, name, namespace) {
   const tuple = kind === 'preset-state'
     ? ['preset-state', dirKey, name, namespace]
     : ['preset', dirKey, name];
-  const hex = Array.from(encoder.encode(JSON.stringify(tuple)))
-    .map((b) => b.toString(16).padStart(2, '0')).join('');
+  // 十六进制唯一真源：`codec-utils.toHex`（2026-12-06 审计 A-4 去重）。
+  const hex = toHex(encoder.encode(JSON.stringify(tuple)));
   const chunks = hex.match(/.{1,120}/g) || [];
   return `${folder}/${PRESET_RECORDS_DIRECTORY}/v1/${chunks.join('/')}/value.json`;
 }

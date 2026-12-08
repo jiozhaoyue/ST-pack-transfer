@@ -1,18 +1,29 @@
 /**
  * docs 隐私守卫：公开文档站只允许面向外人的说明文档。
  *
- * 硬规则（用户裁定）：
- * - docs/ 会被 GitHub Pages 原样部署，绝对不允许出现日期、Trellis/计划/交接/研究内容；
- * - 不允许本机绝对路径、实例目录、环回地址、本机端口、邮箱、真实凭据形态；
- * - 文件名与文件内容都检查，避免“改个名字藏进去”。
+ * 硬规则（用户裁定 + 三圈物理分层）：
+ * - **只允许 `docs/public/**` 被 GitHub Pages 构建**（`deploy.yml` 的 `source: ./docs/public`）；
+ *   因此本守卫的「发布面」= `docs/public/**`，其余 `docs/` 内容不构成泄露面。
+ * - `docs/` 根下只允许 `public/` 与 `dev/` 两个目录；出现 `HANDOFF-*` / `PLAN-*` / `*-audit`
+ *   一律失败（历史事故：4 个 HANDOFF 曾被 Pages 原样发布）。
+ * - `docs/public/**` 不得出现：日期、Trellis/计划/交接/研究引用、内部规则编号（`D-xx` / `R-xx` / `G-xx`）、
+ *   源码行号锚点（`src/x.js:123` / `index.js:123`）、本机绝对路径、实例目录、环回地址、本机端口、邮箱、凭据。
+ * - 文件名与文件内容都检查，避免「改个名字藏进去」。
+ *
+ * 白名单已整条删除（审计判定「留例外就会被利用」）：交接文档不再入库 `docs/`，无豁免对象。
  */
 import { readdirSync, statSync, readFileSync } from 'node:fs';
-import { join, extname } from 'node:path';
+import { join, extname, relative } from 'node:path';
 import { execFileSync } from 'node:child_process';
 
 const ROOT = process.cwd();
 const DOCS = join(ROOT, 'docs');
-const TEXT_EXT = new Set(['.md', '.markdown', '.yml', '.yaml', '.html', '.htm', '.js', '.mjs', '.cjs', '.css', '.json', '.txt']);
+const PUBLIC = join(DOCS, 'public');
+const DEV = join(DOCS, 'dev');
+const TEXT_EXT = new Set(['.md', '.markdown', '.yml', '.yaml', '.html', '.htm', '.js', '.mjs', '.cjs', '.css', '.json', '.txt', '.svg']);
+
+/** `docs/` 根下只允许这两个目录。 */
+const ALLOWED_TOP = new Set(['public', 'dev']);
 
 const FORBIDDEN_NAMES = [
   /^plan[\s._-]/i,
@@ -22,7 +33,10 @@ const FORBIDDEN_NAMES = [
   /^wip/i,
   /^research/i,
   /^tasks?$/i,
-  /^\.trellis$/i,
+  /^\.[\w-]*audit/i,
+  /^\.[\w-]*private/i,
+  /\.audit\.md$/i,
+  /-audit\.md$/i,
 ];
 
 const CONTENT_RULES = [
@@ -49,9 +63,27 @@ const CONTENT_RULES = [
     message: 'Trellis、计划、交接、研究或内部规范引用',
   },
   {
+    id: '内部规则编号',
+    // D-01 / R-33 / G-14：规则真源编号只允许留在 .trellis/spec，公开页出现即视为内部信息外泄。
+    // 用「前一个字符不是字母数字或连字符」防止误伤 S3-D-01 这类产品型号；尾随边界避免匹配到 D-0123。
+    re: /(?<![A-Za-z0-9-])(?:[DRG]-\d{2})(?!\d)/g,
+    message: '内部规则编号（D-xx / R-xx / G-xx）',
+  },
+  {
+    id: '源码行号锚点',
+    // src/ui/x.js:123 / index.js:1234 —— 实现锚点属于圈 2 开发者文档，公开页一律禁止。
+    re: /\b(?:[\w./-]+\.(?:js|mjs|cjs|css|json)):(\d+)\b/g,
+    message: '源码文件行号锚点',
+  },
+  {
     id: '本机绝对路径',
     re: /\b[A-Za-z]:[\\/]/g,
     message: 'Windows 盘符绝对路径',
+  },
+  {
+    id: '本机绝对路径',
+    re: /(?:^|[\s(])\/(?:home|Users|root|mnt|Volumes)\/[\w.-]+/g,
+    message: 'Unix 本机绝对路径',
   },
   {
     id: '本机实例',
@@ -75,23 +107,11 @@ const CONTENT_RULES = [
   },
 ];
 
-/**
- * 白名单文件（HANDOFF 交接文档）只保留永不放行的凭据 / 密钥规则（2026-11-22 红队修复）：
- * 日期、Trellis 引用、本机路径等是交接文档的正常语义，按文件名放行；
- * 但真实凭据形态无论藏在哪个文件都不得进入公开检出树，白名单不豁免。
- */
-const CREDENTIAL_RULE_IDS = new Set(['凭据']);
-
 const hits = [];
 
 /**
- * 公开文档站的真实发布口径 = GitHub Pages 工作流检出的**已入库**内容。
- *
- * `deploy.yml` 用 `actions/checkout` 检出后 `source: ./docs` 交给 Jekyll 构建，
- * 被 `.gitignore` 忽略的文件不在检出树里，永远不会上传，例如 `/docs/PLAN-*`。
- * 本地守卫若仍扫它们，就会在「本地干净、CI 也干净」的情况下报假失败，
- * 并诱导把约定内的计划文件搬离 `docs/`——所以这里按同一口径跳过被忽略项。
- *
+ * 公开文档站的真实发布口径 = `docs/public/**`（deploy.yml 的 source）。
+ * 被 `.gitignore` 忽略的文件不在 CI 检出树里，本地不应因它们报假失败。
  * 失败方向必须收紧：git 不可用时返回空集合，等于「一个都不跳过」，全量检查。
  */
 function ignoredInDocs() {
@@ -115,16 +135,6 @@ function ignoredInDocs() {
 const IGNORED = ignoredInDocs();
 const skipped = [];
 
-/**
- * 文件级白名单：HANDOFF 交接文档虽属内部交接产物，但按用户 2026-11 要求入库，
- * 文件名含"交接"语义而非对外隐私内容，故按文件名放行，不进日期 / 本机路径等内容检查。
- */
-const FILE_ALLOWLIST = [
-  /^docs\/HANDOFF-[^/]+\.md$/i,
-];
-const allowlisted = [];
-
-/** 目录整体被忽略时，git 只列目录里的文件，故按前缀判断。 */
 function isIgnoredDir(rel) {
   const prefix = `${rel}/`;
   for (const item of IGNORED) {
@@ -133,7 +143,8 @@ function isIgnoredDir(rel) {
   return false;
 }
 
-function walk(dir, prefix = 'docs') {
+/** 递归扫描一个目录，`prefix` 为仓库相对路径（正斜杠）。 */
+function walk(dir, prefix) {
   let entries = [];
   try {
     entries = readdirSync(dir, { withFileTypes: true });
@@ -141,15 +152,12 @@ function walk(dir, prefix = 'docs') {
     console.error(`docs 隐私守卫无法读取 ${prefix}：${error.message}`);
     process.exit(1);
   }
+
   for (const entry of entries) {
     const rel = `${prefix}/${entry.name}`;
     const full = join(dir, entry.name);
-    // 白名单文件（HANDOFF）：文件名规则与 gitignore 跳过放行，但内容检查不整体跳过——
-    // 仍扫描凭据 / 密钥规则（2026-11-22 红队修复，见 CREDENTIAL_RULE_IDS）。
-    const allowlistedFile = !entry.isDirectory() && FILE_ALLOWLIST.some((re) => re.test(rel));
-    if (allowlistedFile) {
-      allowlisted.push(rel);
-    } else if (entry.isDirectory()) {
+
+    if (entry.isDirectory()) {
       if (FORBIDDEN_NAMES.some((re) => re.test(entry.name))) {
         if (isIgnoredDir(rel)) {
           skipped.push(`${rel}/`);
@@ -160,26 +168,27 @@ function walk(dir, prefix = 'docs') {
       }
       walk(full, rel);
       continue;
-    } else {
-      if (FORBIDDEN_NAMES.some((re) => re.test(entry.name))) {
-        if (IGNORED.has(rel)) {
-          skipped.push(rel);
-          continue;
-        }
-        hits.push(`${rel} —— 文件名命中内部资料规则`);
+    }
+
+    if (FORBIDDEN_NAMES.some((re) => re.test(entry.name))) {
+      if (IGNORED.has(rel)) {
+        skipped.push(rel);
         continue;
       }
+      hits.push(`${rel} —— 文件名命中内部资料规则`);
+      continue;
     }
+
     if (!TEXT_EXT.has(extname(entry.name).toLowerCase())) continue;
-    if (!allowlistedFile && IGNORED.has(rel)) {
+    if (IGNORED.has(rel)) {
       skipped.push(rel);
       continue;
     }
+
     const text = readFileSync(full, 'utf8');
     const lines = text.split(/\r?\n/);
-    const rules = allowlistedFile ? CONTENT_RULES.filter((rule) => CREDENTIAL_RULE_IDS.has(rule.id)) : CONTENT_RULES;
     for (let i = 0; i < lines.length; i += 1) {
-      for (const rule of rules) {
+      for (const rule of CONTENT_RULES) {
         rule.re.lastIndex = 0;
         let match;
         // while 循环抓同一行的多处违规，不再只报第一处（2026-11-22 红队修复）。
@@ -192,27 +201,83 @@ function walk(dir, prefix = 'docs') {
   }
 }
 
+/* ---------- 1. docs/ 根必须是三圈结构：只允许 public/ 与 dev/ ---------- */
 let topEntries = [];
 try {
-  topEntries = readdirSync(DOCS);
+  topEntries = readdirSync(DOCS, { withFileTypes: true });
 } catch (error) {
   console.error(`docs 隐私守卫无法读取 docs/：${error.message}`);
   process.exit(1);
 }
-walk(DOCS);
+
+for (const entry of topEntries) {
+  if (!entry.isDirectory()) {
+    hits.push(`docs/${entry.name} —— docs/ 根下不允许散落文件（三圈分层：公开页进 docs/public，开发文档进 docs/dev）`);
+    continue;
+  }
+  if (!ALLOWED_TOP.has(entry.name)) {
+    hits.push(`docs/${entry.name}/ —— docs/ 根下不允许该目录（只允许 public/ 与 dev/）`);
+  }
+}
+
+/* ---------- 2. 公开圈内容检查 ---------- */
+let publicCount = 0;
+try {
+  publicCount = readdirSync(PUBLIC, { withFileTypes: true }).length;
+} catch {
+  hits.push('docs/public/ 不存在 —— Pages 构建源为空，发布链会直接断');
+}
+walk(PUBLIC, 'docs/public');
+
+/* ---------- 3. 开发圈：允许源码锚点，仍禁凭据与规则编号外泄到站点 ---------- */
+let devCount = 0;
+try {
+  devCount = readdirSync(DEV, { withFileTypes: true }).length;
+} catch {
+  /* dev 圈可以暂时为空 */
+}
+if (devCount) {
+  /* 开发圈不进 Pages，因此只查凭据（最严重的一类），不查日期/路径/行号。 */
+  const credentialOnly = CONTENT_RULES.filter((rule) => rule.id === '凭据');
+  const stack = [{ dir: DEV, prefix: 'docs/dev' }];
+  while (stack.length) {
+    const { dir, prefix } = stack.pop();
+    let entries = [];
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      const rel = `${prefix}/${entry.name}`;
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) {
+        stack.push({ dir: full, prefix: rel });
+        continue;
+      }
+      if (!TEXT_EXT.has(extname(entry.name).toLowerCase())) continue;
+      const text = readFileSync(full, 'utf8');
+      text.split(/\r?\n/).forEach((line, i) => {
+        for (const rule of credentialOnly) {
+          rule.re.lastIndex = 0;
+          if (rule.re.test(line)) hits.push(`${rel}:${i + 1} —— ${rule.message}`);
+        }
+      });
+    }
+  }
+}
 
 if (hits.length) {
   console.error(`docs 隐私守卫失败：公开文档站出现 ${hits.length} 处禁止内容：`);
-  for (const hit of hits) console.error(`  - ${hit}`);
-  console.error('日期 / Trellis / 本机路径 / 实例端口 / 邮箱 / 凭据都不得进入 docs/。');
+  for (const hit of hits.slice(0, 80)) console.error(`  - ${hit}`);
+  if (hits.length > 80) console.error(`  … 另有 ${hits.length - 80} 处`);
+  console.error('日期 / Trellis / 规则编号 / 源码行号 / 本机路径 / 实例端口 / 邮箱 / 凭据都不得进入 docs/public/。');
   process.exit(1);
 }
 
-console.log(`docs 隐私守卫通过：${topEntries.length} 个公开条目，无日期 / Trellis / 本机路径 / 凭据内容`);
-if (allowlisted.length) {
-  console.log(`按文件白名单放行 ${allowlisted.length} 项（HANDOFF 交接文档，按用户要求入库）：`);
-  for (const item of allowlisted) console.log(`  - ${item}`);
-}
+console.log(
+  `docs 隐私守卫通过：公开圈 ${publicCount} 项、开发圈 ${devCount} 项，docs/ 根仅 public/ 与 dev/，无日期 / 规则编号 / 源码行号 / 本机路径 / 凭据内容`,
+);
 if (skipped.length) {
   console.log(`按 .gitignore 跳过 ${skipped.length} 项（不进 Pages 检出树）：`);
   for (const item of skipped) console.log(`  - ${item}`);

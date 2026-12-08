@@ -10,10 +10,16 @@ import { logger } from './src/core/logger.js';
 import { zipIo, readZipEntryManifest } from './src/core/zip-io.js';
 import { inspectPackage } from './src/core/inspect.js';
 import { splitArchiveEntries } from './src/core/splitter.js';
-import { canRestoreLayout } from './src/core/restore-compat.js';
+import { canRestoreLayout, needsSameFamilyConfirmation, NEED_CONVERT_REASON } from './src/core/restore-compat.js';
+import { ACTIONS, generatePlan } from './src/core/plan-preview.js';
+import { buildStRestorePlan } from './src/core/st-restore-plan.js';
+import {
+  DEFAULT_DROP_PREFIXES, PROTECTED_PREFIXES, normalizeBackupPlan, isPlanDue, resolveDropPrefixes,
+} from './src/core/backup-plans.js';
 import { mergeConvertedBlobs } from './src/core/merge-packages.js';
 import {
   ORIGINS, isStorageSupported, saveFile, getFile, deleteFile, listStoredFiles, clearStoredFiles,
+  listBackupPlans, saveBackupPlan,
 } from './src/storage/db.js';
 import { buildChartTree, fmtMB, splitLimitOf } from './src/core/chart-model.js';
 import { DEFAULT_FILENAME_TEMPLATE, TARGET_PLATFORMS, resolveFilename, namedBlob } from './src/core/naming.js';
@@ -25,7 +31,8 @@ import { createWorkbenchView, destroyViewObservers } from './src/ui/workbench-vi
 // 独立 Web 由 vite 打包 vue，动态 import 正常加载，InspectModal 功能不变。
 import {
   detectHost, hostLayoutCode, fetchHostBackup, FULL_SELECTION,
-  restoreToHost, restoreToLuker, hostRestoreCapability,
+  restoreToHost, restoreToLuker, restoreStItemsToHost, hostRestoreCapability, hostRestoreMatrix,
+  isRestoreInFlight,
   detectDeltaArchive, incrementalMergeArchives,
   confirmDialog, alertDialog, mountExtensionRowButton, closeHostExtensionSurface,
   mountNativeBackupButton, mountLukerBackupManagerButton, mountPtDataManagementButton,
@@ -45,6 +52,8 @@ import {
 import { packPrivateContainer } from './src/core/private-container.js';
 import { prunePackageExtensions } from './src/core/ext-prune.js';
 import { parseRepoUrl } from './src/core/git-url.js';
+import { compareVersions } from './src/core/git-site.js';
+import { createGitRemote } from './src/ui/git-remote.js';
 import { downloadRepoFiles } from './src/core/repo-files.js';
 import {
   classifyRepoFiles, buildInjectionEntries, extensionDirName, injectionRoot,
@@ -60,7 +69,7 @@ import { mountLanTransferPanel } from './src/ui/lan-transfer-panel.js';
 import { createBrowserStorageProvider } from './src/ui/storage-inspector-browser.js';
 import { qr } from './src/ui/qr.js';
 import { buildSettingsHtml, readSettings, applyWebTheme, readGithubToken, writeGithubToken, renderMarkdownSafe, normalizeIssueLogParams, ISSUE_LEVEL_TO_REPORT, disposeSettingsPanel, setIssueModalApi } from './src/ui/settings-panel.js';
-import { collectReportEnv, buildReportMarkdown, previewRedacted, submitToGitHub, issuePrereqsMet, issuePrereqsMissing } from './src/ui/issue-report.js';
+import { collectReportEnv, buildReportMarkdown, previewRedacted, submitToGitHub, issuePrereqsMet, issuePrereqsMissing, issueCoordsSnapshotSync } from './src/ui/issue-report.js';
 import { buildPluginData, applyPluginData, isPluginData, downloadPluginData } from './src/ui/plugin-data.js';
 import { loadSettings, saveSettings } from './src/ui/settings-store.js';
 import { applyI18n } from './src/i18n/dom.js';
@@ -68,8 +77,13 @@ import { getLocale, onLocaleChange, setLocale, t } from './src/i18n/index.js';
 import { probeChatStore } from './src/ui/chat-store-bridge.js';
 import { mountDebugProbe } from './src/app/task-runtime.js';
 import { createConversionRunner, readPausedMarker, clearPausedMarker } from './src/app/conversion-runner.js';
+import {
+  classifyTaskError, inspectSplitCompleteness, formatQueueErrorText, isAbortError, TASK_STAGES,
+} from './src/core/task-diagnostics.js';
 import { generateDeltaArchive } from './src/core/delta.js';
 import { beginHostPull, beginNativePull } from './src/app/pull-entry.js';
+import { createBackupPlanRunner } from './src/app/backup-plan-runner.js';
+import { createAutoUpdateScheduler } from './src/app/auto-update-scheduler.js';
 import { buildAssetList, summarizeExtensions } from './src/core/asset-list.js';
 import { deriveExtensionEntry, normalizeManifestEntries } from './src/core/extension-manifest.js';
 import { readGitHistoryFromEntries } from './src/core/git-local.js';
@@ -77,7 +91,7 @@ import { objectKey } from './src/core/s3-client.js';
 import { createTransferTarget } from './src/core/transfer-target.js';
 import { createTransferRunner } from './src/app/transfer-runner.js';
 import { uploadBackupSet, updateSetRegistry } from './src/app/backup-set-runner.js';
-import { openEntrySession, safeSegment, timestampName } from './src/core/backup-set.js';
+import { openEntrySession, safeSegment, timestampName, isDeltaArchiveName } from './src/core/backup-set.js';
 import { pruneFullSnapshots } from './src/core/transfer-prune.js';
 import { ExportQueue } from './src/ui/export-queue.js';
 import { APP_VERSION } from './src/core/app-version.js';
@@ -86,6 +100,7 @@ import {
 } from './src/core/changelog.js';
 import { reportToHuman } from './src/core/report.js';
 import { TaskManager, memoryAdapter } from './src/core/task-manager.js';
+import { getHostLabel } from './src/core/host-capabilities.js';
 
 /**
  * Vue 模块懒加载（宿主形态无 import map 时静默降级）：
@@ -118,10 +133,47 @@ export {
 export { mountDebugProbe };
 
 const HOST_CODE = { st: 'st', luker: 'luker', l: 'luker', tt: 'tt', pt: 'pt' };
-const HOST_LABEL = { st: 'SillyTavern', luker: 'Luker', l: 'Luker', tt: 'TauriTavern', pt: 'PureTavern' };
+/* 宿主显示名唯一真源在 core/host-capabilities.js（HOST_LABELS / getHostLabel）。
+   此前本文件另有一份同名表，与 UI 侧的宿主表拼写漂移过（Luker vs luker），
+   文件名与界面徽标因此对不上。这里只保留两个薄包装，不再持有任何宿主名字面量。 */
+const HOST_LABEL = new Proxy({}, {
+  get: (_target, key) => getHostLabel(String(key)),
+  has: (_target, key) => !!getHostLabel(String(key)),
+});
 
 function targetCodeOf(name) {
   return TARGET_PLATFORMS.find((p) => p.name === name)?.code || 'st';
+}
+
+/**
+ * 布局码 → 目标平台**显示名**（`executeGenerate` 消费的是显示名）。
+ *
+ * 备份计划里存的是布局码（`st`/`l`/`tt`/`pt`，与 `TARGET_PLATFORMS[].code` 同源），
+ * 二者是两套词汇：直接拿 `code` 当 `target` 传下去会命中不到任何目标。
+ * `l` 与 `st` 在 `code` 上是不同项，故不做合并——按真源表精确匹配，未知码返回空串
+ * 由调用方回落到 UI 选择（不猜）。
+ *
+ * @param {string} platform 布局码
+ * @returns {string} 目标平台显示名；未知码返回空串
+ */
+function targetNameOfPlatform(platform) {
+  const key = String(platform ?? '').trim().toLowerCase();
+  if (!key) return '';
+  return TARGET_PLATFORMS.find((p) => String(p.code).toLowerCase() === key)?.name || '';
+}
+
+/**
+ * 恢复能力矩阵 → 用户可见的拒绝原因。
+ *
+ * 只在「整包与分项都不可用」时被调用（TT / PT），因此文案必须指向**原生导入路径**，
+ * 而不是本插件的前端能力——否则用户会以为是我们没做好（审计 §C5 的分级要求）。
+ *
+ * @param {object} matrix `hostRestoreMatrix()` 的返回值
+ * @returns {string} 已翻译的原因文案
+ */
+function matrixReasonText(matrix) {
+  if (matrix?.reasonKey) return t(matrix.reasonKey);
+  return t('restore.incompatible.needConvert');
 }
 
 function clockOf(ts) {
@@ -141,11 +193,146 @@ let quotaTimer = null;
 let onVisibilityChange = null;
 /** 体检模态的 Vue 挂载句柄；fire-and-forget 拿到后留存，供 disposeMain 回收。 */
 let inspectMountHandle = null;
+/** 备份计划调度器（可见期心跳 + 宿主事件 + 错失补跑）；`main()` 内惰性创建。 */
+let backupPlanRunner = null;
+/** 可见性变更订阅（备份计划）；供 disposeMain 统一退订。 */
+let backupPlanVisibilityHook = null;
+/** 扩展自动更新调度器（总开关关闭即停表）；`main()` 内惰性创建。 */
+let autoUpdateScheduler = null;
+/** 惰性 Git 远端客户端（与视图各自持有一份；只在真正发请求时创建）。 */
+let gitRemoteForAutoUpdate = null;
+
+/** @returns {ReturnType<typeof createGitRemote>} 自动更新专用 Git 远端（带用户代理配置） */
+function getGitRemote() {
+  if (!gitRemoteForAutoUpdate) {
+    gitRemoteForAutoUpdate = createGitRemote({
+      getProxyUrl: () => loadSettings().netProxyUrl || '',
+    });
+  }
+  return gitRemoteForAutoUpdate;
+}
 /** 红队修复：长生命周期订阅的退订函数集中留存，供 disposeMain 统一释放。 */
 let unsubscribeExportQueue = null;
 let unsubscribeNativeExportWatch = null;
 let unsubscribeLogger = null;
 let unsubscribeLocaleChange = null;
+/** 全边界运行时捕获的卸载函数（window.error / unhandledrejection）。 */
+let uninstallGlobalErrorCapture = null;
+
+/**
+ * 生成一次性的关联 ID（任务 / 请求 / 运行时异常共用同一形态）。
+ *
+ * 形态 `pfx-<36 进制时间>-<随机>`：既能按字典序近似排序，又能与同一时刻的
+ * 其它事件区分。禁止用自增数字：日志面板跨刷新持久化，自增会重号。
+ *
+ * @param {string} prefix
+ * @returns {string}
+ */
+function newCorrelationId(prefix = 'evt') {
+  const time = Date.now().toString(36);
+  const rand = Math.random().toString(36).slice(2, 8);
+  return `${prefix}-${time}-${rand}`;
+}
+
+/**
+ * 全局全边界捕获（用户 2026-12-07 明令「什么问题都能抓得到」）。
+ *
+ * 只有 `window.onerror` 与 `window.onunhandledrejection` 能抓到**没进入任何
+ * try/catch** 的异常——这类错误此前只出现在控制台，插件日志面板里完全看不到，
+ * 用户报障时拿不到任何线索。这里把它们统一接入 `logger.error`：
+ * - `UNHANDLED_RUNTIME`：脚本运行时异常（含资源加载失败，带 source/line/col）；
+ * - `UNHANDLED_REJECTION`：未处理的 Promise 拒绝（带原始 cause 链）。
+ *
+ * 纪律：
+ * 1. **永不抛出**：捕获器自身异常会让浏览器反复触发 error 事件形成死循环，
+ *    所以整段包 try/catch，且不在这里调用任何可能失败的 IO。
+ * 2. **去重**：同一帧里同一 message + 同一堆栈只记一次（浏览器对同一异常
+ *    可能同时投递 error 与 unhandledrejection）。
+ * 3. **幂等安装**：重复 install 不叠加监听器，disposeMain 可整体卸载。
+ *
+ * @returns {boolean} 是否本次真正安装
+ */
+function installGlobalErrorCapture() {
+  if (uninstallGlobalErrorCapture) return false;
+  if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return false;
+
+  /** 同一异常可能被 error 与 unhandledrejection 同时投递，按指纹去重。 */
+  const seen = new Set();
+  const fingerprint = (kind, message, stack) => `${kind}|${String(message || '').slice(0, 160)}|${String(stack || '').slice(0, 240)}`;
+  const isDuplicate = (fp) => {
+    if (seen.has(fp)) return true;
+    seen.add(fp);
+    // 只保留最近 50 条指纹：长时间运行的页面不该让去重表无限增长。
+    if (seen.size > 50) {
+      const first = seen.values().next().value;
+      seen.delete(first);
+    }
+    return false;
+  };
+
+  const onError = (event) => {
+    try {
+      // 资源加载失败（<img src> 等）没有 event.error，只有 target/srcElement；
+      // 它不是脚本异常，但仍属「用户看到的坏状态」，同样必须可查。
+      const target = event?.target;
+      const isResource = !event?.error && target && target !== window && (target.src || target.href);
+      const resourceUrl = isResource ? String(target.src || target.href || '').slice(0, 300) : '';
+      const message = isResource
+        ? `${t('log.resourceLoadFailed')} ${String(target.tagName || '')} ${resourceUrl}`.trim()
+        : String(event?.message || event?.error?.message || event?.error || 'unknown runtime error');
+      const stack = String(event?.error?.stack || '');
+      if (isDuplicate(fingerprint('runtime', message, stack))) return;
+      logger.error(message, {
+        errorCode: 'UNHANDLED_RUNTIME',
+        stage: 'unknown',
+        correlationId: newCorrelationId('rt'),
+        source: String(event?.filename || (isResource ? (target?.src || target?.href) : '') || ''),
+        lineno: Number(event?.lineno) || 0,
+        colno: Number(event?.colno) || 0,
+        entryName: isResource ? String(target?.tagName || '') : '',
+        stack,
+        causeChain: event?.error?.cause ? String(event.error.cause?.message || event.error.cause) : '',
+        detail: {
+          kind: isResource ? 'resource' : 'script',
+          name: String(event?.error?.name || ''),
+          code: String(event?.error?.code || ''),
+          message,
+        },
+      });
+    } catch { /* 捕获器自身异常绝不能再外泄（会形成 error 事件死循环） */ }
+  };
+
+  const onRejection = (event) => {
+    try {
+      const reason = event?.reason;
+      const message = String(reason?.message || reason || 'unhandled promise rejection');
+      const stack = String(reason?.stack || '');
+      if (isDuplicate(fingerprint('rejection', message, stack))) return;
+      logger.error(message, {
+        errorCode: 'UNHANDLED_REJECTION',
+        stage: 'unknown',
+        correlationId: newCorrelationId('rj'),
+        entryName: String(reason?.entryName || ''),
+        stack,
+        causeChain: reason?.cause ? String(reason.cause?.message || reason.cause) : '',
+        detail: {
+          kind: 'promise',
+          name: String(reason?.name || ''),
+          code: String(reason?.code || ''),
+          message,
+        },
+      });
+    } catch { /* 同上：绝不二次抛出 */ }
+  };
+
+  window.addEventListener('error', onError);
+  window.addEventListener('unhandledrejection', onRejection);
+  uninstallGlobalErrorCapture = () => {
+    try { window.removeEventListener('error', onError); } catch { /* 忽略 */ }
+    try { window.removeEventListener('unhandledrejection', onRejection); } catch { /* 忽略 */ }
+  };
+  return true;
+}
 
 /**
  * 教程浮层必须直接挂到 `document.body`。
@@ -159,6 +346,23 @@ function portalTutorialOverlay() {
   if (overlay && overlay.parentElement !== document.body) {
     document.body.appendChild(overlay); // dom-scope:allow 教程浮层必须逃出宿主 transform 祖先
   }
+}
+
+/**
+ * 判断是否还有「应该独占 Esc」的上层覆盖物。
+ *
+ * 层级约定（见 style.css）：转换器模态 10000 < 扫码层 10050；原生 `<dialog open>`
+ * 与教程浮层同样各自消费 Esc。只要任一上层仍打开，Esc 就不该把整个转换器模态关掉——
+ * 否则用户按一次 Esc 会同时丢扫码层和整个工作台。
+ */
+function hasOpenUpperLayer() {
+  if (typeof document === 'undefined') return false;
+  const scanLayer = document.getElementById('lan-scan');
+  if (scanLayer && !scanLayer.hidden) return true;
+  if (document.querySelector('dialog[open]')) return true;
+  const tutorial = document.getElementById('st-pt-tutorial-overlay');
+  if (tutorial && !tutorial.hidden) return true;
+  return false;
 }
 
 function ensureConverterModal() {
@@ -175,8 +379,12 @@ function ensureConverterModal() {
   overlay.appendChild(app);
   document.body.appendChild(overlay); // dom-scope:allow 自绘全屏模态必须挂 body
   // 插件界面不允许点击面板外区域关闭：关闭只认页头 × 按钮（用户 2026-11-11 裁定）。
+  // Esc 只关最上层：扫码层 / 原生 dialog / 教程浮层各自处理 Esc，不能被这里抢先关掉整个模态。
+  // 判据：任一上层覆盖物仍打开时，本次 Esc 交给它，转换器模态保持原状。
   document.addEventListener('keydown', (event) => {
-    if (event.key === 'Escape' && overlay.style.display !== 'none') overlay.style.display = 'none';
+    if (event.key !== 'Escape' || overlay.style.display === 'none') return;
+    if (hasOpenUpperLayer()) return;
+    overlay.style.display = 'none';
   });
   if (!initialized) {
     // initialized 只在 main() 成功后由 main 结尾置位；失败重置以便重试（红队修复）。
@@ -214,6 +422,10 @@ async function main(root) {
     layoutById: new Map(),
     planCache: new Map(),
     busy: false,
+    /** 备份计划快照（`listBackupPlans()` 的内存镜像，供修剪偏好与调度器同步读取）。 */
+    backupPlans: [],
+    /** 最近一次计划执行状态（`backup-plan-runner` 的 onState，供视图展示）。 */
+    backupPlanState: null,
   };
 
   /** 本次待导出（内存队列）：产物统一出口，不入库直到用户点「存入工作区」。 */
@@ -264,6 +476,22 @@ async function main(root) {
     finishedAt: job.finishedAt || 0,
     detail: job.detail || '',
     error: job.error || '',
+    /* 结构化诊断必须整体透传给视图：此前这里只拷 `detail/error`，
+       `diagnoseJobError()` 写下的 errorStage/errorCode/errorReason/errorHint/errorEntry
+       在快照处被整段丢掉 ⇒ `.lq-error-box` 永远拿不到阶段与错误码，失败条目退化成
+       一句纯文本（用户 2026-12-05 明令禁止的「详见日志」）。
+       correlationId / helpTopic / docSlug / suggestLog 一并透传：
+       队列行据此渲染三联引导，且与日志面板用同一个 ID 互相定位。 */
+    errorStage: job.errorStage || '',
+    errorCode: job.errorCode || '',
+    errorReason: job.errorReason || '',
+    errorHint: job.errorHint || '',
+    errorEntry: job.errorEntry || '',
+    errorDetail: job.errorDetail || '',
+    errorHelpTopic: job.errorHelpTopic || '',
+    errorDocSlug: job.errorDocSlug || '',
+    errorSuggestLog: job.errorSuggestLog === true,
+    correlationId: job.errorCorrelationId || job.correlationId || '',
   }));
   const syncQueue = () => { try { view.setTaskQueue(queueSnapshot()); } catch { /* 视图尚未创建 */ } };
   const setQueueProgress = (pct) => {
@@ -878,6 +1106,21 @@ async function main(root) {
       : [...(view.getState().selectedPkgs || [])];
     if (!ids.length) { view.toast(t('toast.selectPackFirst')); return { ok: false, reason: 'empty' }; }
     if (mode === 'set' && ids.length !== 1) { view.toast(t('cloud.setSinglePack')); return { ok: false, reason: 'set-single-pack' }; }
+    /* set 模式 = 「这一版的完整内容」快照。把增量补丁当快照上传是**最隐蔽的数据损坏**：
+       清单里只记变更项，`latest` 却指向它 ⇒ 之后恢复拿到一个「每步都成功」的残缺包
+       （审计 §C.4 / transfer-hardening 的 4b 条）。
+       这里做**名字级前置拒绝**，能在开包之前就给出文案，省掉一次白读；
+       内容级兜底（包内含 `_delta_manifest.json`）由 `openEntrySession` 的
+       `enforceCompleteSnapshot` 负责，两层不互相替代。 */
+    if (mode === 'set') {
+      const only = state.packages.find((p) => p.id === ids[0]);
+      if (only && isDeltaArchiveName(only.name)) {
+        const msg = t('cloud.deltaNotAllowedInSet');
+        view.toast(msg);
+        logger.warn(msg);
+        return { ok: false, reason: 'delta-not-allowed' };
+      }
+    }
     if (state.busy) return { ok: false, reason: 'busy' };
     const target = createTransferTarget({
       kind: provider === 'webdav' ? 'webdav' : 's3',
@@ -914,11 +1157,19 @@ async function main(root) {
             logger.warn(t('cloud.backupMissingBlob', { name: pkg.name }));
             continue;
           }
+          /* 上传前脱敏门禁的条目清单：与 entryCount 同一次读取，不额外解压一遍包。
+             读取失败时保持 null（=不传），门禁语义由 runner 决定，不在这里伪造空清单。 */
           let entryCount = null;
+          let entriesForGuard = null;
           try {
-            entryCount = (await readZipEntryManifest(blob)).length;
+            const manifest = await readZipEntryManifest(blob);
+            entryCount = manifest.length;
+            /* `preUploadGuard` 读取 `{path, content}`；这里只有路径级证据（不读条目正文），
+               足以拦截角色卡 / 凭据文件 / `.env*`；正文级密钥扫描仍由 sanitizeShare 路径负责。 */
+            entriesForGuard = manifest.map((entry) => ({ path: String(entry?.name || '') }));
           } catch {
             entryCount = null;
+            entriesForGuard = null;
           }
           const runner = createTransferRunner({
             target,
@@ -938,6 +1189,7 @@ async function main(root) {
             name: objectKey(config.prefix, pkg.name),
             contentType: 'application/zip',
             entryCount,
+            entriesForGuard,
           });
           if (!result.ok) {
             failed += 1;
@@ -969,7 +1221,27 @@ async function main(root) {
         }
         const set = safeSegment(setName || 'default', 'default');
         const setBase = objectKey(config.prefix, `sets/${set}`);
-        const session = await openEntrySession(blob);
+        /* 把「这包是不是增量补丁」这个**显式事实**一路传下去（审计 4b）：
+         * - `openEntrySession` 的 `enforceCompleteSnapshot:true` 会在包内含
+         *   `_delta_manifest.json` 时直接 throw（内容证据，改名字也躲不掉）；
+         * - `uploadBackupSet` 的 `isDelta` 守卫再拦一次（显式声明 + 名字证据）。
+         * 两层任一命中都不写对象、不写 index，绝不产出「看起来完整」的快照。 */
+        let session;
+        try {
+          session = await openEntrySession(blob, {
+            sourceName: pkg.name,
+            isDelta: pkg?.metadata?.isDelta === true,
+            enforceCompleteSnapshot: true,
+          });
+        } catch (err) {
+          if (err?.code === 'delta-not-allowed') {
+            const msg = t('cloud.deltaNotAllowedInSet');
+            view.toast(msg);
+            logger.warn(msg);
+            return { ok: false, reason: 'delta-not-allowed' };
+          }
+          throw err;
+        }
         try {
           const result = await uploadBackupSet({
             target,
@@ -977,6 +1249,7 @@ async function main(root) {
             setName: set,
             entries: session.entries,
             sourceName: pkg.name,
+            isDelta: pkg?.metadata?.isDelta === true,
             passphrase,
             retention,
             signal,
@@ -1050,11 +1323,16 @@ async function main(root) {
         }
         const base = `${stamp}-${String(i + 1).padStart(2, '0')}-${safeSegment(pkg.name.replace(/\.zip$/i, ''), 'pack')}`;
         const name = objectKey(config.prefix, `snapshots/${base}`);
+        /* 上传前脱敏门禁的条目清单：与 entryCount 复用同一次 zip 清单读取。 */
         let entryCount = null;
+        let entriesForGuard = null;
         try {
-          entryCount = (await readZipEntryManifest(blob)).length;
+          const manifest = await readZipEntryManifest(blob);
+          entryCount = manifest.length;
+          entriesForGuard = manifest.map((entry) => ({ path: String(entry?.name || '') }));
         } catch {
           entryCount = null;
+          entriesForGuard = null;
         }
         const runner = createTransferRunner({
           target,
@@ -1069,7 +1347,7 @@ async function main(root) {
             }));
           },
         });
-        const result = await runner.upload({ blob, name, contentType: 'application/zip', entryCount });
+        const result = await runner.upload({ blob, name, contentType: 'application/zip', entryCount, entriesForGuard });
         if (!result.ok) {
           failed += 1;
           logger.error(t('cloud.backupItemFailed', { name: pkg.name, msg: result.code || result.message }));
@@ -1236,10 +1514,17 @@ async function main(root) {
 
   async function restoreSelected(ids) {
     if (!host.isPlugin) { view.toast(t('toast.pluginOnlyRestore')); return; }
-    /* 控制器层能力门禁：插件态 ST/TT/PT 直调 restore 不得穿透视图层 disabled。 */
-    const cap = hostRestoreCapability(host.platform);
-    if (!cap.supported) {
-      view.toast(cap.reasonKey ? t(cap.reasonKey) : t('restore.incompatible.needConvert'));
+    /* 控制器层能力门禁（三态，D-22）：
+     * - `bulkRestore` 有 ⇒ 走整包写入（当前仅 Luker）；
+     * - 否则若 `itemRestore` 有 ⇒ 走 ST 分项回灌（逐类目调原生端点）；
+     * - 两者都没有 ⇒ 才提示不可恢复（TT / PT）。
+     * 这里**不能**再用二元 `supported` 直接拒绝：那会把 ST 的分项能力一起否掉，
+     * 正是审计 §A1/§A2 判定「严重低估 ST 真实能力」的根因。 */
+    const matrix = hostRestoreMatrix(host.platform);
+    const canBulk = matrix.bulkRestore === true;
+    const canItem = matrix.itemRestore === true;
+    if (!canBulk && !canItem) {
+      view.toast(matrix.reasonKey ? t(matrix.reasonKey) : t('restore.incompatible.needConvert'));
       return;
     }
     const targets = ids.map(pkgById).filter((p) => p && p.zone === 'export');
@@ -1254,6 +1539,13 @@ async function main(root) {
           : (verdict.reasonKey || 'restore.incompatible.needConvert');
         view.toast(t(reasonKey));
         return;
+      }
+      /* 同族不同宿主（st↔luker / tt↔pt）：结构能落，语义未必等价。
+         按审计 C-1 要求必须先让用户确认，而不是静默放行（旧实现的「同族直接放行」）。 */
+      const confirm = needsSameFamilyConfirmation(host.platform, layout);
+      if (confirm.required) {
+        const proceed = await confirmDialog(t(confirm.reasonKey));
+        if (!proceed) return 'aborted';
       }
     }
     /* 单选：分卷组整组算一个。metadata 无 splitId 时异步读包内清单兜底；
@@ -1387,9 +1679,65 @@ async function main(root) {
               logger.warn(DELTA_NO_BASE);
             }
           }
-          const result = host.platform === 'luker'
-            ? await restoreToLuker(uploadBlob, {})
-            : await restoreToHost(uploadBlob, { mode: 'merge', platform: host.platform });
+          /* 写入分支（三态，D-22）：
+           * 1. Luker 有整包端点 ⇒ `restoreToLuker()`；
+           * 2. 其余宿主若有整包能力 ⇒ `restoreToHost()`（带布局隔离校验）；
+           * 3. 无整包但有**分项**能力（ST）⇒ `restoreStItemsToHost()` 逐类目回灌。
+           * 绝不再把 ST 直接丢进 `restoreToHost()`：那两个候选端点在 ST 恒 404，
+           * 只会把「宿主没有整包端点」误报成「恢复失败」（审计 §A2 矛盾 ②）。 */
+          const pkgLayout = String(pkg.declaredLayout || pkg.metadata?.layout || '');
+          const pkgMatrix = hostRestoreMatrix(host.platform);
+          let result;
+          if (host.platform === 'luker') {
+            result = await restoreToLuker(uploadBlob, {});
+          } else if (pkgMatrix.bulkRestore) {
+            result = await restoreToHost(uploadBlob, {
+              mode: 'merge',
+              platform: host.platform,
+              layout: pkgLayout,
+              confirmSameFamily: true, // 上游 restoreSelected 已做过二次确认
+            });
+          } else if (pkgMatrix.itemRestore) {
+            const itemRun = await restoreStItemsToHost(uploadBlob, {
+              layout: pkgLayout || hostLayoutCode(host.platform),
+              // 取消入口与整包链路共用 `cancelRestoreInFlight()`（host-bridge 内部单例），
+              // 不再自建第二个控制器，避免「两个取消按钮各取消一半」的割裂状态。
+              onProgress: (p) => {
+                const base = Math.round((i / targets.length) * 90) + 5;
+                const span = Math.max(1, Math.round(90 / Math.max(1, targets.length)));
+                const frac = p.total > 0 ? p.done / p.total : 0;
+                view.setProgress(
+                  Math.min(95, base + Math.round(frac * span)),
+                  t('progress.restoring'),
+                );
+              },
+            });
+            const rep = itemRun.report;
+            /* 文案只用既有 i18n 键组合（本文件受 i18n 守卫约束，不得新增中文硬编码）：
+               `queue.restoreSummary` = "完成 {done}/{total}"，语义正好覆盖「写入 vs 总数」。 */
+            row.note = t('queue.restoreSummary', {
+              done: rep.counts.restored,
+              total: rep.counts.restored + rep.counts.skipped + rep.counts.failed,
+            });
+            if (rep.counts.failed > 0) {
+              // 有失败就必须让用户看得见是哪些、为什么（G-20「失败不静默」）。
+              row.status = rep.counts.restored > 0 ? 'ok' : 'failed';
+              row.message = rep.failed.slice(0, 5)
+                .map((f) => `${f.path || f.endpoint}: ${f.error || f.reason}`)
+                .join('；');
+              logger.warn(`[restore] ${pkg.name} 分项回灌部分失败：${row.message}`);
+            }
+            result = {
+              success: itemRun.ok,
+              itemRestore: true,
+              restoredCount: rep.counts.restored,
+              skippedCount: rep.counts.skipped,
+              failedCount: rep.counts.failed,
+              nothingRestored: rep.counts.restored === 0 && rep.counts.failed === 0,
+            };
+          } else {
+            throw new Error(matrixReasonText(pkgMatrix));
+          }
           if (result && result.nothingRestored) throw new Error(t('error.nothingRestored'));
           try { await importRestoredChatsIntoLibrary(uploadBlob); } catch { /* 纯库模式可选 */ }
           row.status = 'ok';
@@ -1594,6 +1942,103 @@ async function main(root) {
   }
 
   /**
+   * 读取并缓存备份计划（`backups` store，DB_VERSION 3）。
+   *
+   * 不做轮询：只在启动、计划增删改、以及 runner 每轮 tick 前刷新。
+   * 无 IndexedDB（Node / 隐私模式）⇒ `listBackupPlans()` 返回 `[]`，这里等同「无计划」，
+   * 不会因此注册空定时器。
+   *
+   * @returns {Promise<Array<object>>}
+   */
+  async function refreshBackupPlans() {
+    try {
+      const rows = await listBackupPlans();
+      state.backupPlans = Array.isArray(rows) ? rows : [];
+    } catch (err) {
+      // 读不到就维持上一次快照，并如实告警——绝不静默变成「没有计划」。
+      logger.warn(t('log.workspaceReadFailed', { msg: err?.message || err }));
+    }
+    return state.backupPlans;
+  }
+
+  /** 当前**启用**的备份计划（多个时取 nextRunAt 最早的）。 */
+  function activeBackupPlan() {
+    const enabled = state.backupPlans.filter((plan) => plan && plan.enabled === true);
+    if (!enabled.length) return null;
+    return enabled.slice().sort(
+      (a, b) => (Number(a.nextRunAt) || 0) - (Number(b.nextRunAt) || 0),
+    )[0];
+  }
+
+  /**
+   * 当前生效的「丢弃前缀」。
+   *
+   * 这是审计缺口「按偏好修剪」的核心接线点：此前 `index.js:1661` 把
+   * `['backups/', 'user/']` 写死，用户既关不掉也没法改成「连 backups/ 一起备份」。
+   * 现在默认值仍是 `DEFAULT_DROP_PREFIXES`（行为零变化），但一旦存在启用的计划，
+   * 就按计划的 `prune.dropPrefixes` 走，并强制剔除与 `PROTECTED_PREFIXES` 冲突的项
+   * （保护优先，由 `resolveDropPrefixes()` 统一裁决，不在这里另写一套判据）。
+   *
+   * @returns {string[]} 可安全下发给 `applyPullDefaults` 的前缀列表
+   */
+  function resolveActiveDropPrefixes() {
+    const plan = activeBackupPlan();
+    const raw = plan?.prune?.dropPrefixes;
+    if (!plan || !Array.isArray(raw) || !raw.length) return [...DEFAULT_DROP_PREFIXES];
+    const { prefixes } = resolveDropPrefixes(raw);
+    return prefixes.length ? prefixes : [...DEFAULT_DROP_PREFIXES];
+  }
+
+  /** 硬保护前缀（永不参与丢弃）——供视图与测试断言同一份事实。 */
+  function protectedPrunePrefixes() {
+    return [...PROTECTED_PREFIXES];
+  }
+
+  /**
+   * 计划执行入口（注入给 `createBackupPlanRunner`）。
+   *
+   * 与手动「一键自动备份」共用同一条 `autoBackup()` 管线（不新建第二条流程），
+   * 区别只在于：修剪前缀来自计划、目标平台来自计划、云端参数来自计划。
+   * 返回 `autoBackup()` 的状态字符串，由 runner 判定成功与否（`isExecutionSuccess`）。
+   *
+   * @param {object} plan 已归一化的计划
+   */
+  async function executeBackupPlan(plan) {
+    if (!plan || typeof plan !== 'object') return 'failed';
+    const cloud = plan.cloud || {};
+    const target = plan.target || {};
+    const status = await autoBackup({
+      provider: cloud.provider || 's3',
+      config: cloud.config || {},
+      mode: cloud.mode || 'full',
+      setName: cloud.setName || 'default',
+      retention: cloud.retention || 10,
+      plan,
+    });
+    return status;
+  }
+
+  /** 计划执行后的状态回报：写回 `lastRunAt`/`nextRunAt`/`lastResult` 并落盘。 */
+  async function persistPlanResult(plan, result) {
+    if (!plan || !plan.id) return;
+    const next = normalizeBackupPlan({
+      ...plan,
+      lastRunAt: result?.at || Date.now(),
+      lastResult: {
+        status: result?.status === 'success' ? 'success' : 'failed',
+        at: result?.at || Date.now(),
+        reason: result?.reason || '',
+      },
+    }, Date.now);
+    try {
+      await saveBackupPlan(next);
+    } catch (err) {
+      logger.warn(`[backup-plan] 保存计划结果失败: ${err?.message || err}`);
+    }
+    await refreshBackupPlans();
+  }
+
+  /**
    * 拉取落库的公共尾段：入库 → 同步 → 设为活动包 → 完成提示。
    * @param {{id: string, name: string, blob?: Blob, opfsName?: string|null, opfsDir?: string|null, size: number, fromNativeUi: boolean, pullStart: number}} pack
    */
@@ -1619,8 +2064,16 @@ async function main(root) {
     state.layoutById.set(id, hostLayoutCode(host.platform));
     await syncPackages();
     await ensurePlan(id);
-    // 拉取完成后的默认不勾选（只在插件侧）：备份快照 + 原生资产。
-    view.applyPullDefaults?.(id, ['backups/', 'user/']);
+    /* 拉取完成后的默认不勾选（只在插件侧）：备份快照 + 原生资产。
+     *
+     * 2026-12-06 改造（审计「按偏好修剪」缺口）：前缀**不再硬编码**，改为
+     * `resolveActiveDropPrefixes()` 从当前生效的备份计划取 `prune.dropPrefixes`；
+     * 没有任何启用计划时回落到 `DEFAULT_DROP_PREFIXES`（= 原 `['backups/','user/']`），
+     * 保证既有行为零变化（不静默改变语义）。
+     *
+     * 硬保护 `PROTECTED_PREFIXES`（chats/characters/worlds/group chats/）依旧不可取消，
+     * 由视图 `applyPullDefaults` 与 `resolveDropPrefixes()` 双重兜底。 */
+    view.applyPullDefaults?.(id, resolveActiveDropPrefixes());
     Object.assign(settings, loadSettings());
     view.applySettings?.(settings);
     view.setActivePackage(id);
@@ -1689,6 +2142,101 @@ async function main(root) {
       if (activePullAbort === ac) activePullAbort = null;
       state.busy = false;
     }
+  }
+
+  /**
+   * 转换前分卷齐套预检（2026-12-05）。
+   *
+   * 手机导出的 `part1` 单包走到 ~45% 才炸、只弹「转换失败，详见日志」——
+   * 根因是缺卷直到解压中途才暴露。这里在入队前就给出**明确缺哪几卷**，
+   * 并允许用户按策略处理：弹窗确认后仍可强行继续（缺卷也可能是用户有意只导部分）。
+   *
+   * @param {Array<object>} packages 本次要转换的包
+   * @returns {Promise<{ok:boolean, cancelled:boolean, inspections:Map<string,object>}>}
+   *   `ok:false` 表示缺卷且用户选择不继续。
+   */
+  async function preflightSplitCompleteness(packages) {
+    const inspections = new Map();
+    const list = Array.isArray(packages) ? packages : [];
+    const missing = [];
+    for (const pkg of list) {
+      if (!pkg) continue;
+      let inspection = null;
+      try {
+        inspection = inspectSplitCompleteness(pkg, state.packages);
+      } catch (err) {
+        /* 预检自身异常绝不阻断转换：宁可不拦，也不能把能转的包拦住。 */
+        logger.warn(t('log.preflightSkipped', { msg: err?.message || err }));
+        continue;
+      }
+      inspections.set(pkg.id, inspection);
+      /* 只拦有硬证据的缺卷：complete === false 由模块保证「仅 part1 + 卷数未知」不误伤。 */
+      if (inspection && inspection.complete === false) missing.push({ pkg, inspection });
+    }
+    if (!missing.length) return { ok: true, cancelled: false, inspections };
+
+    const lines = missing.map(({ pkg, inspection }) => {
+      const parts = Array.isArray(inspection.missingParts) ? inspection.missingParts.join('、') : '';
+      const total = inspection.partTotal ? ` / ${inspection.partTotal}` : '';
+      return `${pkg.name}：${t('taskq.preflightMissingBody', { missing: parts, total: total.trim() || '?' })}`;
+    });
+    for (const line of lines) logger.error(t('log.convertFailed', { msg: line }));
+
+    /* 允许继续：缺卷不是「绝对不可转」，用户可能只想先转在场部分。 */
+    const proceed = await new Promise((resolve) => {
+      try {
+        view.openModal(
+          t('taskq.preflightMissingTitle'),
+          `${lines.join('\n')}\n\n${t('taskq.preflightMissingConfirm')}`,
+          [],
+          [
+            { label: t('action.cancel'), onClick: () => { view.closeModal(); resolve(false); } },
+            { label: t('taskq.preflightContinue'), primary: true, onClick: () => { view.closeModal(); resolve(true); } },
+          ],
+        );
+      } catch {
+        /* 形态不支持模态（如教程态）：按「不继续」处理并已在日志写明原因。 */
+        resolve(false);
+      }
+    });
+    if (!proceed) {
+      view.toast(t('taskq.preflightMissingToast'));
+      return { ok: false, cancelled: true, inspections };
+    }
+    return { ok: true, cancelled: false, inspections };
+  }
+
+  /**
+   * 把异常归类成队列可直接渲染的结构化字段。
+   *
+   * 只写 `job`，不替用户决定「要不要重试」；`entryName` / `stage` 来自
+   * `conversion-runner` 与 `worker-client` 的透传上下文。
+   *
+   * @param {unknown} err 原始异常
+   * @param {string} stage 任务阶段（见 TASK_STAGES）
+   * @param {object} [context] `{ entryName, splitInspection, correlationId }`
+   * @returns {{errorStage:string,errorCode:string,errorReason:string,errorHint:string,errorEntry:string,errorDetail:string,errorHelpTopic:string,errorDocSlug:string,errorSuggestLog:boolean,errorCorrelationId:string}}
+   */
+  function diagnoseJobError(err, stage = TASK_STAGES.UNKNOWN, context = {}) {
+    const diag = classifyTaskError(err, stage, context);
+    return {
+      errorStage: String(diag?.stage || stage || ''),
+      errorCode: String(diag?.code || ''),
+      errorReason: String(diag?.reason || ''),
+      errorHint: String(diag?.hint || ''),
+      errorEntry: String(diag?.entryName || ''),
+      /* `detail` 是排障真源（含 HTTP 状态 / 条目名 / 原始 err.message）。
+         它必须跟着队列行走：用户点「复制完整诊断」时要拷的就是这一份，
+         而不是让用户回日志面板里再找一次。 */
+      errorDetail: String(diag?.detail || ''),
+      /* 三联引导的坐标由 core 的 ERROR_GUIDANCE 单一真源给出：
+         UI 只负责把 helpTopic 交给帮助面板、把 docSlug 交给 resolveDocsUrl()，
+         绝不在 UI 里写死「哪个错误看哪一页文档」。 */
+      errorHelpTopic: String(diag?.helpTopic || 'report'),
+      errorDocSlug: String(diag?.docSlug || 'issue-report'),
+      errorSuggestLog: diag?.suggestLog === true,
+      errorCorrelationId: String(diag?.correlationId || context?.correlationId || ''),
+    };
   }
 
   /** 对外的「生成」入口：**永不阻塞**，一律先入队；队列串行执行。 */
@@ -1777,11 +2325,16 @@ async function main(root) {
 
   async function autoBackup({
     provider = 's3', config = {}, mode = 'full', setName = 'default', retention = 10, signal = null,
+    plan = null,
   } = {}) {
     if (!host.isPlugin) { view.toast(t('toast.webNoHost')); return 'failed'; }
     const before = new Set(state.packages.map((p) => p.id));
     const vt = view.getState();
-    const targetName = vt.target || state.target;
+    /* 目标平台：计划优先（计划是用户显式保存的意图），其次当前 UI 选择。
+       计划里存的是布局码（st/l/tt/pt），UI 选择器用的是显示名，必须经
+       `targetNameOfPlatform()` 归一，否则 `executeGenerate` 会因找不到目标而失败。 */
+    const plannedTarget = targetNameOfPlatform(plan?.target?.platform);
+    const targetName = plannedTarget || vt.target || state.target;
     view.setProgress(2, t('progress.autoPull'));
     logger.info(t('log.autoStart'));
 
@@ -1911,8 +2464,16 @@ async function main(root) {
   /** 真正执行一次生成；返回 `done|paused|aborted|empty`，失败抛错由队列记 failed。 */
   async function executeGenerate({ packages, merge = false, target, splitMb, filenameTemplate, autoFlow = false, delta = 'overwrite' }) {
     if (!packages?.length) { view.toast(t('toast.selectExportFirst')); return 'empty'; }
+    /* 分卷齐套预检：缺卷必须在动解压之前就拦下来，而不是走到 45% 才崩。
+       用户选择「只转在场分卷」时继续，预检结论透传给失败分类，避免重复解析。 */
+    const preflight = await preflightSplitCompleteness(packages);
+    /* 用户在缺卷预检里点了取消：这是**主动中止**，不是「没有可转内容」。
+       标 'aborted' 才能走到中止分支（不记失败、不弹失败 toast），与用户意图一致。 */
+    if (preflight.cancelled) return 'aborted';
     if (merge && packages.length >= 2) {
-      return generateMerged({ packages, target, splitMb, filenameTemplate, autoFlow, delta });
+      return generateMerged({
+        packages, target, splitMb, filenameTemplate, autoFlow, delta, inspections: preflight.inspections,
+      });
     }
     state.busy = true;
     const code = targetCodeOf(target);
@@ -2097,6 +2658,50 @@ async function main(root) {
   }
 
   /* ── 连续任务队列：串行执行，可暂停 / 继续 / 中断 / 排序 ── */
+
+  /**
+   * 把队列 job 的真实迁移镜像进 `src/core/task-manager.js` 的有限状态机。
+   *
+   * 为什么需要镜像：队列（`index.js` 的 `taskQueue`）负责**调度**，有限状态机
+   * 负责**合法迁移与断点**。两套各说各话时，出现过「队列显示已中断、状态机仍
+   * running」的分裂状态，续传判定因此读到过期的 running 记录。
+   *
+   * 三条纪律：
+   * 1. **不劫持 controller**：真正的取消信号始终是 `job.controller.signal`，
+   *    状态机内部的 controller 只服务于它自己的 pause/abort 收尾，两条互不覆盖。
+   * 2. **串行入链**：同一 job 的迁移必须按发生顺序落地（`_fsmChain`），
+   *    否则 abort 可能先于 start 写入，留下一个永远 running 的幽灵任务。
+   * 3. **失败不阻断**：状态机是可选的持久化增强层（L1-MR-1），镜像失败只记
+   *    DEBUG，绝不改写队列已经确定的真实状态。
+   *
+   * @param {object} job 队列任务
+   * @param {'start'|'paused'|'done'|'failed'|'aborted'} action
+   * @returns {Promise<void>}
+   */
+  function mirrorQueueState(job, action) {
+    if (!job || !job.id) return Promise.resolve();
+    const run = (job._fsmChain || Promise.resolve()).then(async () => {
+      try {
+        const manager = await getTaskManager();
+        if (action === 'start') {
+          manager.start(job.id, job.label || job.id, { resumable: false });
+        } else if (action === 'paused' && typeof manager.pause === 'function') {
+          await manager.pause(job.id);
+        } else if (action === 'done' && typeof manager.complete === 'function') {
+          await manager.complete(job.id);
+        } else if (action === 'failed' && typeof manager.fail === 'function') {
+          await manager.fail(job.id);
+        } else if (action === 'aborted' && typeof manager.abort === 'function') {
+          await manager.abort(job.id);
+        }
+      } catch (err) {
+        logger.debug(`[queue] 状态机镜像跳过 ${job.id}/${action}: ${err?.message || err}`);
+      }
+    });
+    job._fsmChain = run;
+    return run;
+  }
+
   function enqueueTask({
     type = 'task', label = '', run, cancel = null, canPause = true, canAbort = true,
   }) {
@@ -2112,6 +2717,9 @@ async function main(root) {
       canPause: canPause !== false,
       canAbort: canAbort !== false,
       abortRequested: false,
+      /* 每个任务一个关联 ID：队列行、日志面板、导出的脱敏日志三处用同一个值，
+         用户报障时只要贴一个 ID 就能把整条链路串起来。 */
+      correlationId: newCorrelationId('task'),
       createdAt: Date.now(),
       startedAt: 0,
       finishedAt: 0,
@@ -2121,10 +2729,10 @@ async function main(root) {
     };
     job.promise = new Promise((resolve) => { job.resolve = resolve; });
     taskQueue.push(job);
-    logger.debug(`[queue] enqueue ${job.id} type=${job.type} label=${job.label}`);
+    logger.debug(`[queue] enqueue ${job.id} type=${job.type} label=${job.label} corr=${job.correlationId}`);
     syncQueue();
     view.toast(t('taskq.added', { label: job.label }));
-    logger.info(t('taskq.added', { label: job.label }));
+    logger.info(t('taskq.added', { label: job.label }), { correlationId: job.correlationId });
     void pumpQueue();
     return job;
   }
@@ -2141,16 +2749,69 @@ async function main(root) {
         job.startedAt = Date.now();
         job.finishedAt = 0;
         job.error = '';
+        job.errorStage = '';
+        job.errorCode = '';
+        job.errorReason = '';
+        job.errorHint = '';
+        job.errorEntry = '';
+        job.errorDetail = '';
+        job.errorHelpTopic = '';
+        job.errorDocSlug = '';
+        job.errorSuggestLog = false;
+        job.errorCorrelationId = '';
+        /* AbortController 由每个任务独占；signal 经 `job.run({ signal })` 透传给
+           Worker / fetch / S3 / WebDAV / 分片写入边界（用户 2026-12-07 明令：
+           取消必须真的停住下游，不能只把 UI 画成已中止）。 */
         job.controller = new AbortController();
         syncQueue();
-        logger.info(t('taskq.started', { label: job.label }));
+        void mirrorQueueState(job, 'start');
+        logger.info(t('taskq.started', { label: job.label }), { correlationId: job.correlationId });
         let status = 'done';
         try {
-          status = await job.run({ signal: job.controller.signal });
+          status = await job.run({ signal: job.controller.signal, correlationId: job.correlationId });
         } catch (err) {
           status = 'failed';
+          /* 结构化诊断一次写全：视图的 `taskErrorBoxHtml` 只认
+             `errorStage/errorCode/errorReason/errorHint/errorEntry/errorDetail`，
+             只写 `job.error` 会让失败条目退化成一句纯文本，用户仍不知道该改哪里。 */
+          const diag = diagnoseJobError(err, TASK_STAGES.UNKNOWN, {
+            ...(job.diagContext || {}),
+            correlationId: job.correlationId,
+          });
+          Object.assign(job, diag);
           job.error = String(err?.message || err || '');
-          logger.error(t('taskq.failedToast', { label: job.label }), err);
+          /* 日志用同一份诊断拼一句人话（`formatQueueErrorText` 只吃 `{code,reason,hint}`），
+             detail 里带 correlationId 与结构化字段，让日志面板能一键对回队列行。 */
+          logger.error(formatQueueErrorText({
+            code: diag.errorCode, reason: diag.errorReason, hint: diag.errorHint,
+          }), {
+            ...err,
+            correlationId: job.correlationId,
+            errorCode: diag.errorCode,
+            stage: diag.errorStage,
+            entryName: diag.errorEntry,
+            detail: diag.errorDetail,
+            hint: diag.errorHint,
+            reason: diag.errorReason,
+            causeChain: String(err?.cause?.message || err?.cause || ''),
+          });
+          /* 失败提示必须自带「原因 + 怎么办 + 三联引导」，不许只 toast 一句失败。
+             `errorSuggestLog` 由 core 的 ERROR_GUIDANCE 决定：只有真需要看日志的
+             错误才把用户往日志面板里带，其余走 `?`/文档即可。 */
+          if (job.errorSuggestLog) {
+            view.toast({
+              level: 'error',
+              msg: formatQueueErrorText({ code: diag.errorCode, reason: diag.errorReason, hint: '' }),
+              hint: diag.errorHint,
+              helpTopic: diag.errorHelpTopic,
+              docSlug: diag.errorDocSlug,
+              correlationId: job.correlationId,
+            });
+          }
+        } finally {
+          /* 无论成功失败都必须释放 controller 引用：长任务持有 signal 引用会让
+             AbortSignal 与它的监听器一起常驻内存（审计 §B 的内存泄漏路径）。 */
+          job.controller = null;
         }
         if (job.abortRequested && status !== 'paused') status = 'aborted';
         queueCurrent = null;
@@ -2158,6 +2819,7 @@ async function main(root) {
           job.status = 'paused';
           taskQueue.unshift(job);
           syncQueue();
+          void mirrorQueueState(job, 'paused');
           view.toast(t('taskq.pausedToast'));
           break;
         }
@@ -2168,8 +2830,9 @@ async function main(root) {
           rememberFinished(job);
           job.resolve?.({ status: 'aborted' });
           syncQueue();
+          void mirrorQueueState(job, 'aborted');
           view.toast(t('taskq.abortedToast'));
-          logger.info(t('taskq.abortedToast'));
+          logger.info(t('taskq.abortedToast'), { correlationId: job.correlationId });
           continue;
         }
         if (status === 'failed' || status === 'empty') {
@@ -2178,6 +2841,7 @@ async function main(root) {
           rememberFinished(job);
           job.resolve?.({ status: 'failed' });
           syncQueue();
+          void mirrorQueueState(job, 'failed');
           continue;
         }
         job.status = 'done';
@@ -2186,8 +2850,9 @@ async function main(root) {
         rememberFinished(job);
         job.resolve?.({ status: 'done' });
         syncQueue();
+        void mirrorQueueState(job, 'done');
         view.toast(t('taskq.doneToast', { label: job.label }));
-        logger.info(t('taskq.doneToast', { label: job.label }));
+        logger.info(t('taskq.doneToast', { label: job.label }), { correlationId: job.correlationId });
       }
     } finally {
       queueBusy = false;
@@ -2313,7 +2978,20 @@ async function main(root) {
    * 合并模式：各包先按合并树里自己的勾选转换，再把产物合并成一个包。
    * 同名路径直接停止（用户 2026-10-27 裁定）。
    */
-  async function generateMerged({ packages, target, splitMb, filenameTemplate, autoFlow = false, delta = 'overwrite' }) {
+  /**
+   * 合并多包后统一转换。
+   *
+   * `inspections` 来自生成前的分卷齐套预检（Map<pkgId, inspection>）：必须继续往
+   * `conversionRunner.convert` 透传，否则「用户已确认只转在场分卷」的结论会被丢掉，
+   * 失败分类又退回「卷数未知」，白做一遍预检。
+   */
+  async function generateMerged({ packages, target, splitMb, filenameTemplate, autoFlow = false, delta = 'overwrite', inspections = null }) {
+    /* 预检结论登记进队列条目的诊断上下文：`pumpQueue` 的 catch 会把它交给
+       `diagnoseJobError(err, stage, job.diagContext)`，失败原因/建议才能用上齐套结论。 */
+    if (inspections instanceof Map && inspections.size) {
+      const job = findQueueJob(queueCurrent?.id || '')?.job || queueCurrent;
+      if (job) job.diagContext = { ...(job.diagContext || {}), splitInspections: inspections };
+    }
     const code = targetCodeOf(target);
     const limit = splitLimitOf(splitMb);
     const plan = view.getMergedPlan(packages);
@@ -2880,6 +3558,19 @@ async function main(root) {
   }
 
   function openSettings() {
+    openSettingsAt(null);
+  }
+
+  /**
+   * 打开设置视图，可选地直接展开并聚焦某个分组。
+   *
+   * 「日志面板 → 推荐优先在 GitHub 提交」必须能**一步跳到问题报告区块**，
+   * 而不是把用户丢在设置首页让他自己找。分组展开用 `set-group[open]`
+   * （DOM 原生 details，零脚本依赖），滚动与聚焦走 scrollIntoView。
+   *
+   * @param {string|null} group 分组 key（如 `issue`）；null 表示默认全部收起态
+   */
+  function openSettingsAt(group) {
     view.openSettingsView(buildSettingsHtml(settings), {
       onSave: (body) => {
         /* base 传入当前设置：只覆盖对话框里存在的控件，Git 账号 / 安装登记等原样保留。 */
@@ -2942,6 +3633,19 @@ async function main(root) {
         }
       },
     });
+    /* 「一步跳到问题报告」：分组是原生 `<details data-group>`，
+       这里直接置 open 再滚动到底，不依赖任何第三方锚点机制。 */
+    if (group) {
+      try {
+        const node = document.querySelector('#settings-body .set-group[data-group="' + group + '"]');
+        if (node) {
+          node.open = true;
+          node.scrollIntoView({ block: 'start' });
+          const firstField = node.querySelector('input,textarea,select,button');
+          if (firstField && typeof firstField.focus === 'function') firstField.focus({ preventScroll: true });
+        }
+      } catch { /* 分组不存在时保持默认展开态，不阻断设置视图 */ }
+    }
   }
 
   const lanActions = {
@@ -2966,6 +3670,46 @@ async function main(root) {
       fetch: enqueueHostPull,
       generate,
       restore: enqueueRestore,
+      /* 导出区「布局不匹配」判据（视图直读，避免把 canRestoreLayout 再复制一份）：
+         返回逐包的 `{ id, ok, reasonKey, sameFamily }`，视图据此禁用不匹配项并给出
+         「先去导入区转换」的跳转入口。整包与分项两种能力都不可用时额外带上宿主原因。 */
+      restoreEligibility: (ids) => {
+        const matrix = hostRestoreMatrix(host.platform);
+        const list = Array.isArray(ids) ? ids : [...(view.getState().selectedPkgs || [])];
+        return list.map((id) => {
+          const pkg = pkgById(id);
+          if (!pkg) return { id, ok: false, reasonKey: 'toast.selectExportPack' };
+          if (!host.isPlugin) return { id, ok: false, reasonKey: 'pluginOnlyHint' };
+          if (!matrix.bulkRestore && !matrix.itemRestore) {
+            return { id, ok: false, reasonKey: matrix.reasonKey || 'restore.incompatible.needConvert', hostBlocked: true };
+          }
+          const layout = pkg.declaredLayout || pkg.metadata?.layout || '';
+          const verdict = canRestoreLayout(host.platform, layout);
+          if (!verdict.ok) {
+            return {
+              id,
+              ok: false,
+              layout,
+              reasonKey: (!layout || layout === 'unknown')
+                ? 'restore.incompatible.unknownLayout'
+                : NEED_CONVERT_REASON,
+              // 跨族/未知布局 ⇒ 唯一出路是先转换；视图据此显示「去导入区」的跳转。
+              needConvert: true,
+            };
+          }
+          const confirm = needsSameFamilyConfirmation(host.platform, layout);
+          return {
+            id,
+            ok: true,
+            layout,
+            mode: matrix.bulkRestore ? 'bulk' : 'item',
+            sameFamily: verdict.sameFamily,
+            reasonKey: confirm.required ? confirm.reasonKey : '',
+          };
+        });
+      },
+      /* 「去导入区」入口：只切区，不选中、不删除，任何在途任务都不受影响。 */
+      gotoImportZone: () => { view.setZone('import'); return true; },
       copyBack,
       deleteSelected,
       download: downloadSelected,
@@ -3055,9 +3799,36 @@ async function main(root) {
       moveExtension: (name, source, destination) => moveExtensionViaHost(name, source, destination),
       backupSelectedToCloud: enqueueCloudBackup,
       autoBackup: enqueueAutoBackup,
+      /* 备份计划（`backups` store）：视图只读快照 + 触发保存，写盘一律走这里，
+         保证「修剪偏好 / 目标 / 云端参数」只有一份真源（`src/core/backup-plans.js` 归一）。 */
+      listBackupPlans: async () => refreshBackupPlans(),
+      saveBackupPlan: async (plan) => {
+        const normalized = normalizeBackupPlan(plan, Date.now);
+        const ok = await saveBackupPlan(normalized);
+        await refreshBackupPlans();
+        return { ok, plan: normalized };
+      },
+      getActiveDropPrefixes: () => resolveActiveDropPrefixes(),
+      getProtectedPrefixes: () => protectedPrunePrefixes(),
+      runBackupPlan: async (id) => {
+        const plan = state.backupPlans.find((p) => p?.id === id);
+        if (!plan) return { ok: false, reason: 'not-found' };
+        const status = await executeBackupPlan(plan);
+        await persistPlanResult(plan, { status: status === 'done' ? 'success' : 'failed', at: Date.now(), reason: status });
+        return { ok: status === 'done', status };
+      },
+      getBackupPlanState: () => state.backupPlanState,
+      /* 扩展自动更新：视图侧只负责渲染规则行，调度与总开关判定在
+         `src/app/auto-update-scheduler.js`（审计缺口 4/5）。 */
+      restartAutoUpdateScheduler: () => {
+        if (!autoUpdateScheduler) return null;
+        return autoUpdateScheduler.schedule();
+      },
       importCloudPack,
       lan: lanActions,
       settings: openSettings,
+      /** 日志面板「推荐优先在 GitHub 提交」→ 一步跳到设置页的问题报告分组。 */
+      openIssueReporter: () => openSettingsAt('issue'),
       /**
        * 存储审查面板的数据源：两侧共用同一 UI 与契约，这里只按 source 分流。
        * 非 Luker 宿主显式返回 unavailable，面板如实显示「未提供」，不伪造空数据。
@@ -3081,7 +3852,12 @@ async function main(root) {
         if (!blob) { view.toast(t('inspect.readFailed')); return; }
         const targetLayout = targetCodeOf(view.getState().target);
         try {
-          const report = await inspectPackage(blob, { targetLayout });
+          /* 注入规划器与动作表（跨模块接力，impl-core-isolation 交付）：
+             `inspect.js` 已切断对 `plan-preview.js` 的静态 import（否则构成
+             entry-planner → inspect → plan-preview 循环），E 层可转换性改由调用方注入。
+             不注入不会误报成功，只是「可转换性未评估」——但既然本文件已同时持有两者，
+             接线一行就能让体检报告给出真实结论。 */
+          const report = await inspectPackage(blob, { targetLayout, generatePlan, actions: ACTIONS });
           // Vue 模态为主路径；原生 dialog 仅作为 Vue 不可用时的降级兜底（两态互斥，禁止双弹）。
           let handle = null;
           try {
@@ -3183,11 +3959,52 @@ async function main(root) {
 
   unsubscribeLogger = logger.subscribe((entry) => {
     // 透传完整 entry，保留 detail / id / timeMs，导出后仍可精确溯源。第三参数对旧视图向后兼容（可选）。
-    view.pushLog(entry.level, entry.message, { id: entry.id, timeMs: entry.timeMs, detail: entry.detail });
+    view.pushLog(entry.level, entry.message, {
+      id: entry.id,
+      timeMs: entry.timeMs,
+      detail: entry.detail,
+      /* 结构化字段：失败提示与日志行靠同一 correlationId 互相定位。 */
+      correlationId: entry.correlationId,
+      errorCode: entry.errorCode,
+      stage: entry.stage,
+      entryName: entry.entryName,
+    });
   });
 
-  view.setHost(hostKey, host.isPlugin ? 'plugin' : 'web');
-  if (!host.isPlugin && settings.webTheme) {
+  /* 反馈渠道与文档坐标注入（用户明令：UI 层禁止硬编码任何 Discord / GitHub 地址）。
+     数据全部来自 core 单一真源：`resolveFeedbackChannels()` / `resolveUpstreamChannels()`。
+     解析失败时 view 会如实渲染「未提供」并保留设置页 Issue 入口，不造假渠道。 */
+  void (async () => {
+    try {
+      const { resolveFeedbackChannels } = await import('./src/core/upstream-resolver.js');
+      /* 坐标复用「问题报告」那条唯一异步解析链（已有缓存与超时降级），
+         不在这里另起一套 Git remote / GitHub API 探测。 */
+      const coords = issueCoordsSnapshotSync();
+      view.setGuideDocsCoords?.(coords);
+      const snapshot = resolveFeedbackChannels({ coords });
+      view.setFeedbackChannels?.(snapshot);
+    } catch (err) {
+      logger.debug(`[feedback] 渠道解析跳过: ${err?.message || err}`);
+    }
+  })();
+
+  /* 显式命名的观测接缝（E2E 用）：与 `window.__stZipConverterDebug` 同一纪律——
+     只暴露**只读**的视图入口，不暴露 token / 路径 / 内部状态对象本身；
+     已存在同名对象时不覆盖（宿主或别的扩展可能占用）。 */
+  try {
+    if (typeof window !== 'undefined' && !Object.prototype.hasOwnProperty.call(window, '__stptViewForTest')) {
+      window.__stptViewForTest = Object.freeze({
+        setTaskQueue: (items) => view.setTaskQueue(items),
+        notifyFailure: (opts) => view.notifyFailure?.(opts),
+        focusLogByCorrelation: (id) => view.focusLogByCorrelation?.(id),
+        clearLogFocus: () => view.clearLogFocus?.(),
+        getFeedbackChannels: () => view.getFeedbackChannels?.(),
+        runFailureGuide: (el) => view.runFailureGuide?.(el),
+      });
+    }
+  } catch { /* 只读接缝挂不上不影响主路径 */ }
+
+  view.setHost(hostKey, host.isPlugin ? 'plugin' : 'web');  if (!host.isPlugin && settings.webTheme) {
     try { applyWebTheme(settings.webTheme); } catch { /* 忽略 */ }
   }
   view.applySettings?.(settings);
@@ -3287,9 +4104,150 @@ async function main(root) {
     onVisibilityChange = () => { if (!document.hidden) refreshStorageQuota(); };
     document.addEventListener('visibilitychange', onVisibilityChange);
   }
+  /**
+   * 启动备份计划调度器（仅在酒馆页面打开期间生效，UI 必须如实这么写）。
+   *
+   * 设计要点全部来自审计 §B.3 与 PLAN §1.3：
+   * - 触发器只用「可见期心跳」+「宿主事件」+「错失补跑」三种，**永不承诺后台运行**；
+   * - `isBusy()` 为真时**跳过**而不是排队（排队会让 N 个计划堆积成雪崩）；
+   * - 指数退避重试 3 次，仍失败就落 `lastResult.failed` 并停本轮；
+   * - 独立宿主/Web 形态无宿主端点 ⇒ 不启动（计划本身是「拉取宿主备份」）。
+   */
+  function startBackupPlanRunner() {
+    if (!host.isPlugin) return null;
+    if (backupPlanRunner) return backupPlanRunner;
+    backupPlanRunner = createBackupPlanRunner({
+      listPlans: () => refreshBackupPlans(),
+      savePlan: (plan) => saveBackupPlan(plan),
+      executePlan: async (plan) => {
+        const status = await executeBackupPlan(plan);
+        return { ok: status === 'done', status, reason: status === 'done' ? '' : `status:${status}` };
+      },
+      isBusy: () => state.busy || isRestoreInFlight(),
+      onState: (snapshot) => {
+        state.backupPlanState = snapshot;
+        view.setBackupPlanState?.(snapshot);
+        // 计划跑完就刷新计划快照与视图（lastRunAt / nextRunAt 必须同源实时）。
+        if (snapshot?.type === 'run-end' || snapshot?.type === 'plan-end') {
+          void refreshBackupPlans();
+        }
+      },
+    });
+    // 错失补跑 + 可见期心跳；隐藏时由 runner 自己停表。
+    void backupPlanRunner.start({ catchUp: true });
+    if (typeof document !== 'undefined') {
+      backupPlanVisibilityHook = () => {
+        void backupPlanRunner?.handleVisibilityChange(document.visibilityState);
+      };
+      document.addEventListener('visibilitychange', backupPlanVisibilityHook);
+    }
+    return backupPlanRunner;
+  }
+
+  /**
+   * 启动扩展自动更新调度器（`src/app/auto-update-scheduler.js`）。
+   *
+   * 这条接线的关键事实（审计缺口 4，P0）：视图层原有的 `scheduleAutoUpdates()`
+   * **完全不读** `extAutoToolsOn`，于是「自动更新：关」之后规则仍在后台跑，
+   * 而关掉总开关后规则行不再渲染 ⇒ 用户**失去关闭能力**。调度器把总开关判定
+   * 放在 `readSwitch()` 首行，且「关即停表 + 清态」，本函数只负责把它接上。
+   *
+   * `resolveRepo` / `fetchVersion` / `applyUpdate` 复用视图既有的宿主能力
+   * （`view.autoUpdateProbe`），不在控制器里重造一套 Git 客户端。
+   */
+  function startAutoUpdateScheduler() {
+    if (autoUpdateScheduler) return autoUpdateScheduler;
+    autoUpdateScheduler = createAutoUpdateScheduler({
+      loadSettings: () => loadSettings(),
+      persistLastAt: (name, lastAt) => {
+        // 落盘到规则自身（`settings.gitAutoUpdateRules[name].lastAt`）：
+        // 刷新后 `nextAt` 由持久化 lastAt 推出，不再「刷新一次 = 全量查一轮」。
+        try {
+          const cur = loadSettings();
+          const rules = { ...(cur.gitAutoUpdateRules || {}) };
+          if (!rules[name]) return false;
+          rules[name] = { ...rules[name], lastAt };
+          saveSettings({ ...cur, gitAutoUpdateRules: rules });
+          Object.assign(settings, loadSettings());
+          return true;
+        } catch (err) {
+          logger.warn(`[auto-update] lastAt 落盘失败: ${err?.message || err}`);
+          return false;
+        }
+      },
+      /* 仓库坐标：规则可自带 url，否则从已装扩展登记表反查（与视图同源）。 */
+      resolveRepo: (name, rule) => {
+        const cur = loadSettings();
+        const reg = (cur.gitInstalls || []).find((r) => r?.name === name);
+        const url = String(rule?.url || reg?.url || '').trim();
+        if (!url) return null;
+        const parsed = parseRepoUrl(url);
+        if (!parsed?.ok) return null;
+        return { parsed, ref: String(reg?.ref || ''), url };
+      },
+      /* 版本探测：先取最新提交 sha，与本地已知 sha 相同即「无变化」（省掉整份 manifest）。
+         这一步是审计缺口 1 的核心：完整 manifest GET 在未认证配额下会瞬间打爆。
+         仓库坐标由调度器经 `resolveRepo` 解好再传进来（`repo`），这里不重复解析。 */
+      fetchVersion: async ({ repo, knownSha }) => {
+        if (!repo?.parsed) return { ok: false, reason: 'not-found' };
+        const remote = getGitRemote();
+        const commit = await remote.latestCommit(repo.parsed, repo.ref || '');
+        if (!commit?.ok) {
+          return {
+            ok: false,
+            reason: String(commit?.reason || 'network'),
+            status: Number(commit?.status) || 0,
+            headers: commit?.headers || null,
+          };
+        }
+        const sha = String(commit?.data?.sha || commit?.sha || '');
+        if (knownSha && sha && sha === knownSha) {
+          return { ok: true, sha, version: '', unchanged: true };
+        }
+        const manifest = await remote.remoteManifest(repo.parsed, repo.ref || '');
+        if (!manifest?.ok) {
+          return {
+            ok: false,
+            reason: String(manifest?.reason || 'network'),
+            status: Number(manifest?.status) || 0,
+            headers: manifest?.headers || null,
+          };
+        }
+        let version = String(manifest?.version || '');
+        if (!version && typeof manifest?.text === 'string') {
+          try { version = String(JSON.parse(manifest.text).version || ''); } catch { version = ''; }
+        }
+        return { ok: true, sha, version, etag: String(manifest?.etag || '') };
+      },
+      applyUpdate: async (name, payload) => {
+        const cur = loadSettings();
+        const reg = (cur.gitInstalls || []).find((r) => r?.name === name);
+        if (!reg?.url) return false;
+        try {
+          const result = await installExtensionBatch(
+            [{ url: reg.url, branch: reg.ref || '' }],
+            { onEntry: () => {}, onLog: (line) => logger.info(String(line)) },
+          );
+          return Array.isArray(result) && result.some((r) => r?.status === 'ok');
+        } catch (err) {
+          logger.warn(`[auto-update] ${name} 更新失败: ${err?.message || err}`);
+          return false;
+        }
+      },
+      compareVersions,
+    });
+    autoUpdateScheduler.start();
+    return autoUpdateScheduler;
+  }
+
   view.setProgress(0, t('progress.ready'));
   logger.info(t('log.workbenchReady', { host: host.isPlugin ? t('header.plugin', { host: HOST_LABEL[host.platform] || t('host.fallback') }) : t('header.web') }));
   // main() 全程无异常跑到这里才算初始化成功；此前置位会让失败态无法重试（红队修复）。
+  /* 两个调度器都在「数据已装载、视图已就绪」之后启动：
+     先启动会在计划还没读到、宿主端点还没探明时盲跑一轮（审计 §B.3 的互斥要求）。 */
+  await refreshBackupPlans();
+  startBackupPlanRunner();
+  if (settings.extAutoToolsOn === true) startAutoUpdateScheduler();
   initialized = true;
 }
 
@@ -3301,6 +4259,16 @@ export function disposeMain() {
     document.removeEventListener('visibilitychange', onVisibilityChange);
     onVisibilityChange = null;
   }
+  /* 调度器必须显式销毁：它们各自持有自续期定时器，只置 null 会让旧定时器
+     继续按旧 state 跑（HMR 后表现为「同一计划被执行两次」）。 */
+  try { backupPlanRunner?.dispose?.(); } catch { /* 忽略 */ }
+  try { autoUpdateScheduler?.stop?.(); } catch { /* 忽略 */ }
+  if (backupPlanVisibilityHook && typeof document !== 'undefined') {
+    document.removeEventListener('visibilitychange', backupPlanVisibilityHook);
+  }
+  backupPlanRunner = null;
+  autoUpdateScheduler = null;
+  backupPlanVisibilityHook = null;
   try { destroyViewObservers?.(); } catch { /* 忽略 */ }
   try { stopHostDomWatch?.(); } catch { /* 忽略 */ }
   try { inspectMountHandle?.unmount?.(); inspectMountHandle = null; } catch { /* 忽略 */ }
@@ -3310,10 +4278,12 @@ export function disposeMain() {
   try { unsubscribeNativeExportWatch?.(); } catch { /* 忽略 */ }
   try { unsubscribeLogger?.(); } catch { /* 忽略 */ }
   try { unsubscribeLocaleChange?.(); } catch { /* 忽略 */ }
+  try { uninstallGlobalErrorCapture?.(); } catch { /* 忽略 */ }
   unsubscribeExportQueue = null;
   unsubscribeNativeExportWatch = null;
   unsubscribeLogger = null;
   unsubscribeLocaleChange = null;
+  uninstallGlobalErrorCapture = null;
 }
 
 /**
@@ -3339,6 +4309,8 @@ async function readBrowserQuota() {
 
 function bootstrap() {
   mountDebugProbe();
+  /* 全边界捕获必须在任何业务代码之前装好：main() 内的初始化异常也要能进日志面板。 */
+  installGlobalErrorCapture();
   const host = detectHost();
   if (host.isPlugin) {
 

@@ -32,8 +32,12 @@ import {
   normalizeDiscoverResponse,
   summarizeExtensions,
 } from '../core/asset-list.js';
-import { capabilityState } from '../core/host-capabilities.js';
+import { capabilityState, getHostCapabilities } from '../core/host-capabilities.js';
+import { canRestoreLayout, SAME_FAMILY_DIFFERENT_HOST_REASON } from '../core/restore-compat.js';
+import { buildStRestorePlan, ST_RESTORE_CATEGORIES } from '../core/st-restore-plan.js';
+import { executeStItemRestore, ST_ITEM_RESTORE_SUPPORT } from './st-item-restore.js';
 import { buildAuthedUrl, scrubUrlCredentials } from '../core/git-url.js';
+import { t } from '../i18n/index.js';
 import {
   RESTORE_UPLOAD_BASE,
   RESTORE_UPLOAD_CHUNK_SIZE,
@@ -325,30 +329,75 @@ export function hostSelectionCapability(platform) {
 /**
  * 宿主平台代码 → **整包恢复写回**是否可用（死按钮防护 F5 的唯一求值点）。
  *
- * 事实依据（2026-11-21 端点实测，见 `test-results/screenshots/restore-endpoints/`
- * 下 st-facts.json / luker-facts.json / tt-pt-facts.json 与
- * `test-results/screenshots/restore-luker-live/luker-restore-verdict.json`）：
+ * 事实依据（2026-11-21 端点实测 + 2026-12-06 审计复核，见
+ * `test-results/screenshots/restore-endpoints/` 下 st-facts.json / luker-facts.json /
+ * tt-pt-facts.json 与 `test-results/screenshots/restore-luker-live/luker-restore-verdict.json`）：
  * - `luker`：可用——`/api/users/restore-backup` 实测存在，merge / overwrite 均 HTTP 200。
- * - `st`：不可用——两候选端点 GET 均 404（ST 路由 POST-only，状态码不构成存在性确证）；
+ * - `st`：**整包**不可用——两候选端点 GET 均 404（ST 路由 POST-only，状态码不构成存在性确证）；
  *   Authority `st-restore` 增强端点实测不存在（`authorityAvailable=false`）。
- * - `tt`：不可用——Tauri 桌面工程无浏览器/HTTP 恢复端点，恢复走原生文件命令人工导入。
+ *   注意：ST 有**分项**写入端点，那由 `hostRestoreMatrix()` / `restoreStItemsToHost()` 表达，
+ *   本函数只回答「能否一次 POST 交付整包」这一件事。
+ * - `tt`：不可用——Tauri 桌面工程无浏览器/HTTP 恢复端点，恢复走原生文件迁移人工导入。
  * - `pt`：不可用——纯前端 legacy 路由，恢复走数据管理面板人工导入，无服务端写入端点。
  *
  * 这里返回的是**静态能力**（不发起任何请求、不做端点探测）；真实探测失败的具体原因
  * 由 `getRestoreUnsupportedReason()` 提供，视图层优先展示后者，未探测时退回本表的 i18n key。
+ *
+ * 返回值形状**刻意保持二元不变**：`src/ui/workbench-view.js` 与既有单测都消费
+ * `{ supported, reasonKey }`。三态分级（D-22 要求的 `bulkRestore`/`itemRestore`/
+ * `granularity`）由下面的 `hostRestoreMatrix()` 单独提供，避免一次改动同时变更形状与语义。
  *
  * @param {'st'|'luker'|'tt'|'pt'|string} platform detectHost() 平台代码
  * @returns {{ supported: boolean, reasonKey: string }}
  *   `supported` 是否支持整包恢复；`reasonKey` 不支持原因的 i18n key（支持时为空串）
  */
 export function hostRestoreCapability(platform) {
-  const TABLE = Object.freeze({
-    luker: { supported: true, reasonKey: '' },
-    st: { supported: false, reasonKey: 'restore.unsupported.st' },
-    tt: { supported: false, reasonKey: 'restore.unsupported.ttDelta' },
-    pt: { supported: false, reasonKey: 'restore.unsupported.ptDelta' },
-  });
-  return TABLE[platform] || { supported: false, reasonKey: 'restore.unsupported.st' };
+  const cap = hostRestoreMatrix(platform);
+  return { supported: cap.bulkRestore, reasonKey: cap.reasonKey };
+}
+
+/**
+ * 宿主恢复能力**三态分级**（D-22；`HOST_MATRIX` 是唯一能力真源）。
+ *
+ * 为什么要和 `hostRestoreCapability()` 并存：二元 `supported` 把 ST 一律判成
+ * 「不可恢复」，这对整包成立、对分项是错的——ST 1.19.1 有覆盖 10 类数据的当前用户
+ * 命名空间内写入端点，普通用户即可调用。二元口径曾直接导致 README / i18n / Docs
+ * 三处互相打架（审计 §A2 的四条矛盾）。
+ *
+ * 能力取值全部来自 `HOST_MATRIX`（`src/core/host-capabilities.js`），本函数只做
+ * 「平台码归一 + 文案 key 映射」，不再自己维护一张能力表（G-25 单一真源）。
+ *
+ * @param {'st'|'luker'|'l'|'tt'|'pt'|string} platform
+ * @returns {{platform:string, known:boolean, supported:boolean, bulkRestore:boolean,
+ *   itemRestore:boolean, granularity:string, excluded:readonly string[], reasonKey:string}}
+ *   `supported` 保留二元语义（= `bulkRestore`），新代码请直接读 `bulkRestore`/`itemRestore`。
+ */
+export function hostRestoreMatrix(platform) {
+  const cap = getHostCapabilities(platform);
+  const bulkRestore = cap.bulkRestore === true;
+  return {
+    platform: cap.platform,
+    known: cap.known === true,
+    supported: bulkRestore,
+    bulkRestore,
+    itemRestore: cap.itemRestore === true,
+    granularity: cap.granularity,
+    excluded: cap.excluded,
+    reasonKey: bulkRestore ? '' : restoreReasonKeyOf(cap.platform),
+  };
+}
+
+/**
+ * 不支持整包恢复时的原因 i18n key。
+ *
+ * **只复用既有 key**：本模块无权新增 i18n 条目，返回一个未定义的 key 会让 UI 直出
+ * 原始 key 字符串（比没有原因更糟）。ST 的既有文案 `restore.unsupported.st` 本身
+ * 已经把限定词写在句子里（"未提供**整包**恢复接口"），与分项能力并不矛盾。
+ */
+function restoreReasonKeyOf(platform) {
+  if (platform === 'tt') return 'restore.unsupported.ttDelta';
+  if (platform === 'pt') return 'restore.unsupported.ptDelta';
+  return 'restore.unsupported.st';
 }
 
 /**
@@ -2036,7 +2085,10 @@ export async function fetchHostInventory({ platform, signal = null, onPhase = nu
  * @returns {Promise<object>} 宿主持久化的响应体；响应体不可解析时为
  *   `{ success: false, unconfirmed: true, reason }`
  */
-export async function restoreToHost(zipBlob, { mode = 'merge', platform = 'st', selection = null, signal, timeoutMs = UPLOAD_TIMEOUT_MS } = {}) {
+export async function restoreToHost(zipBlob, {
+  mode = 'merge', platform = 'st', selection = null, signal, timeoutMs = UPLOAD_TIMEOUT_MS,
+  layout = '', confirmSameFamily = false,
+} = {}) {
   if (restoreInFlight) {
     throw new Error('已有恢复任务正在进行，请等待其完成后再试');
   }
@@ -2051,7 +2103,7 @@ export async function restoreToHost(zipBlob, { mode = 'merge', platform = 'st', 
   }
   try {
     return await restoreToHostInner(zipBlob, {
-      mode, platform, selection, signal: controller.signal, timeoutMs,
+      mode, platform, selection, signal: controller.signal, timeoutMs, layout, confirmSameFamily,
     });
   } finally {
     if (signal) signal.removeEventListener('abort', onExternalAbort);
@@ -2060,6 +2112,120 @@ export async function restoreToHost(zipBlob, { mode = 'merge', platform = 'st', 
   }
 }
 
+/**
+ * ST **分项回灌**入口（PLAN §1.2 契约的接入层）。
+ *
+ * 与 `restoreToHost()` 的分工是硬的：
+ * - `restoreToHost()`：整包 POST 给宿主的原生恢复端点（只有 Luker 有，ST 恒 404）；
+ * - `restoreStItemsToHost()`（本函数）：把包解开，逐类目调 ST 的原生**分项**写入端点。
+ *   ST 没有整包端点，但它有覆盖 10 类数据的当前用户命名空间内写入端点，
+ *   普通用户即可调用（审计 §B2/§C1）。
+ *
+ * 为什么字节按需读而不是全量解压：ST 备份包动辄数百 MB～GB，一次性把所有条目读成
+ * `Uint8Array` 会把页面顶爆（本仓既有的大包内存教训）。这里只读中央目录生成计划，
+ * 每条真正执行时再从 zip 里读那一条。
+ *
+ * 布局隔离：非 ST 摊平族（`st` / `l`）的包**不生成任何写入计划**，由计划层统一进 `skipped`
+ * 并给 `unsupported-layout` 原因；本函数不另写一套判据（G-25）。
+ *
+ * @param {Blob} zipBlob 待回灌的包
+ * @param {object} [options]
+ * @param {'st'|'l'|string} [options.layout='st'] 包布局（跨族会被整体跳过）
+ * @param {AbortSignal} [options.signal]
+ * @param {Function} [options.onProgress] 进度回调（executor 透传）
+ * @param {boolean} [options.includeSecrets=true] 是否回灌密钥明文
+ * @param {boolean} [options.includeExtensions=false] 是否输出扩展安装清单
+ * @returns {Promise<{ok:boolean, plan:object, report:object}>}
+ *   `ok` 仅在「有成功项且零失败」时为 true；全部跳过也算 `ok:false`（不假成功）。
+ */
+export async function restoreStItemsToHost(zipBlob, {
+  layout = 'st',
+  signal = null,
+  onProgress = null,
+  includeSecrets = true,
+  includeExtensions = false,
+} = {}) {
+  if (restoreInFlight) {
+    throw new Error('已有恢复任务正在进行，请等待其完成后再试');
+  }
+  restoreInFlight = true;
+  const controller = new AbortController();
+  restoreAbort = controller;
+  const onExternalAbort = () => controller.abort();
+  if (signal) {
+    if (signal.aborted) controller.abort();
+    else signal.addEventListener('abort', onExternalAbort, { once: true });
+  }
+
+  let reader = null;
+  try {
+    const token = await getCsrfToken({ signal: controller.signal }).catch(() => null);
+    reader = await zipIo.openReader(zipBlob);
+
+    /* 第一遍：只读中央目录，同时建 `path → entry` 索引。
+     *
+     * 索引是必需的（不是提前优化）：ST 备份包常含上千条目，若每次取字节都重新
+     * `for await (reader.entries())` 找一条，整体退化成 O(n²)——真实包上会从「几秒」
+     * 变成「几分钟」，而中央目录本来就已经完整读过了，没有任何理由读第二遍。
+     *
+     * 注意这里**不取数据**：`entry.read()` 留到执行时按需调用，避免整包驻留内存
+     * （大包内存教训见 `zip-io.js` 的 bufferedWriter 事故记录）。 */
+    const entryByPath = new Map();
+    const entries = [];
+    for await (const entry of reader.entries()) {
+      entryByPath.set(entry.fileName, entry);
+      entries.push({ path: entry.fileName, size: entry.uncompressedSize ?? 0 });
+    }
+
+    const plan = buildStRestorePlan(entries, {
+      layout,
+      includeSecrets: includeSecrets === true,
+      includeExtensions: includeExtensions === true,
+    });
+
+    if (!plan.ops.length) {
+      logger.warn(
+        `ST 分项回灌：没有可写入条目（计划 ${plan.counts.planned} 条，跳过 ${plan.counts.skipped} 条）。`,
+      );
+    }
+
+    // 第二遍：真正执行时按需读那一条的字节（索引命中即读，读不到就如实报 null）。
+    const report = await executeStItemRestore(plan, {
+      fetchFn: (url, init) => fetch(url, init),
+      csrfToken: token || '',
+      signal: controller.signal,
+      onProgress,
+      readEntry: async (path) => {
+        const entry = entryByPath.get(path);
+        if (!entry) return null;
+        const bytes = await entry.read();
+        return bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+      },
+    });
+
+    const ok = report.counts.restored > 0 && report.counts.failed === 0;
+    if (report.counts.failed > 0) {
+      logger.warn(`ST 分项回灌：${report.counts.failed} 条失败（详见报告），其余 ${report.counts.restored} 条已写入。`);
+    }
+    if (report.counts.restored > 0) {
+      logger.success(`ST 分项回灌完成：${report.counts.restored} 条已写入，${report.counts.skipped} 条跳过。`);
+    }
+    return { ok, plan, report };
+  } finally {
+    if (signal) signal.removeEventListener('abort', onExternalAbort);
+    try { await reader?.close?.(); } catch { /* 关闭失败不影响已写入结果 */ }
+    restoreAbort = null;
+    restoreInFlight = false;
+  }
+}
+
+/**
+ * ST 分项回灌的能力自述（UI / i18n / Docs 共用同一份真源，D-22）。
+ * @returns {Readonly<object>} `ST_ITEM_RESTORE_SUPPORT` 的直接再导出
+ */
+export function stItemRestoreCapability() {
+  return ST_ITEM_RESTORE_SUPPORT;
+}
 /** 单片上传/组装请求的有界等待（毫秒）；总恢复时长仍由外部 signal 兜底。 */
 const RESTORE_CHUNK_TIMEOUT_MS = 300_000;
 const RESTORE_ASSEMBLE_TIMEOUT_MS = 600_000;
@@ -2296,8 +2462,39 @@ async function maybeOpenExtensionInstaller(zipBlob) {
   }
 }
 
-/** `restoreToHost` 的实现体（互斥标志由外层 `try/finally` 保证复位）。 */
-async function restoreToHostInner(zipBlob, { mode, platform, selection, signal, timeoutMs }) {
+/**
+ * `restoreToHost` 的实现体（互斥标志由外层 `try/finally` 保证复位）。
+ *
+ * 入口第一道是**布局隔离校验**（2026-12-06 审计 C-1/C-2）：`restoreToHost` 自身此前零校验，
+ * 注入式调用可以把 TT 包（`data/` 前缀）直接 POST 给 Luker，服务端解包后目录结构根本对不上，
+ * 却会返回 200 ⇒ 用户看到「恢复成功」而数据其实错位。判据统一走 `restore-compat.js`
+ * 的 `canRestoreLayout()`（与 UI 门禁、增量包判定同一份真源），不再按平台名二元推导。
+ *
+ * `layout` 缺省时**不拦**（fail-open 仅限「调用方没提供事实」这一种情况）：既有的端点探测
+ * 测试与旧调用方不传布局，若默认拒绝会把既有链路整条打死。一旦调用方给了布局，
+ * 便严格按族判定，跨族直接抛错、同族不同宿主需显式确认。
+ */
+async function restoreToHostInner(zipBlob, { mode, platform, selection, signal, timeoutMs, layout = '', confirmSameFamily = false }) {
+  // 布局隔离：跨族（flat ↔ prefixed）与未知布局一律拒绝，**先于任何网络请求**。
+  if (layout) {
+    const verdict = canRestoreLayout(platform, layout);
+    if (!verdict.ok) {
+      const err = new Error(
+        `包布局 [${layout}] 与宿主 [${platform}] 目录结构不兼容，必须先转换再恢复。`,
+      );
+      err.code = 'RESTORE_LAYOUT_INCOMPATIBLE';
+      err.reasonKey = verdict.reasonKey;
+      throw err;
+    }
+    if (verdict.sameFamily && verdict.hostMatch === false && confirmSameFamily !== true) {
+      const err = new Error(
+        `包布局 [${layout}] 与宿主 [${platform}] 属同一结构族但宿主不同，需二次确认后才能写入。`,
+      );
+      err.code = 'RESTORE_SAME_FAMILY_CONFIRM';
+      err.reasonKey = SAME_FAMILY_DIFFERENT_HOST_REASON;
+      throw err;
+    }
+  }
   // 已判定本宿主无整包恢复能力（全部候选 404/405）：直接拒绝，不再重复探测，
   // 也不让调用方把「宿主没这个能力」误读成「恢复失败」（R1.6 死按钮规则）。
   if (restoreCapability === 'unsupported') {
@@ -2308,9 +2505,14 @@ async function restoreToHostInner(zipBlob, { mode, platform, selection, signal, 
   logger.info(`准备向宿主 [${platform.toUpperCase()}] 恢复写入数据包 (模式: ${mode === 'merge' ? '合并写入' : '覆盖写入'})...`);
   const [token, handle] = await Promise.all([getCsrfToken({ signal }), getHandle({ signal })]);
 
-  // Luker / ST 优先试原生 8 MiB 分片：云酒馆经 Cloudflare 代理，单请求体上限 100 MB，
+  // Luker 优先试原生 8 MiB 分片：云酒馆经 Cloudflare 代理，单请求体上限 100 MB，
   // 整包一次 POST 必失败。分片端点不存在（旧版或未实现该协议的宿主）才回退整包 FormData。
-  if (platform === 'luker' || platform === 'st') {
+  //
+  // **ST 不在此列**（2026-12-06 审计实证）：`RESTORE_UPLOAD_BASE` 指向的
+  // `/api/users/restore-backup/uploads` 在 ST 1.19.1 全仓 grep 零命中，
+  // 把 `st` 放进这个分支只会白跑两次必然 404 的请求，再把 404 噪音误记成宿主异常。
+  // 真正对 ST 可用的写入路径是 `restoreStItemsToHost()`（分项回灌），不是分片整包。
+  if (platform === 'luker') {
     const chunked = await tryLukerChunkedRestore(zipBlob, { mode, handle, token, signal, timeoutMs, selection });
     if (chunked.supported) {
       restoreCapability = 'available';
@@ -2666,7 +2868,7 @@ export async function renderExtensionInstallerModal(extensions, onFinish, option
   modalOverlay.style.cssText = `
     position: ${panel ? 'absolute' : 'fixed'}; top: 0; left: 0; right: 0; bottom: 0;
     background: rgba(0, 0, 0, 0.75);
-    z-index: 30; display: flex; align-items: center; justify-content: center;
+    z-index: 10060; display: flex; align-items: center; justify-content: center;
     padding: 20px; font-family: system-ui, -apple-system, sans-serif;
   `;
 
@@ -2846,7 +3048,7 @@ export async function renderExtensionInstallerModal(extensions, onFinish, option
       manualUrl = document.createElement('input');
       manualUrl.type = 'text';
       manualUrl.className = 'text_pole ext-manual-url';
-      manualUrl.placeholder = 'https://…（Git 或 zip 来源）';
+      manualUrl.placeholder = t('hostInject.manualUrlPlaceholder');
       manualUrl.autocomplete = 'off';
       manualUrl.style.cssText = 'margin-top: 6px; width: 100%; font-size: 0.8rem;';
       mainCol.appendChild(manualUrl);
@@ -2908,7 +3110,7 @@ export async function renderExtensionInstallerModal(extensions, onFinish, option
   if (cleanAnomalyBtn) {
     cleanAnomalyBtn.addEventListener('click', async () => {
       cleanAnomalyBtn.disabled = true;
-      cleanAnomalyBtn.textContent = '清理中...';
+      cleanAnomalyBtn.textContent = t('hostInject.cleaning');
       const ok = await deleteExtensionViaHost('third-party', false);
       const banner = modalBox.querySelector('#ext-anomaly-banner');
       if (banner) {
@@ -2919,7 +3121,7 @@ export async function renderExtensionInstallerModal(extensions, onFinish, option
           banner.innerHTML = '<i class="fa-solid fa-circle-check"></i> <strong>已成功清理残留 third-party 目录！</strong>';
         } else {
           cleanAnomalyBtn.disabled = false;
-          cleanAnomalyBtn.textContent = '重试清理';
+          cleanAnomalyBtn.textContent = t('hostInject.retryClean');
         }
       }
     });
@@ -3211,7 +3413,15 @@ function watchHostDom(injectFn, key = injectFn) {
       runInjectionWatchers();
     }, INJECT_DEBOUNCE_MS);
   });
-  injectionObserver.observe(document.body, { childList: true, subtree: true, attributes: true });
+  injectionObserver.observe(document.body, {
+    childList: true,
+    subtree: true,
+    /* 只观察「是否出现注入锚点」相关的类名变化。原先 attributes:true 会监听所有属性
+       （含 style、title、aria 与 data 系列），宿主任何一处样式抖动都会唤醒全量 watcher
+       并串起一轮 DOM 遍历；限定到 class 可削掉绝大多数无意义回调。 */
+    attributes: true,
+    attributeFilter: ['class'],
+  });
 }
 
 /* 单页常驻下不会被调用，供 HMR / 测试 / 未来卸载路径使用：断开宿主 DOM observer 并清空watchers。 */
@@ -3250,7 +3460,10 @@ export function stopHostDomWatch() {
  */
 export function closeHostExtensionSurface() {
   if (typeof document === 'undefined') return;
-  const anchor = document.getElementById('st-pack-transfer-open-btn');
+  /* 兼容新后缀注入（-1 / -2）：两个设置区各自一份，取第一个仍挂在文档里的。 */
+  const anchor = document.getElementById('st-pack-transfer-open-btn')
+    || document.getElementById('st-pack-transfer-open-btn-1')
+    || document.getElementById('st-pack-transfer-open-btn-2');
 
   // 1) 内联抽屉（ST/Luker/TT 的 #extensions-settings-button）：只在确实展开时点一下切换
   const hostDrawer = document.getElementById('extensions-settings-button');
@@ -3295,8 +3508,12 @@ export function mountExtensionRowButton(onOpen) {
       const globalContainer = document.getElementById('st-pack-transfer-container');
       if (localInjected || (globalContainer && target.contains(globalContainer))) return;
 
+      /* 两个设置区同时存在时，写死的同名 id 会在同一文档里重复出现（`getElementById`
+         只会命中第一个，第二个抽屉的按钮再也拿不到引用）。做法：extensions_settings
+         保留原 id（单区时与既有契约/单测一致），extensions_settings2 用 `-2` 后缀。 */
+      const suffix = target.id === 'extensions_settings2' ? '2' : '';
       const container = document.createElement('div');
-      container.id = 'st-pack-transfer-container';
+      container.id = suffix ? `st-pack-transfer-container-${suffix}` : 'st-pack-transfer-container';
       container.className = 'extension_container';
       container.dataset.stPackTransferInjected = '1';
 
@@ -3307,7 +3524,7 @@ export function mountExtensionRowButton(onOpen) {
       const toggle = document.createElement('div');
       toggle.className = 'inline-drawer-toggle inline-drawer-header';
       const title = document.createElement('b');
-      title.textContent = '数据包转运';
+      title.textContent = t('hostInject.title');
       const icon = document.createElement('div');
       icon.className = 'inline-drawer-icon fa-solid fa-circle-chevron-down down';
       toggle.appendChild(title);
@@ -3316,10 +3533,10 @@ export function mountExtensionRowButton(onOpen) {
       const content = document.createElement('div');
       content.className = 'inline-drawer-content';
       const openBtn = makeHostButton({
-        id: 'st-pack-transfer-open-btn',
+        id: suffix ? `st-pack-transfer-open-btn-${suffix}` : 'st-pack-transfer-open-btn',
         icon: 'fa-up-right-and-down-left-from-center',
-        label: '打开面板',
-        title: '打开数据包转运面板',
+        label: t('hostInject.openPanel'),
+        title: t('hostInject.openPanelTitle'),
         onClick: () => {
           if (typeof onOpen === 'function') onOpen();
         },
@@ -3736,11 +3953,17 @@ export function mountNativeBackupButton(onPull) {
 
       // 多锚点按钮 id 唯一化（BTN_ID-0 / -1 …），避免重复 id 破坏 DOM 语义。
       const anchorBtnId = `${BTN_ID}-${i}`;
+      /* 与原生按钮形态对齐（「形态失配」的真实表现）：
+         管理面板每用户行的原生 `.userBackupButton` 是**纯图标、无 `<span>` 文案**；
+         账号弹层里的有 `<span>`。给纯图标锚点加文案会多出一截、把行撑歪。
+         判据用锚点内部是否有 `<span>`（真实结构），而不是 textContent——
+         图标字体节点的 textContent 在部分宿主里为空，会让账号弹层也误判成纯图标。 */
+      const anchorHasText = Boolean(anchor.querySelector?.('span'));
       const pullBtn = makeHostButton({
         id: anchorBtnId,
         icon: 'fa-right-left',
-        label: '从宿主拉取',
-        title: '从宿主拉取数据包（按原生界面的类目勾选）',
+        label: anchorHasText ? '从宿主拉取' : '',
+        title: t('hostInject.pullTitleNative'),
         onClick: () => {
           if (typeof onPull === 'function') onPull();
         },
@@ -3783,8 +4006,8 @@ export function mountLukerBackupManagerButton(onPull) {
       const btn = makeHostButton({
         id: BTN_ID,
         icon: 'fa-right-left',
-        label: '从宿主拉取',
-        title: '从宿主拉取数据包（按上方类目勾选）',
+        label: t('hostInject.pull'),
+        title: t('hostInject.pullTitleUpper'),
         className: 'dw-btn big',
         onClick: () => {
           if (typeof onPull === 'function') onPull();
@@ -3818,8 +4041,8 @@ export function mountLukerBackupManagerButton(onPull) {
     const btn = makeHostButton({
       id: BTN_ID,
       icon: 'fa-right-left',
-      label: '从宿主拉取',
-      title: '从宿主拉取数据包（按上方类目勾选）',
+      label: t('hostInject.pull'),
+      title: t('hostInject.pullTitleUpper'),
       onClick: () => {
         if (typeof onPull === 'function') {
           onPull();
@@ -3850,8 +4073,8 @@ export function mountTtDataMigrationButton(onPull) {
     const btn = makeHostButton({
       id: BTN_ID,
       icon: 'fa-right-left',
-      label: '从宿主拉取',
-      title: '从宿主拉取数据包（与「导出当前数据」同源）',
+      label: t('hostInject.pull'),
+      title: t('hostInject.pullTitleSame'),
       onClick: () => {
         if (typeof onPull === 'function') onPull();
       },
@@ -3880,8 +4103,8 @@ export function mountPtDataManagementButton(onPull) {
     const btn = makeHostButton({
       id: BTN_ID,
       icon: 'fa-right-left',
-      label: '从宿主拉取',
-      title: '从宿主拉取数据包（按上方模块勾选）',
+      label: t('hostInject.pull'),
+      title: t('hostInject.pullTitleModule'),
       onClick: () => {
         if (typeof onPull === 'function') onPull();
       },

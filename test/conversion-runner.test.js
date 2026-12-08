@@ -4,6 +4,15 @@ vi.mock('../src/core/zip-io.js', () => ({
   readZipEntryManifest: vi.fn(async () => [{ name: 'a.txt', crc32: 11 }]),
 }));
 
+/**
+ * `persistPartial` 在 Node 里会因「不支持 OPFS」直接返回，测不到「收尾期间不返回 paused」。
+ * 用模块级 mock 接管它，才能精确控制收尾耗时（其余导出保持真实实现）。
+ */
+vi.mock('../src/app/task-runtime.js', async (importOriginal) => {
+  const actual = await importOriginal();
+  return { ...actual, persistPartial: vi.fn(async () => ({ ok: false, reason: 'no-partial' })) };
+});
+
 import {
   createConversionRunner, readPausedMarker, PAUSED_MARKER_KEY,
 } from '../src/app/conversion-runner.js';
@@ -168,6 +177,38 @@ describe('conversion-runner：续传 / 暂停 / 中止的接线', () => {
     const arg = runConversionTask.mock.calls[0][0];
     expect(arg.options.appendFrom).toBe(partialBlob);
     expect(arg.options.resumeCrcMap.get('a.txt')).toBe(11);
+  });
+
+  it('暂停：persistPartial 未落地前不返回，避免续传读到不完整半成品', async () => {
+    const { persistPartial } = await import('../src/app/task-runtime.js');
+    let released;
+    const gate = new Promise((r) => { released = r; });
+    let settled = false;
+    persistPartial.mockImplementationOnce(async () => {
+      await gate;
+      settled = true;
+      return { ok: false, reason: 'no-partial' };
+    });
+    const tm = makeTaskManager({ state: TASK_STATES.PAUSED });
+    const storage = makeStorage();
+    const runConversionTask = vi.fn(async ({ onPaused }) => {
+      await onPaused({ partialBlob: new Blob(['partial']), manifest: [], partialError: null });
+      throw abortError();
+    });
+    const runner = createConversionRunner({
+      getTaskManager: async () => tm, runConversionTask, view: makeView(), logger, t, storage,
+    });
+
+    const converting = runner.convert({ pkg: { id: 'p1', name: 'p.zip' }, blob: new Blob(['src']), target: 'st' });
+    await new Promise((r) => setTimeout(r, 10));
+    // 收尾还没落地 ⇒ 不得已经返回 paused（返回即意味着用户可点续传）。
+    expect(settled).toBe(false);
+    expect(readPausedMarker(storage)).toBeNull();
+    released();
+    const out = await converting;
+    expect(out).toEqual({ paused: true });
+    expect(settled).toBe(true);
+    expect(readPausedMarker(storage)).toMatchObject({ pkgId: 'p1', target: 'st' });
   });
 
   it('pause()/abort() 委托给状态机：无当前任务时安全空转', async () => {

@@ -65,8 +65,10 @@
 | 硬编码 / 魔法数字 / 常量 / i18n | `frontend/i18n-and-settings.md` | 34 |
 | 绝对路径 / 脱敏 | `guides/public-repo-security.md` | 35 |
 | 规则 / 规范 / 注入 / 铁律 | 本目录 `iron-rules.md` | 18、19 |
-| 子代理 / 并发 / 并行 | `guides/subagent-collaboration.md` | — |
-| 文档 / README / dev 文档 | `docs/sync-baseline.md` | 22 |
+| 子代理 / 并发 / 并行 / 429 / 限流 / model_cooldown / 冷却 / RPM / 错峰 / AIMD | `guides/subagent-collaboration.md`（G-5、G-14、G-15） | 48、53、54 |
+| 完成 / 已通过 / 已实测 / 全绿 / 汇报 / 证据 / 截图 | `guides/iron-rules.md` 第 49 条 + `guides/rule-details.md` D-98 | 49 |
+| 文档 / README / dev 文档 / KB / 单一真源 / 帮助文案 / 能力矩阵 | `docs/sync-baseline.md` + `docs/documentation-standard.md` + `guides/rule-details.md` D-99 | 22、50 |
+| 公开文档 / docs/public / Pages / 隐私 / 规则编号 / 源码行号 / 泄露 | `docs/documentation-standard.md` + `guides/rule-details.md` D-100 | 52 |
 | 计划 / PRD / 任务 | `guides/iron-rules.md` 第 2 条 | 2 |
 | 检索 / 造轮子 | `guides/code-reuse-thinking-guide.md` | 3 |
 | 后端 / Authority / 服务端 / 增强 / 降级 / 适配器 | guides/iron-rules.md（铁律 41）+ guides/rule-details.md D-95 + rule-catalog.md R-20 | 41 |

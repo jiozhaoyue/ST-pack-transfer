@@ -31,50 +31,69 @@ let testClient = undefined;
  */
 let cachedClient;
 
+/**
+ * 飞行中的 `sdk.init()` Promise（去重）。
+ *
+ * 为什么需要（2026-12-06）：`cachedClient` 只能挡住「已完成的探测」。首次调用时
+ * 若多个消费者并发进入（导出队列写入 + 断点保存 + 清单读取），每一个都会在
+ * `cachedClient === undefined` 时各自 `sdk.init()`：SDK 侧会重复注册扩展、重复握手，
+ * 并在服务端产生多条 init 记录。用同一个 Promise 承接并发调用，首个结果即全体结果。
+ */
+let initPromise = null;
+
 /** @private 测试专用：清空缓存（配合 __setAuthorityClientForTest） */
 export function __resetAuthorityCacheForTest() {
   cachedClient = undefined;
+  initPromise = null;
 }
 
 /**
- * 探测并初始化 Authority client（**结果缓存**）。
+ * 探测并初始化 Authority client（**结果缓存 + 飞行中 Promise 去重**）。
  *
  * 缓存语义见 `cachedClient` 注释：一旦探测完成（无论成功或失败）就固化，
- * 不再重复 init。这保证大包分块上传时不会为每块重新走一遍 init。
+ * 不再重复 init。并发调用共享同一个 initPromise，避免重复 init。
  * @returns {Promise<object|null>} client 或 null（未安装/未授权/初始化失败）
  */
 export async function getAuthorityClient() {
   if (testClient !== undefined) return testClient;
   if (cachedClient !== undefined) return cachedClient;
+  if (initPromise) return initPromise;
   if (typeof window === 'undefined' || typeof document === 'undefined') return null;
   const sdk = window.STAuthority && window.STAuthority.AuthoritySDK;
   if (!sdk) {
     cachedClient = null;   // 固化「无 SDK」，避免每次调用重复探测
     return null;
   }
-  try {
-    cachedClient = await sdk.init({
-      extensionId: 'third-party/ST-pack-transfer',
-      displayName: '数据包转运',
-      version: '1.0.0',
-      installType: 'local',
-      /* 最小权限：只申请真正消费的能力。
-         - storage.kv：断点 checkpoint 与 blob 清单
-         - storage.blob：大包分块暂存（4MB/块）
-         `fs.private` 曾被声明但全仓零消费（2026-11-19 审计），已移除——
-         申请不用的权限属于无谓的权限暴露，违背最小权限原则。
-         `sql.private` / `http.fetch` / `jobs.background` 有价值但当前未接入，
-         接入时再一并声明。 */
-      declaredPermissions: {
-        storage: { kv: true, blob: true },
-      },
-    });
-    return cachedClient;
-  } catch (err) {
-    console.warn('[authority-store] Authority 初始化失败，降级为本地存储:', err);
-    cachedClient = null;   // 固化失败，不重试——纯前端路径必须无感
-    return null;
-  }
+  initPromise = (async () => {
+    try {
+      cachedClient = await sdk.init({
+        extensionId: 'third-party/ST-pack-transfer',
+        displayName: '数据包转运',
+        version: '1.0.0',
+        installType: 'local',
+        /* 最小权限：只申请真正消费的能力。
+           - storage.kv：断点 checkpoint 与 blob 清单
+           - storage.blob：大包分块暂存（4MB/块）
+           `fs.private` 曾被声明但全仓零消费（2026-11-19 审计），已移除——
+           申请不用的权限属于无谓的权限暴露，违背最小权限原则。
+           `sql.private` / `http.fetch` / `jobs.background` 有价值但当前未接入，
+           接入时再一并声明。 */
+        declaredPermissions: {
+          storage: { kv: true, blob: true },
+        },
+      });
+      return cachedClient;
+    } catch (err) {
+      console.warn('[authority-store] Authority 初始化失败，降级为本地存储:', err);
+      cachedClient = null;   // 固化失败，不重试——纯前端路径必须无感
+      return null;
+    } finally {
+      // 清空飞行标记：此后一律走 cachedClient（成功拿 client、失败拿 null），
+      // 不会因为一个失败的 Promise 被永远复用而每次调用都重试 init。
+      initPromise = null;
+    }
+  })();
+  return initPromise;
 }
 
 /** @private 测试专用：注入 mock client，传 undefined 恢复真实探测 */
@@ -333,30 +352,37 @@ export async function putArtifact(name, blob, opts = {}) {
     const reader = blob.stream().getReader();
     let pending = new Uint8Array(chunkSize);
     let pendingLen = 0;
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (value && value.length > 0) {
-        let offset = 0;
-        while (offset < value.length) {
-          const room = chunkSize - pendingLen;
-          const take = Math.min(room, value.length - offset);
-          pending.set(value.subarray(offset, offset + take), pendingLen);
-          pendingLen += take;
-          offset += take;
-          writtenBytes += take;
-          // 填满一块即写出并释放
-          if (pendingLen === chunkSize) {
-            await putBlock(pending);
-            pending = new Uint8Array(chunkSize);
-            pendingLen = 0;
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (value && value.length > 0) {
+          let offset = 0;
+          while (offset < value.length) {
+            const room = chunkSize - pendingLen;
+            const take = Math.min(room, value.length - offset);
+            pending.set(value.subarray(offset, offset + take), pendingLen);
+            pendingLen += take;
+            offset += take;
+            writtenBytes += take;
+            // 填满一块即写出并释放
+            if (pendingLen === chunkSize) {
+              await putBlock(pending);
+              pending = new Uint8Array(chunkSize);
+              pendingLen = 0;
+            }
           }
         }
+        if (done) break;
       }
-      if (done) break;
-    }
-    // 余量（末块）
-    if (pendingLen > 0 || parts.length === 0) {
-      await putBlock(pending.subarray(0, pendingLen));
+      // 余量（末块）
+      if (pendingLen > 0 || parts.length === 0) {
+        await putBlock(pending.subarray(0, pendingLen));
+      }
+    } finally {
+      // 释放流锁：任何退出路径（成功 / putBlock 抛错 / 读取中断）都必须 releaseLock。
+      // 不释放的话，底层 Blob 流会一直持有 reader，后续对同一 Blob 的读取可能排不上队，
+      // 而 finally 不影响已发生的错误传播（回滚语义仍由外层 catch 负责）。
+      try { reader.releaseLock?.(); } catch { /* 已释放 */ }
     }
   } catch (err) {
     // 回滚：删除本次已写分块，清单不动 → 旧代际数据仍可读

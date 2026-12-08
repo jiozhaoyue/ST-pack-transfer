@@ -79,44 +79,89 @@ export function findEntryConflicts(namesBySource = []) {
 /**
  * 合并若干已转换好的包。
  *
+ * **两趟 + 流式直通**（2026-12-05 审计：旧实现是「多包全解压 OOM」的直接成因）：
+ *
+ * 旧实现第一趟就把**每个包的每一条** `entry.read()` 进数组再统一写：
+ * 合并 3 个 600MB 包 = 峰值 1.8GB 常驻 + 产物 600MB，手机上必然 OOM，
+ * 且失败时已经把所有包解压过一遍（纯浪费）。
+ *
+ * 新实现：
+ * - 第 1 趟只读**中央目录**取条目名做冲突预检（零解压），冲突即失败、不浪费一个字节；
+ * - 第 2 趟逐包重新打开、逐条 `addLazy` 流式直通（`openStream` 泵到才解压），
+ *   峰值 ≈ 单条目 + 压缩器窗口；每批 `waitForRoom()` 施加背压。
+ *
+ * 语义与旧实现严格一致：同名冲突**遇同名即停**并返回冲突清单，绝不静默覆盖。
+ *
  * @param {Array<Blob>} blobs 各包的转换产物
- * @param {{compressionLevel?:number, onProgress?:Function}} [opts]
+ * @param {{compressionLevel?:number, onProgress?:Function, signal?:AbortSignal}} [opts]
  * @returns {Promise<{ok:true, blob:Blob, fileCount:number} | {ok:false, conflicts:Array<{path:string,sources:number[]}>}>}
  */
-export async function mergeConvertedBlobs(blobs = [], { compressionLevel = 5, onProgress } = {}) {
-  const perSource = [];
+export async function mergeConvertedBlobs(blobs = [], { compressionLevel = 5, onProgress, signal } = {}) {
+  /** 条目读取失败 / 中止一律抛，由调用方按失败处理（不产出可疑合并包）。 */
+  const checkAbort = () => {
+    if (signal?.aborted) throw new DOMException('合并任务已被中止/暂停', 'AbortError');
+  };
+
+  // ---- 第 1 趟：只读中央目录，做冲突预检（零解压）----
+  const namesBySource = [];
+  let totalEntries = 0;
   for (const blob of blobs) {
+    checkAbort();
     const names = [];
-    const entries = [];
     const reader = await zipIo.openReader(blob);
     try {
       for await (const entry of reader.entries()) {
         names.push(entry.fileName);
-        entries.push({ name: entry.fileName, data: await entry.read() });
       }
     } finally {
-      await reader.close();
+      try { await reader.close(); } catch { /* 关闭失败不得掩盖原始错误 */ }
     }
-    perSource.push({ names, entries });
+    namesBySource.push(names);
+    totalEntries += names.length;
   }
 
-  const conflicts = findEntryConflicts(perSource.map((source) => source.names));
+  const conflicts = findEntryConflicts(namesBySource);
   if (conflicts.length) return { ok: false, conflicts };
 
+  // ---- 第 2 趟：逐包重开、逐条流式直通（峰值 ≈ 单条目）----
   const target = new zip.BlobWriter('application/zip');
   const writer = await zipIo.createWriter(target, { level: compressionLevel });
   const written = new Set();
   let done = 0;
-  const total = perSource.reduce((sum, source) => sum + source.entries.length, 0);
-  for (const source of perSource) {
-    for (const entry of source.entries) {
-      if (written.has(entry.name)) continue;
-      written.add(entry.name);
-      await writer.add(entry.name, entry.data);
-      done += 1;
-      if (typeof onProgress === 'function') onProgress(done, total, entry.name);
+  let completed = false;
+  try {
+    for (const blob of blobs) {
+      checkAbort();
+      const reader = await zipIo.openReader(blob);
+      try {
+        for await (const entry of reader.entries()) {
+          checkAbort();
+          if (written.has(entry.fileName)) continue;
+          written.add(entry.fileName);
+          /* 流式直通：`addLazy` 只在泵到该条目时才打开源流并解压，
+             绝不把整条读进内存 —— 这是把峰值从「所有包之和」压到「单条目」的关键。 */
+          writer.addLazy(entry.fileName, (cb) => {
+            entry.openStream().then((stream) => cb(null, stream), (err) => cb(err));
+          }, entry.uncompressedSize || 0);
+          done += 1;
+          if (typeof onProgress === 'function') onProgress(done, totalEntries, entry.fileName);
+          /* 背压：等「已受理未完成」回落到窗口量级。
+             少了这一步，紧凑循环会把全部条目一次性投递给 writer ⇒
+             排队者虽不持有数据，但底层流与压缩器状态会被同时拉起。 */
+          await writer.waitForRoom();
+        }
+      } finally {
+        try { await reader.close(); } catch { /* 关闭失败不得掩盖原始错误 */ }
+      }
+    }
+    await writer.close();
+    completed = true;
+    return { ok: true, blob: await target.getData(), fileCount: written.size };
+  } finally {
+    if (!completed) {
+      /* 失败 / 中止必须 abort()：`close()` 会把「少了条目」的包收成看着完整的样子，
+         用户拿它去恢复会丢数据。 */
+      try { await writer.abort(); } catch { /* 中止失败不得掩盖原始错误 */ }
     }
   }
-  await writer.close();
-  return { ok: true, blob: await target.getData(), fileCount: written.size };
 }
