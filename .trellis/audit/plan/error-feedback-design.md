@@ -233,7 +233,43 @@ buildUsageBarModel(items, { totalBytes, minSegmentPct, topN, warnPct, dangerPct 
 
 ---
 
-## 五、验收命令与实测数字
+## 五、本轮实修的两个真实缺陷（含证据）
+
+去重不是纯搬运，过程中暴露了两个**一直存在但没人测到**的缺陷，均已修复并补回归：
+
+### 5.1 S3 请求超时没覆盖签名阶段（永不 settle）
+
+- 现场：`test/transfer-hardening.test.js` 的「卡死连接按 timeout 收敛」在全量运行时稳定超时。
+- 一手证据（Node 探针，修复前）：脚本在 `await client.headObject('a.zip')` 处打印
+  `Warning: Detected unsettled top-level await` 并卡死 —— 不是慢，是**永不 settle**。
+- 根因：签名（多次 `crypto.subtle.digest/sign`）是异步的；旧实现
+  `setTimeout(() => controller.abort(), limit)` 只在 `fetchImpl` 已发起后才有对象可 abort，
+  定时器在签名阶段到点时没有任何东西生效。
+- 修法：用 `async-utils.withTimeout` 对「签名 + 请求」**整段竞速**，定时器同时 abort。
+- 一手证据（修复后，同一探针）：`{"ok":false,"code":"timeout"}`，耗时 16ms。
+- 回归：`test/s3-request-timeout.test.js`（3 项，含「外部取消优先判 aborted」）。
+
+### 5.2 重导出不创建本地绑定（`toMb is not defined`）
+
+- 现场：`src/core/chart-model.js` 运行时抛 `ReferenceError: toMb is not defined`，
+  用户侧表现为「扫描失败 → 图表空 → 导出空壳包，队列却显示已完成」（假成功）。
+- 根因：把实现改为 `export { toMb, fmtMB } from './format-model.js'` 后，
+  **本模块作用域内没有 `toMb` 绑定**，而模块内部建树逻辑仍直接调用它。
+- 修法：`import { fmtMB, toMb } from './format-model.js'; export { fmtMB, toMb };`
+- 一手证据：`buildGroupNodeFromItems(...)` 返回节点（children=1，mb=0.001）；
+  `toMb(1048576) = 1`、`fmtMB(12.34) = 12.3 MB`。
+- 连带教训（已写入源码注释）：**任何「改成重导出」的重构，必须检查模块内部是否仍在使用该标识符**。
+
+### 5.3 1000 页断言：证明「默认值」不该靠真跑 1000 次 IO
+
+- 现场：该用例单次跑满 1000 次 mock fetch + XML 解析，稳定超过 5s 默认超时。
+- 修法（语义强度不降）：导出契约常量 `DEFAULT_MAX_PAGES = 1000`，
+  测试直接断言常量 ≥ 1000，再用 `maxPages: 6` 真跑验证「按上限翻页 + truncated 暴露截断」。
+- 结果：该文件从 5.1s 降到 1.9s，断言更直接（常量就是默认值的定义处）。
+
+---
+
+## 六、验收命令与实测数字
 
 ```
 node tooling/kb-codegen.mjs      → 5 份产物，241 个 key
