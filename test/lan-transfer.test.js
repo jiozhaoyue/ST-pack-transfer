@@ -286,21 +286,35 @@ describe('传输核对', () => {
 });
 
 describe('直连能力探测', () => {
-  it('非安全上下文明确不可直连，并给出可读原因', () => {
+  it('非安全上下文明确不可直连，并给出可读原因与出路清单', () => {
     const r = probeDirectCapability({ isSecureContext: false, hasRTC: true });
     expect(r.direct).toBe(false);
     expect(r.reason).toContain('安全上下文');
+    // 2026-12-08 实机反馈：只报状态不合格，必须给出「怎么办」
+    expect(r.route).toBe('insecure-context');
+    expect(r.code).toBe('LAN_INSECURE_CONTEXT');
+    expect(r.actions.map((a) => a.id)).toEqual(
+      expect.arrayContaining(['use-localhost', 'use-https', 'switch-cloud', 'switch-qr']),
+    );
+    expect(r.detail).toContain('localhost');
+    expect(r.detail).toContain('HTTPS');
   });
 
-  it('无 WebRTC 明确不可直连', () => {
+  it('无 WebRTC 明确不可直连，并给出替代通道', () => {
     const r = probeDirectCapability({ isSecureContext: true, hasRTC: false });
     expect(r.direct).toBe(false);
     expect(r.reason).toContain('不支持直连');
+    expect(r.route).toBe('no-rtc');
+    expect(r.code).toBe('LAN_NO_RTC');
+    expect(r.actions.map((a) => a.id)).toEqual(expect.arrayContaining(['switch-cloud', 'switch-qr']));
+    expect(r.detail).toContain('云端');
   });
 
-  it('安全上下文 + 有 WebRTC 才可直连', () => {
+  it('安全上下文 + 有 WebRTC 才可直连（无出路清单）', () => {
     expect(probeDirectCapability({ isSecureContext: true, hasRTC: true }))
-      .toEqual({ direct: true, reason: '' });
+      .toEqual({
+        direct: true, reason: '', code: '', route: '', actions: [], detail: '',
+      });
   });
 });
 

@@ -40,8 +40,11 @@ function installDirectCapability() {
   prevRTCPeerConnection = globalThis.RTCPeerConnection;
   globalThis.RTCPeerConnection = class RTCPeerConnectionStub {};
   globalThis.window.isSecureContext = true;
-  /* 自检：确保注入真正生效，而非靠「测试恰好没进门禁」蒙混。 */
-  expect(probeDirectCapability()).toEqual({ direct: true, reason: '' });
+  /* 自检：确保注入真正生效，而非靠「测试恰好没进门禁」蒙混。
+     2026-12-08 契约扩展：可直连时无出路清单（code/route/actions/detail 均为空值）。 */
+  expect(probeDirectCapability()).toEqual({
+    direct: true, reason: '', code: '', route: '', actions: [], detail: '',
+  });
 }
 
 /** 切到「非安全上下文」：保留 RTC 桩，仅把 isSecureContext 置 false。 */

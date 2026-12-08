@@ -8,6 +8,8 @@ import {
   canItemRestore,
   capabilityState,
   HOST_CAPABILITIES,
+  KB_FIELD_ALIASES,
+  toKbHostEntry,
 } from '../src/core/host-capabilities.js';
 import {
   buildStRestorePlan,
@@ -406,5 +408,51 @@ describe('端点与数据形态常量', () => {
     expect(Object.values(ST_DATA_KINDS)).toEqual(
       expect.arrayContaining(['json', 'jsonl', 'binary']),
     );
+  });
+});
+
+/* ───── 与离线同构真源 src/shared/kb/ 的对齐（审计 C.2 / C.3） ─────
+ * KB 是「帮助 / Docs / 能力矩阵」的唯一真源，core 的声明表必须与它逐字段一致，
+ * 否则会出现「帮助里说 ST 能分项回灌、实际代码里说不能」这类口径分裂。
+ * 这里做双向断言：任一侧先改都会立刻红，逼迫两边同步。 */
+
+describe('HOST_MATRIX 与 src/shared/kb 同源一致', () => {
+  it('toKbHostEntry 与 KB_HOSTS 逐字段相等（四宿主）', async () => {
+    const { KB_HOSTS } = await import('../src/shared/kb/generated.js');
+    for (const host of ['st', 'luker', 'tt', 'pt']) {
+      const mine = toKbHostEntry(host);
+      expect(mine, `${host} 必须能转成 KB 形状`).not.toBeNull();
+      // KB 条目可能含 notes（纯文案）等本模块不负责的字段，逐键比对而非整体深比。
+      for (const [key, value] of Object.entries(mine)) {
+        expect(KB_HOSTS[host], `${host}.${key} 在 KB_HOSTS 中必须存在`).toHaveProperty(key);
+        expect(KB_HOSTS[host][key], `${host}.${key} 与 KB 不一致`).toEqual(value);
+      }
+    }
+  });
+
+  it('excluded ↔ excludedCategories 别名覆盖全部差异', async () => {
+    const { KB_HOSTS } = await import('../src/shared/kb/generated.js');
+    for (const host of ['st', 'luker', 'tt', 'pt']) {
+      const cap = getHostCapabilities(host);
+      const kbKey = KB_FIELD_ALIASES.excluded;
+      expect(KB_HOSTS[host]).toHaveProperty(kbKey);
+      expect(KB_HOSTS[host][kbKey]).toEqual(cap.excluded);
+    }
+  });
+
+  it('未知平台不得转成 KB 条目（不伪造）', () => {
+    for (const platform of ['standalone', 'unknown', '', 'constructor']) {
+      expect(toKbHostEntry(platform)).toBeNull();
+    }
+  });
+
+  it('KB_ERROR_CODES 与 core 错误码集合双向一致（C.3）', async () => {
+    const { KB_ERROR_CODES } = await import('../src/shared/kb/generated.js');
+    const { DIAG_CODES } = await import('../src/core/task-diagnostics.js');
+    const { ERROR_CODES } = await import('../src/core/error-codec.js');
+    const mine = new Set([...Object.values(DIAG_CODES), ...Object.values(ERROR_CODES)]);
+    const kb = new Set(KB_ERROR_CODES);
+    expect([...mine].filter((code) => !kb.has(code))).toEqual([]);
+    expect([...kb].filter((code) => !mine.has(code))).toEqual([]);
   });
 });

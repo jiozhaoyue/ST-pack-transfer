@@ -109,3 +109,25 @@ You can leave the tutorial and return to the real workspace at any time:
 - Or click **Exit tutorial** on the right side of the banner.
 
 If you click **Skip guide**, the overlay is hidden but the demo data stays, so you can explore freely. Click **Reopen tutorial** on the banner to resume the guide. When you finish all steps, exit whenever you are ready.
+
+## Reading a step prompt: keep rehearsing, or exit first
+
+Every prompt in demo mode tells you exactly two things:
+
+- **What this step rehearses**: where to click, what to pick, what you will see;
+- **Whether you need to leave**: demo data is simulated, so nothing that would touch real data or send a real request is ever executed.
+
+Prompts fall into two groups:
+
+- **Keep rehearsing**: ticking packages, choosing categories, previewing charts, browsing logs and the task queue, opening help topics, inspecting storage usage. All of it applies to demo data only and is fully restored on exit.
+- **Exit first**: importing your own package, pulling from the host, generating and downloading a package, restoring back to the host, uploading to the cloud, sending over LAN, saving settings and installing extensions. These touch real data or send real requests.
+
+For the second group the prompt says **“this needs the real environment”** and points at the exit control: use **Exit tutorial** at the top or on the banner, then repeat the same action in the real workspace.
+
+<div class="callout callout-tip" markdown="1">
+Not sure which mode you are in? Look at the top banner: banner present means demo mode, banner gone means the real workspace.
+</div>
+
+## Demo mode still shows real error guidance
+
+Limits and messages in demo mode carry the same four pieces: **cause**, **what to do next**, and the **`?` help / Docs / Show log** routes. The only difference is that they act on simulated data and leave no real side effects.

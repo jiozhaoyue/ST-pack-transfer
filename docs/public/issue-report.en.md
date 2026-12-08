@@ -14,6 +14,21 @@ You can copy it to the clipboard, export it as a local Markdown file, or submit 
 Chats, character cards, world books and host usernames are excluded by default.
 All outgoing text passes through the redaction layer, so credentials never leave with your report.
 
+## When something fails: three routes from every message
+
+Every failure, block or error message offers three routes at once, so you never have to guess the next step:
+
+- **`?` help**: jumps to the help topic for that feature, with the exact condition behind the message;
+- **Docs**: opens this page or the matching feature page with the full procedure and limits;
+- **Show log**: expands the log panel straight at that error, with its stage, error code and diagnostics.
+
+The log panel can also **export a redacted log** in one click.
+Exported logs pass through the same redaction: no credentials, no absolute paths, no character cards or chats.
+
+<div class="callout callout-note" markdown="1">
+If you only want the problem solved, start with **`?` help**. Reach for **Show log** when you intend to report it.
+</div>
+
 ## 1. Where to find it
 
 Open the **Settings** view in the workbench.
@@ -97,6 +112,17 @@ You can also configure a token and submit through the API to avoid the URL lengt
 - The title, description, environment values, and logs in the report all pass through unified redaction.
 - Chats, character cards, world books and host usernames are excluded by default.
 - Public issues cannot be removed and may be indexed by search engines. Use a private channel for sensitive issues; do not file a public Issue.
+
+## 9. Other feedback channels
+
+Besides filing an Issue on this page, you can also post in the community thread. The channels below come from
+the plugin's built-in knowledge base, the same source the UI renders; addresses are not restated in the docs,
+so changing one place changes both:
+
+{% include feedback-channels.html lang="en" %}
+
+Whichever channel you use, export the redacted log first. **The standard Issue flow on this page is preferred**:
+it has a template, environment details, and is trackable with replies.
 
 ## Related docs
 

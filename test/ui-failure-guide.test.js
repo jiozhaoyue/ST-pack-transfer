@@ -64,12 +64,23 @@ describe('失败三联引导与诊断可视化（UI 契约）', () => {
     expect(tpl).toContain('id="log-focus-bar"');
   });
 
-  it('日志面板提供导出脱敏日志与反馈出口（且只有一个日志页脚）', () => {
-    expect(tpl).toContain('id="log-export-redacted"');
+  it('日志面板只有唯一导出入口（工具栏 #log-export，走脱敏导出）+ 一个反馈页脚', () => {
+    /* 2026-12-08 用户明令：导出入口「能一套就一套」。
+       工具栏 #log-export 就是唯一入口，且它走 logger.exportText()（硬走 buildExportText(true) 脱敏）。
+       页脚不得再放第二个导出按钮（历史事故：#log-export-redacted 与工具栏重复）。 */
+    expect(tpl).toContain('id="log-export"');
+    expect(tpl).not.toContain('id="log-export-redacted"');
+    // 全模板只允许一个 log-export* 按钮。
+    expect(tpl.match(/id="log-export[^"]*"/g) || []).toHaveLength(1);
     expect(tpl).toContain('id="log-feedback"');
     expect(tpl).toContain('id="log-feedback-channels"');
+    // 页脚保留「先导出再反馈」的短引导，且不再承载第二个导出控件。
+    expect(tpl).toContain('log.feedbackLead');
     // 页脚只能出现一次，防止重复按钮（铁律：禁重复语义按钮）。
     expect(tpl.match(/id="log-feedback"/g)).toHaveLength(1);
+    // 唯一入口确实调 logger 的脱敏导出。
+    expect(view).toContain("logger.exportText");
+    expect(view).toContain("getElementById('log-export')");
   });
 
   it('富结构提示支持原因 + 怎么办 + 三联引导，并且可关闭', () => {
@@ -107,11 +118,17 @@ describe('失败三联引导与诊断可视化（UI 契约）', () => {
        `ReferenceError: getLocale is not defined`——整条失败引导链当场断掉。
        这里对新增依赖做静态核对，把这类漏导入挡在提交前。 */
     const importBlock = view.slice(0, view.indexOf('export function createWorkbenchView'));
-    for (const symbol of ['getLocale', 'hasKey', 'resolveDocsUrl', 'resolveFeedbackChannels', 'formatTimestamp', 'wrapWithTutorialGuard', 'resolveDocsBase']) {
+    /* 必须是「import 行里真实出现」的符号——别名/重导出不算。
+       2026-12-08 追加 tutorialActionName / TUTORIAL_READONLY_ACTIONS / TUTORIAL_KINDS：
+       它们从 tutorial-guard.js 单点导入，漏一个就会在教程点按时抛 ReferenceError。 */
+    for (const symbol of ['getLocale', 'hasKey', 'resolveDocsUrl', 'resolveFeedbackChannels', 'formatTimestamp', 'wrapWithTutorialGuard', 'resolveDocsBase', 'tutorialActionName', 'TUTORIAL_READONLY_ACTIONS', 'TUTORIAL_KINDS', 'usageBarModel']) {
       expect(importBlock, symbol).toContain(symbol);
-      /* 必须在 import 行里出现，而不是只出现在注释中。 */
-      const importLines = importBlock.split('\n').filter((line) => line.trim().startsWith('import'));
-      expect(importLines.some((line) => line.includes(symbol)), `${symbol} 未被 import`).toBe(true);
+      /* 必须在 import 语句里出现，而不是只出现在注释中。
+         注意本仓 import 是多行花括号块（`import {\n  a,\n  b,\n} from ...`），
+         不能只筛「以 import 开头」的单行——那会把块内符号全部误判为漏导入。 */
+      const importRegion = importBlock.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+      const importStatements = importRegion.match(/import[\s\S]*?from\s*['"][^'"]+['"]/g) || [];
+      expect(importStatements.some((stmt) => stmt.includes(symbol)), `${symbol} 未被 import`).toBe(true);
     }
   });
 
@@ -156,21 +173,76 @@ describe('教程演示模式守卫策略表', () => {
     expect(policy.docSlug).toBeTruthy();
   });
 
-  it('拦截提示必须包含「演练什么」与「怎么退出」，并带三联引导坐标', () => {
+  it('拦截提示必须说出动作名 + 怎么办，并且不是故障（无 error、无看日志）', () => {
+    const dict = {
+      'tutorial.act.generate': '生成导出包',
+      'tutorial.guard.blockedMsg': '{action}：需要真实环境',
+      'tutorial.guard.blockedHint': '先点右上角「退出教程」再执行',
+      'tutorial.guard.demoMsg': '{action}：已在教程里演练',
+      'tutorial.guard.demoHint': '继续点着学即可，不写真实数据',
+    };
     const notice = tutorialGuardNotice({
       action: 'generate',
-      label: '生成导出包',
-      t: (key) => ({
-        'toast.tutorialDemoOnly': '教程演示模式：不会写入真实数据或宿主',
-        'tutorial.modeBannerShort': '教程演示模式',
-        'tutorial.exitMode': '退出教程',
-      }[key] || key),
+      t: (key) => dict[key] || key,
+      hasKey: (key) => Object.prototype.hasOwnProperty.call(dict, key),
     });
+    // 动作名必须来自专属标签键，不是「教程演示模式」横幅占位。
+    expect(notice.actionName).toBe('生成导出包');
     expect(notice.msg).toContain('生成导出包');
-    expect(notice.msg).toContain('教程演示模式');
+    expect(notice.msg).toContain('需要真实环境');
     expect(notice.hint).toContain('退出教程');
+    // 教程提示不是程序崩溃：不得是 error 等级，也不得挂「查看日志」。
+    expect(notice.level).not.toBe('error');
+    expect(notice.suggestLog).toBe(false);
+    // 一条提示里只出现一次动作名，禁止同一个词重复两三遍。
+    expect(notice.msg.split('生成导出包')).toHaveLength(2);
+    expect(notice.msg).not.toContain('教程演示模式');
+    expect(notice.hint).not.toContain('教程演示模式');
     expect(notice.helpTopic).toBe('chart');
     expect(notice.docSlug).toBe('convert');
+  });
+
+  it('演练动作与需真实环境的动作给不同文案（清晰分流）', () => {
+    const dict = {
+      'tutorial.act.selectPackage': '选择数据包',
+      'tutorial.act.generate': '生成导出包',
+      'tutorial.guard.blockedMsg': '{action}：需要真实环境',
+      'tutorial.guard.blockedHint': '先退出教程',
+      'tutorial.guard.demoMsg': '{action}：已在教程里演练',
+      'tutorial.guard.demoHint': '继续点着学',
+    };
+    const t = (key) => dict[key] || key;
+    const hasKey = (key) => Object.prototype.hasOwnProperty.call(dict, key);
+    const demo = tutorialGuardNotice({ action: 'selectPackage', t, hasKey });
+    const blocked = tutorialGuardNotice({ action: 'generate', t, hasKey });
+    expect(demo.kind).toBe(TUTORIAL_KINDS.DEMO);
+    expect(blocked.kind).toBe(TUTORIAL_KINDS.BLOCKED);
+    expect(demo.msg).not.toBe(blocked.msg);
+    expect(demo.msg).toContain('演练');
+    expect(blocked.msg).toContain('真实环境');
+  });
+
+  it('策略表每个动作都有专属标签键，且两份词典都有该键（禁止回退横幅短名）', async () => {
+    const { TUTORIAL_EXTRA_LABELS, labelKeyFor, tutorialActionFallbackName } =
+      await import('../src/ui/tutorial-guard.js');
+    const zh = (await import('../src/i18n/locales/zh-CN.js')).default;
+    const en = (await import('../src/i18n/locales/en-US.js')).default;
+    const actions = new Set([
+      ...Object.keys(TUTORIAL_GUARD_POLICY),
+      ...Object.keys(TUTORIAL_EXTRA_LABELS),
+    ]);
+    expect(actions.size).toBeGreaterThan(50);
+    for (const action of actions) {
+      const key = labelKeyFor(action);
+      expect(key, `${action} 缺标签键`).not.toBe('tutorial.modeBannerShort');
+      expect(zh[key], `zh 缺 ${key}`).toBeTruthy();
+      expect(en[key], `en 缺 ${key}`).toBeTruthy();
+      // 标签不得是空串，也不得直接等于 key（等于 key 说明没翻译）。
+      expect(zh[key]).not.toBe(key);
+      expect(en[key]).not.toBe(key);
+    }
+    // 词典漏键时的兜底必须是动作自己的名字，不是横幅词。
+    expect(tutorialActionFallbackName('lanSend')).toBe('Lan Send');
   });
 
   it('包装器：只读动作透传，写动作被拦截且给出富结构提示', () => {
@@ -186,8 +258,14 @@ describe('教程演示模式守卫策略表', () => {
     expect(wrapped.onProgress()).toBe('real-progress');
     expect(wrapped.generate()).toBeUndefined();
     expect(calls).toHaveLength(1);
-    expect(calls[0].level).toBe('error');
-    expect(calls[0].msg).toContain('toast.tutorialDemoOnly');
+    /* 教程提示不得是 error：红框双描边会被误读成程序崩溃（2026-12-08 实机截图事故）。 */
+    expect(calls[0].level).not.toBe('error');
+    expect(calls[0].suggestLog).toBe(false);
+    // 动作名走专属标签（t 未命中时退化为动作自己的可读名），不再是横幅短名。
+    expect(calls[0].actionName).toBe('Generate');
+    /* 模板键本身没被翻译时（这里 t 是恒等函数），插值项仍必须替换成动作名，
+       不能把 `{action}` 原样留在提示里。 */
+    expect(calls[0].msg).not.toContain('{action}');
   });
 
   it('策略表键名与动作名逐字一致（禁止数字前缀与内部缩写）', () => {

@@ -4,6 +4,11 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <title>ST-pack-transfer · 数据包转运</title>
+  <!-- 内联 SVG favicon（data: URI）：独立形态下浏览器默认会去取 `/favicon.ico`，
+       仓库里没有该文件 ⇒ 每一次打开都留一条 404。内联数据不产生任何网络请求，
+       也符合「运行时零 CDN / 零外部引用」的约束。 -->
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%232b2b33'/%3E%3Cpath d='M8 12h11l-3-3M24 20H13l3 3' stroke='%234c9ffe' stroke-width='2.4' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+  <link rel="apple-touch-icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%232b2b33'/%3E%3Cpath d='M8 12h11l-3-3M24 20H13l3 3' stroke='%234c9ffe' stroke-width='2.4' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
   <!--
     Font Awesome 走**本地副本**（`src/vendor/fontawesome/`），不用 CDN：
     用户级全局规则 nocdn（零外部依赖）；且云/离线部署下 CDN 不可达会让全部图标失效

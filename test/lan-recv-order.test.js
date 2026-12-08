@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { readFileSync } from 'node:fs';
 import {
   RECV_SETTLE,
   createReceiveGuard,
@@ -80,6 +81,48 @@ describe('createReceiveGuard · q_done 与末帧的顺序保证', () => {
     guard.onChunk(5);
     expect(guard.recheck().state).toBe(RECV_SETTLE.INCOMPLETE);
     expect(guard.recheck().canFinalize).toBe(false);
+  });
+});
+
+/**
+ * 接线层防回归（#36 P1-2）。
+ *
+ * 背景：这两个原语在 core 里早已实现、也早有单测，但 `src/ui/lan-transfer-panel.js`
+ * **0 处消费** —— 测试全绿而真机没有保护。下面按源码事实断言「接线确实存在」，
+ * 因为面板本身依赖 DOM/RTCPeerConnection，Node 里只能做静态契约检查。
+ */
+describe('接线层必须真的消费这两个原语（#36 P1-2）', () => {
+  const panelSource = readFileSync(
+    new URL('../src/ui/lan-transfer-panel.js', import.meta.url),
+    'utf8',
+  );
+
+  it('import 了 createReceiveGuard / createSessionRegistry / RECV_SETTLE', () => {
+    expect(panelSource).toMatch(/from '\.\.\/core\/lan-transfer\.js'/);
+    for (const name of ['createReceiveGuard', 'createSessionRegistry', 'RECV_SETTLE']) {
+      expect(panelSource).toContain(name);
+    }
+  });
+
+  it('每个数据帧都记账，且 q_done 走 onDone 判决（不是无条件 finalize）', () => {
+    // 到达即记账：onChunk 必须出现在两个 onmessage 里（legacy + peer）。
+    expect(panelSource).toMatch(/legacyRecvGuard\(\)\?\.onChunk\(chunk\.byteLength\)/);
+    expect(panelSource).toMatch(/peerRecvGuard\(\)\?\.onChunk\(chunk\.byteLength\)/);
+    // q_done 必须先判决：INCOMPLETE 时**不得**进 finishReceive。
+    expect(panelSource).toMatch(/verdict\.state === RECV_SETTLE\.INCOMPLETE/);
+    expect(panelSource).toMatch(/onDone\(\{ bytes: expected/);
+  });
+
+  it('收尾按会话分开：closeSession 必须接受 key，且失败路径只关 legacy', () => {
+    expect(panelSource).toMatch(/function closeSession\(key = LEGACY_SESSION_KEY\)/);
+    // failRecv 属于 legacy 接收路径，不得把 peer 的 sink 一起关掉。
+    // 用 [\s\S] 而不是 \n：本文件按仓库 .gitattributes 存 LF，被断言的面板文件是 CRLF。
+    expect(panelSource).toMatch(/closeSession\(LEGACY_SESSION_KEY\);[\s\S]{0,120}lan\.log\.recvFailed/);
+  });
+
+  it('lanMode 不再是死控件（setMode 必须有真实分支）', () => {
+    expect(panelSource).toMatch(/function setMode\(mode\)/);
+    expect(panelSource).toMatch(/if \(next === lanMode\) return;/);
   });
 });
 

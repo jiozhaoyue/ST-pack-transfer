@@ -24,8 +24,8 @@ function sampleBytes(size, seed = 0) {
 
 const blobOf = (bytes) => new Blob([new Uint8Array(bytes)]);
 
-/** 可选的 HEAD 行为：`etag: false` 模拟 WebDAV 代理不返回 ETag。 */
-function fakeTarget({ etag = false } = {}) {
+/** 可选的 HEAD 行为：`etag: false` 模拟 WebDAV 代理不返回 ETag；`weakEtag: true` 模拟弱校验服务端。 */
+function fakeTarget({ etag = false, weakEtag = false } = {}) {
   const store = new Map();
   return {
     store,
@@ -34,10 +34,15 @@ function fakeTarget({ etag = false } = {}) {
       if (!store.has(key)) return { ok: false, status: 404 };
       const hit = { ok: true, size: store.get(key).length };
       if (etag) hit.etag = `"etag-${key}"`;
+      // 弱 ETag 服务端：HEAD 返回 `W/"abc"`（真实 WebDAV 的弱校验形态）。
+      if (weakEtag) hit.etag = `W/"etag-${key}"`;
       return hit;
     },
     async put(key, bytes) {
       store.set(key, new Uint8Array(bytes));
+      // 弱 ETag 服务端在 PUT 响应里同样回 `W/"…"`——修复前正是这里被存成脏值。
+      if (weakEtag) return { ok: true, status: 200, etag: `W/"etag-${key}"` };
+      if (etag) return { ok: true, status: 200, etag: `"etag-${key}"` };
       return { ok: true, status: 200 };
     },
     async get(key, { start, end } = {}) {
@@ -114,6 +119,78 @@ describe('transfer-runner · 续传不得拼接陈旧分片', () => {
     const again = await createTransferRunner({ target, chunkSize: MB, concurrency: 2 })
       .upload({ blob: blobOf(bytes), name: 'e2.zip' });
     expect(again).toMatchObject({ ok: true, skipped: true, uploadedChunks: 0 });
+  });
+
+  /**
+   * #36 P1-4：弱 ETag（`W/"abc"`）服务端。
+   *
+   * 旧实现：PUT 响应侧的 etag 只 `replace(/^"|"$/g,'')` ⇒ 存成 `W/"abc`，
+   * 而 HEAD 侧（webdav-client）归一成 `abc` ⇒ 续传比较必然不等 ⇒ **每次续传全量重传**。
+   * 现在两侧都走 `normalizeETag`，弱 ETag 也必须命中零字节复用。
+   */
+  it('弱 ETag（W/"…"）服务端：第二次上传仍零字节复用，不再全量重传', async () => {
+    const target = fakeTarget({ weakEtag: true });
+    const bytes = sampleBytes(MB + 1, 7);
+    const first = await createTransferRunner({ target, chunkSize: MB, concurrency: 2 })
+      .upload({ blob: blobOf(bytes), name: 'weak.zip' });
+    expect(first.ok).toBe(true);
+
+    // 落盘清单里的 etag 必须是归一后的值（不含 W/ 与引号）。
+    const manifest = JSON.parse(new TextDecoder().decode(target.store.get(manifestKey('weak.zip'))));
+    expect(manifest.chunks.every((c) => c.etag && !String(c.etag).startsWith('W/'))).toBe(true);
+    expect(manifest.chunks.every((c) => !String(c.etag).includes('"'))).toBe(true);
+
+    const again = await createTransferRunner({ target, chunkSize: MB, concurrency: 2 })
+      .upload({ blob: blobOf(bytes), name: 'weak.zip' });
+    expect(again).toMatchObject({ ok: true, skipped: true, uploadedChunks: 0 });
+  });
+
+  /**
+   * #36 P1-4 存量修复：旧清单里可能已经存下脏值 `W/"abc`（修复前写入的）。
+   * 只修写入侧不够——存量清单必须也能被认出来，否则用户的旧包继续每次全量重传。
+   */
+  it('旧清单里的脏 etag（W/"abc）也能识别为同一分片（存量数据修复）', async () => {
+    const bytes = sampleBytes(MB + 1, 9);
+    const store = new Map();
+    store.set(chunkKey('dirty.zip', 0), bytes.slice(0, MB));
+    store.set(chunkKey('dirty.zip', 1), bytes.slice(MB));
+    store.set(manifestKey('dirty.zip'), new TextEncoder().encode(JSON.stringify({
+      schema: 1,
+      name: 'dirty.zip',
+      size: bytes.length,
+      chunkSize: MB,
+      totalChunks: 2,
+      sha256: '',
+      encrypted: false,
+      salt: '',
+      entryCount: null,
+      provisional: false,
+      createdAt: new Date().toISOString(),
+      // 旧实现写下的形态：去掉了尾引号、留下了 W/ 前缀（值仍是服务端该对象的 etag 本体）。
+      chunks: [
+        { index: 0, size: MB, etag: `W/"etag-${chunkKey('dirty.zip', 0)}` },
+        { index: 1, size: 1, etag: `W/"etag-${chunkKey('dirty.zip', 1)}` },
+      ],
+    })));
+
+    const target = {
+      store,
+      ready: true,
+      async head(key) {
+        if (!store.has(key)) return { ok: false, status: 404 };
+        // HEAD 侧返回服务端原样的弱 ETag（webdav-client 会归一，这里模拟其输出契约）。
+        return { ok: true, size: store.get(key).length, etag: `W/"etag-${key}"` };
+      },
+      async put(key, payload) { store.set(key, new Uint8Array(payload)); return { ok: true, status: 200 }; },
+      async get(key) { return store.has(key) ? { ok: true, bytes: store.get(key) } : { ok: false, status: 404 }; },
+      async remove(key) { store.delete(key); return { ok: true }; },
+    };
+
+    const result = await createTransferRunner({ target, chunkSize: MB, concurrency: 2 })
+      .upload({ blob: blobOf(bytes), name: 'dirty.zip' });
+    expect(result.ok).toBe(true);
+    // 两片都被认出来 ⇒ 零上传；若比较不归一，这里会是 uploadedChunks=2。
+    expect(result).toMatchObject({ skipped: true, uploadedChunks: 0 });
   });
 });
 
@@ -354,5 +431,213 @@ describe('lan-transfer · startReceive 重入保护', () => {
     const next = manager.startReceive({ taskId: 't2', name: 'b.zip', size: 20 });
     expect(next.id).toBe('t2');
     expect(next.rejected).toBeUndefined();
+  });
+});
+
+import {
+  DEFAULT_DROP_PREFIXES,
+  PROTECTED_PREFIXES,
+  classifyPrunePath,
+  isPlanDue,
+  normalizeBackupPlan,
+  resolveDropPrefixes,
+} from '../src/core/backup-plans.js';
+import {
+  BACKUP_PLAN_REQUIRES_OPEN_PAGE,
+  MAX_ATTEMPTS,
+  ONLY_WHILE_PAGE_OPEN_NOTE,
+  createBackupPlanRunner,
+} from '../src/app/backup-plan-runner.js';
+import { createAutoUpdateScheduler } from '../src/app/auto-update-scheduler.js';
+
+/* ─────────── 控制器接线契约（impl-st-host-index 交付，见文件头说明） ─────────── */
+
+const NOW = 1_700_000_000_000;
+
+/** 造一个最小可用计划（走真源归一，不手搓半成品对象）。 */
+function planOf(patch = {}) {
+  return normalizeBackupPlan({
+    id: 'plan-1',
+    name: '夜间备份',
+    enabled: true,
+    schedule: { kind: 'interval', everyMin: 60 },
+    ...patch,
+  }, NOW);
+}
+
+describe('修剪偏好接线 · plan.prune.dropPrefixes 是唯一真源', () => {
+  it('默认值恒等于 DEFAULT_DROP_PREFIXES（不静默改变既有语义）', () => {
+    const plan = planOf();
+    expect(plan.prune.dropPrefixes).toEqual([...DEFAULT_DROP_PREFIXES]);
+    // 旧实现把 ['backups/', 'user/'] 写死在 index.js:1661；现在语义必须一致。
+    expect(DEFAULT_DROP_PREFIXES).toEqual(['backups/', 'user/']);
+  });
+
+  it('自定义前缀生效：关掉 backups/ 后它不再被丢弃', () => {
+    const plan = planOf({ prune: { dropPrefixes: ['user/'] } });
+    expect(plan.prune.dropPrefixes).toEqual(['user/']);
+    expect(classifyPrunePath('backups/x.json', plan)).toBe('kept');
+    expect(classifyPrunePath('user/files/a.txt', plan)).toBe('dropped');
+  });
+
+  it('硬保护前缀不可被自定义丢弃覆盖（保护优先）', () => {
+    // 恶意/误配：要求丢弃 chats/ 与整个根
+    const plan = planOf({ prune: { dropPrefixes: ['chats/', '', 'group chats/'] } });
+    for (const prefix of PROTECTED_PREFIXES) {
+      expect(plan.prune.dropPrefixes).not.toContain(prefix);
+    }
+    expect(classifyPrunePath('chats/Alice/a.jsonl', plan)).toBe('protected');
+    expect(classifyPrunePath('characters/Alice.png', plan)).toBe('protected');
+    expect(classifyPrunePath('worlds/Lore.json', plan)).toBe('protected');
+    expect(classifyPrunePath('group chats/g.jsonl', plan)).toBe('protected');
+  });
+
+  it('resolveDropPrefixes 逐条剔除冲突并留下可读原因', () => {
+    const { prefixes, rejected } = resolveDropPrefixes(['backups/', 'chats/']);
+    expect(prefixes).toEqual(['backups/']);
+    expect(rejected).toHaveLength(1);
+    expect(rejected[0].prefix).toBe('chats/');
+    expect(rejected[0].protectedBy).toBeTruthy();
+  });
+
+  it('大小写 / 反斜杠 / 缺尾斜杠归一后仍然生效（否则硬保护会静默失效）', () => {
+    const plan = planOf({ prune: { dropPrefixes: ['Backups', 'user'] } });
+    expect(classifyPrunePath('backups/x.json', plan)).toBe('dropped');
+    expect(classifyPrunePath('user/files/a.txt', plan)).toBe('dropped');
+    expect(classifyPrunePath('CHATS/Alice/a.jsonl', plan)).toBe('protected');
+  });
+});
+
+describe('备份计划 · 调度语义（开放期 + 到点判定）', () => {
+  it('硬声明「仅在页面打开期间生效」，且每条 onState 都带该声明', async () => {
+    expect(BACKUP_PLAN_REQUIRES_OPEN_PAGE).toBe(true);
+    expect(ONLY_WHILE_PAGE_OPEN_NOTE).toContain('页面打开');
+    const states = [];
+    const runner = createBackupPlanRunner({
+      listPlans: async () => [],
+      savePlan: async () => {},
+      executePlan: async () => ({ ok: true }),
+      isBusy: () => false,
+      onState: (s) => states.push(s),
+      now: () => NOW,
+      setTimer: () => 1,
+      clearTimer: () => {},
+      visibility: () => 'visible',
+    });
+    await runner.tick({ trigger: 'test' });
+    expect(states.length).toBeGreaterThan(0);
+    for (const s of states) {
+      expect(s.requiresOpenPage).toBe(true);
+      expect(s.note).toBe(ONLY_WHILE_PAGE_OPEN_NOTE);
+    }
+    runner.dispose();
+  });
+
+  it('isBusy 为真时跳过而不是排队（防 N 个计划堆积成雪崩）', async () => {
+    const executePlan = vi.fn(async () => ({ ok: true }));
+    const runner = createBackupPlanRunner({
+      listPlans: async () => [planOf({ nextRunAt: NOW - 1000 })],
+      savePlan: async () => {},
+      executePlan,
+      isBusy: () => true,
+      onState: () => {},
+      now: () => NOW,
+      setTimer: () => 1,
+      clearTimer: () => {},
+      visibility: () => 'visible',
+    });
+    const out = await runner.tick({ trigger: 'test' });
+    expect(executePlan).not.toHaveBeenCalled();
+    expect(JSON.stringify(out)).toContain('busy');
+    runner.dispose();
+  });
+
+  it('不可见时 tick 直接返回 hidden，零执行', async () => {
+    const executePlan = vi.fn(async () => ({ ok: true }));
+    const runner = createBackupPlanRunner({
+      listPlans: async () => [planOf({ nextRunAt: NOW - 1000 })],
+      savePlan: async () => {},
+      executePlan,
+      isBusy: () => false,
+      onState: () => {},
+      now: () => NOW,
+      setTimer: () => 1,
+      clearTimer: () => {},
+      visibility: () => 'hidden',
+    });
+    const out = await runner.tick({ trigger: 'test' });
+    expect(executePlan).not.toHaveBeenCalled();
+    expect(out.skipped).toBe('hidden');
+    runner.dispose();
+  });
+
+  it('失败重试上限 = 3，且不无限重试', async () => {
+    let calls = 0;
+    const runner = createBackupPlanRunner({
+      listPlans: async () => [planOf({ nextRunAt: NOW - 1000 })],
+      savePlan: async () => {},
+      executePlan: async () => { calls += 1; return { ok: false, reason: 'boom' }; },
+      isBusy: () => false,
+      onState: () => {},
+      now: () => NOW,
+      setTimer: (fn) => { fn(); return 1; }, // 立即触发重试，避免测试等待
+      clearTimer: () => {},
+      visibility: () => 'visible',
+      retryBaseDelayMs: 1,
+      retryMaxDelayMs: 1,
+    });
+    await runner.tick({ trigger: 'test' });
+    expect(calls).toBe(MAX_ATTEMPTS);
+    expect(MAX_ATTEMPTS).toBe(3);
+    runner.dispose();
+  });
+
+  it('isPlanDue 只认「启用且已到点」，未到点与停用都不跑', () => {
+    expect(isPlanDue(planOf({ nextRunAt: NOW - 1 }), NOW)).toBe(true);
+    expect(isPlanDue(planOf({ nextRunAt: NOW + 60_000 }), NOW)).toBe(false);
+    expect(isPlanDue(planOf({ enabled: false, nextRunAt: NOW - 1 }), NOW)).toBe(false);
+  });
+});
+
+describe('扩展自动更新 · 总开关关闭即停（审计缺口 4 / P0）', () => {
+  it('关闭 extAutoToolsOn 时：不排表、不请求、清空状态', () => {
+    const setTimer = vi.fn(() => 1);
+    const fetchVersion = vi.fn(async () => ({ ok: true }));
+    const scheduler = createAutoUpdateScheduler({
+      loadSettings: () => ({
+        extAutoToolsOn: false,
+        gitAutoUpdateRules: { extA: { mode: 'auto', intervalSec: 60 } },
+      }),
+      fetchVersion,
+      setTimer,
+      clearTimer: () => {},
+      now: () => NOW,
+    });
+    scheduler.start();
+    const state = scheduler.getState();
+    expect(state.enabled).toBe(false);
+    expect(state.stopped).toBe(true);
+    expect(state.timer).toBe(false);
+    expect(state.rules).toEqual({}); // 状态被清空，不留幽灵条目
+    expect(setTimer).not.toHaveBeenCalled();
+    expect(fetchVersion).not.toHaveBeenCalled();
+    scheduler.dispose?.();
+  });
+
+  it('打开总开关后才排表（默认不提供 fetchVersion 也不炸）', () => {
+    const setTimer = vi.fn(() => 7);
+    const scheduler = createAutoUpdateScheduler({
+      loadSettings: () => ({
+        extAutoToolsOn: true,
+        gitAutoUpdateRules: { extA: { mode: 'notify', intervalSec: 60 } },
+      }),
+      setTimer,
+      clearTimer: () => {},
+      now: () => NOW,
+    });
+    scheduler.start();
+    expect(scheduler.getState().enabled).toBe(true);
+    expect(setTimer).toHaveBeenCalled();
+    scheduler.dispose?.();
   });
 });

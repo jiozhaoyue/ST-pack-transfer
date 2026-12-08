@@ -5,13 +5,20 @@
  * 没有 AbortSignal、没有 destroy 兜底**。宿主或网络一旦挂起，promise 永久 pending，
  * UI 也没有取消入口——用户唯一能做的只有刷新页面。
  *
- * 本模块把「超时」与「外部取消」合流到同一个内部 `AbortController`，并保证：
- * - 两者任一触发都能让 `fetch` settle（不会永久 pending）；
- * - 定时器在 `finally` 中强制清理（否则 Node/Vitest 下进程会被挂住）；
- * - 超时与用户主动取消**抛不同类型**，让 UI 能给出不同文案。
+ * ## 去重归一（2026-12-08，#36 P1-1）
+ *
+ * 本文件曾自带一份完整的 `setTimeout + Promise.race` 超时竞速实现，与
+ * `src/core/async-utils.js` 的 `fetchWithTimeout` **功能重复、语义不同**（两份都自称真源）。
+ * 现在超时机制只在 core 实现一次，本文件只保留**UI 侧契约**：
+ * - 公开 `TimeoutError` 类（带 `label` / `timeoutMs`，供 UI 给出专属文案）；
+ * - `SHORT_FETCH_TIMEOUT_MS` / `DEFAULT_FETCH_TIMEOUT_MS` / `UPLOAD_TIMEOUT_MS` 三个既有常量；
+ * - 「超时」与「用户取消」必须抛**不同类型**（core 抛 `TimeoutError` / `AbortError`，
+ *   这里翻译成本文件的 `TimeoutError` / 同名 `AbortError`）。
  *
  * 分层：本模块属 `src/ui/`（Web API 允许），`src/core/` 不得导入它。
  */
+
+import { fetchWithTimeout as coreFetchWithTimeout, withTimeout as coreWithTimeout } from '../core/async-utils.js';
 
 /** 超时错误（与用户主动取消的 `AbortError` 区分，便于 UI 给出不同文案）。 */
 export class TimeoutError extends Error {
@@ -66,46 +73,28 @@ export async function fetchWithTimeout(url, init = {}, opts = {}) {
     label = '',
   } = opts;
 
-  // 外部已取消：立即抛错，不发起请求
+  // 外部已取消：立即抛错，不发起请求（core 的 fetchWithTimeout 不做这个前置检查，
+  // 它会照发请求再立刻 abort；对「用户已点取消」的语义来说，不发请求才是正确的）。
   if (externalSignal?.aborted) {
     throw makeAbortError(label);
   }
 
-  const controller = new AbortController();
-  let timer = null;
-  let timedOut = false;
-
-  // 超时与外部 signal 合流：任一触发都 abort 内部 controller
-  const onExternalAbort = () => controller.abort();
-  if (externalSignal) {
-    externalSignal.addEventListener('abort', onExternalAbort, { once: true });
-  }
-  if (timeoutMs > 0) {
-    timer = setTimeout(() => {
-      timedOut = true;
-      controller.abort();
-    }, timeoutMs);
-  }
-
   try {
-    return await fetch(url, { ...init, signal: controller.signal });
+    // 超时竞速 + 主动 abort 底层请求，唯一实现在 core。
+    return await coreFetchWithTimeout(fetch, url, { ...init, signal: externalSignal }, timeoutMs);
   } catch (err) {
-    // AbortError 来源二选一：超时 or 外部取消——必须区分，否则 UI 无法给出正确提示
-    if (timedOut) {
+    // 把 core 的中性超时错误翻译成 UI 契约（点名操作、带 label 与 timeoutMs）。
+    if (err?.name === 'TimeoutError') {
       throw new TimeoutError(
         `${label || '请求'}超时（${Math.round(timeoutMs / 1000)} 秒无响应）`,
         { label, timeoutMs },
       );
     }
-    if (externalSignal?.aborted) {
-      // 保持 AbortError 语义，供上层识别「用户主动取消」
+    // 外部取消：core 抛 DOMException('AbortError')，这里统一成本文件既有的普通 Error 形态。
+    if (err?.name === 'AbortError' && externalSignal?.aborted) {
       throw makeAbortError(label);
     }
     throw err;
-  } finally {
-    // 必须清理：否则 Vitest 进程会因挂起的定时器无法退出
-    if (timer !== null) clearTimeout(timer);
-    if (externalSignal) externalSignal.removeEventListener('abort', onExternalAbort);
   }
 }
 
@@ -129,39 +118,16 @@ export async function fetchWithTimeout(url, init = {}, opts = {}) {
 export function readJsonBounded(response, { timeoutMs = SHORT_FETCH_TIMEOUT_MS, signal, label = '读取响应体' } = {}) {
   if (signal?.aborted) return Promise.reject(makeAbortError(label));
 
-  return new Promise((resolve, reject) => {
-    let timer = null;
-    const cleanup = () => {
-      if (timer !== null) {
-        clearTimeout(timer);
-        timer = null;
-      }
-      if (signal) signal.removeEventListener('abort', onAbort);
-    };
-    const settle = (fn, value) => {
-      cleanup();
-      fn(value);
-    };
-
-    function onAbort() {
-      settle(reject, makeAbortError(label));
+  // 超时/取消竞速只在 core 实现一次；这里只把错误翻译成 UI 契约并保留既有文案格式。
+  return coreWithTimeout(response.json(), timeoutMs, { message: label, signal }).catch((err) => {
+    if (err?.name === 'TimeoutError') {
+      throw new TimeoutError(
+        `${label}超时（${Math.round(timeoutMs / 1000)} 秒无响应）`,
+        { label, timeoutMs },
+      );
     }
-
-    if (signal) signal.addEventListener('abort', onAbort, { once: true });
-    if (timeoutMs > 0) {
-      timer = setTimeout(() => {
-        settle(reject, new TimeoutError(
-          `${label}超时（${Math.round(timeoutMs / 1000)} 秒无响应）`,
-          { label, timeoutMs },
-        ));
-      }, timeoutMs);
-    }
-
-    // 无论谁先 settle，都经 settle() 收尾；后到的结果被 Promise 语义自然忽略
-    response.json().then(
-      (value) => settle(resolve, value),
-      (err) => settle(reject, err),
-    );
+    if (err?.name === 'AbortError') throw makeAbortError(label);
+    throw err;
   });
 }
 

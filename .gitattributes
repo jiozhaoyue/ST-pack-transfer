@@ -7,3 +7,31 @@
 # picking either side (task state lives in task.json, not index.md). See
 # .trellis/spec/cli/backend/directory-structure.md for details.
 .trellis/workspace/*/journal-*.md merge=union
+
+# ---------------------------------------------------------------------------
+# 行尾统一（2026-12-06）：文本文件锁定 LF
+#
+# 背景：Windows / Linux 双环境开发让工作区反复出现「纯行尾差异」（`git diff -w`
+# 为 0 行）。危害有二：`src/vendor/**` 这类禁改目录被误报成改动，把真实违规埋在
+# 噪音里；代码评审 diff 被整文件重写淹没。
+#
+# 规则：文本一律按 LF 存进索引、按 LF 检出；二进制显式声明，绝不做行尾转换。
+# 注意：`merge=union` 只设 merge 属性，与本段 text/eol 互不覆盖。
+# ---------------------------------------------------------------------------
+* text=auto eol=lf
+
+# 二进制：禁止任何行尾 / 编码转换
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.webp binary
+*.zip binary
+*.gz binary
+*.woff binary
+*.woff2 binary
+*.ttf binary
+*.otf binary
+*.pdf binary
+*.wasm binary

@@ -4,7 +4,10 @@ import path from 'node:path';
 import os from 'node:os';
 import { zipIo } from '../src/core/zip-io.js';
 import { detectLayout, LAYOUTS } from '../src/core/detect.js';
-import { createPtNativeHubReader, classifyPtEntry, parsePtManifest } from '../src/core/pt-archive.js';
+import {
+  createPtNativeHubReader, classifyPtEntry, parsePtManifest,
+  planPtNativeArchive, writePtNativeArchive, PT_PRIVATE_PREFIX,
+} from '../src/core/pt-archive.js';
 import { convert } from '../src/core/transform.js';
 import { generateAll, ptEntries } from '../fixtures/gen.js';
 
@@ -220,5 +223,212 @@ describe('pt-archive · manifest 顺序无关的完整性校验', () => {
     const names = [];
     for await (const entry of reader.entries()) names.push(entry.fileName);
     expect(names).toContain('worlds/w1.json');
+  });
+});
+
+/* ════════════════════════════════════════════════════════════════════════════
+ * 2026-12-06 审计 B-1 / B-3 回归：
+ *  - 未知 module 的记录/blob 不得静默 skip，必须走 `_pt_private/` 旁路；
+ *  - `totalEntries` 不得虚报（producedCount 为真值）；
+ *  - 必须有写端（`createPtNativeHubWriter` 的替代：planPtNativeArchive /
+ *    writePtNativeArchive），且与 reader 构成无损 round-trip。
+ * ════════════════════════════════════════════════════════════════════════════*/
+
+const enc = (s) => new TextEncoder().encode(s);
+
+/**
+ * 构造一份**带合法 manifest** 的 PT 归档，并额外塞入任意原始条目。
+ *
+ * 为什么需要：`createPtNativeHubReader` 要求 manifest 存在（否则抛
+ * `missing-manifest`），所以旁路用例不能只塞几条裸记录。这里先用写端生成
+ * 合法归档，再在其字节基础上追加「未知模块」条目——这样测的正是真实场景
+ * （PT 升级后新增了我们还不认识的 module）。
+ */
+async function ptArchiveWithExtras(extraEntries, baseEntries = [
+  ['settings.json', enc('{"firstRun":false}')],
+]) {
+  const dir = await tmpDir();
+  const basePath = path.join(dir, 'base.zip');
+  await writePtNativeArchive({
+    io: zipIo,
+    entries: baseEntries.map(([p, bytes]) => ({ path: p, bytes })),
+    destination: basePath,
+  });
+  // 读出基础归档的全部条目，再追加 extras，重新打包
+  const merged = [];
+  const reader = await zipIo.openReader(basePath);
+  for await (const entry of reader.entries()) {
+    merged.push([entry.fileName, Buffer.from(await entry.read())]);
+  }
+  await reader.close();
+  return zipFrom([...merged, ...extraEntries], 'with-extras.zip');
+}
+
+describe('pt-archive · 未知模块旁路保留（B-1：最大静默丢失点）', () => {
+  it('未知 module 的 record 与 blob 落 _pt_private/，不再静默丢', async () => {
+    const zipPath = await ptArchiveWithExtras([
+      ['modules/unknown-mod/records/things/t1.json', enc('{"x":1}')],
+      ['modules/unknown-mod/blobs/payloads/p1.bin', new Uint8Array([9, 8, 7])],
+    ]);
+    const warnings = [];
+    const reader = await createPtNativeHubReader({
+      io: zipIo, sourcePath: zipPath, onWarning: (m) => warnings.push(m),
+    });
+    const hub = new Map();
+    for await (const entry of reader.entries()) hub.set(entry.fileName, Buffer.from(await entry.read()));
+
+    // 语义重建的那条照常产出
+    expect(hub.has('settings.json')).toBe(true);
+    // 未知 module 原样保留（字节不丢）
+    expect(hub.has(`${PT_PRIVATE_PREFIX}modules/unknown-mod/records/things/t1.json`)).toBe(true);
+    expect(hub.has(`${PT_PRIVATE_PREFIX}modules/unknown-mod/blobs/payloads/p1.bin`)).toBe(true);
+    expect(Buffer.from(hub.get(`${PT_PRIVATE_PREFIX}modules/unknown-mod/records/things/t1.json`)).toString('utf8'))
+      .toBe('{"x":1}');
+    // 且必须告警点名（不得静默）
+    expect(warnings.length).toBeGreaterThan(0);
+    expect(warnings.join('\n')).toContain(PT_PRIVATE_PREFIX);
+    expect(reader.passthroughEntries()).toHaveLength(2);
+  });
+
+  it('totalEntries 与实际产出同源（不再「进度 100% 但产物更少」）', async () => {
+    const zipPath = await ptArchiveWithExtras([], [
+      ['settings.json', enc('{"a":1}')],
+      ['worlds/w1.json', enc('{"entries":{}}')],
+    ]);
+    const reader = await createPtNativeHubReader({ io: zipIo, sourcePath: zipPath });
+    let produced = 0;
+    for await (const entry of reader.entries()) {
+      expect(entry.fileName).toBeTruthy();
+      produced += 1;
+    }
+    expect(reader.producedCount()).toBe(produced);
+    expect(reader.totalEntries).toBe(produced);
+  });
+
+  it('孤儿 messages 旁路保留原始字节，而不是跳过', async () => {
+    const zipPath = await ptArchiveWithExtras([
+      ['modules/chats/records/messages/orphan.json', enc('[{"mes":"hi"}]')],
+    ]);
+    const reader = await createPtNativeHubReader({ io: zipIo, sourcePath: zipPath });
+    const hub = new Map();
+    for await (const entry of reader.entries()) hub.set(entry.fileName, Buffer.from(await entry.read()));
+    const key = `${PT_PRIVATE_PREFIX}modules/chats/records/messages/orphan.json`;
+    expect(hub.has(key)).toBe(true);
+    expect(hub.get(key).toString('utf8')).toBe('[{"mes":"hi"}]');
+  });
+});
+
+describe('pt-archive · 写端（B-3：补全 createPtNativeHubWriter）', () => {
+  it('planPtNativeArchive 把 hub 各映射回对应 module', async () => {
+    const plan = planPtNativeArchive([
+      { path: 'characters/C.png', bytes: new Uint8Array([137, 80]) },
+      { path: 'worlds/w.json', bytes: enc('{"entries":{}}') },
+      { path: 'chats/C/2026-09-01.jsonl', bytes: enc('{"character_name":"C"}\n{"mes":"hi"}') },
+      { path: 'settings.json', bytes: enc('{"a":1}') },
+      { path: 'secrets.json', bytes: enc('{"k":"v"}') },
+      { path: 'OpenAI Settings/p1.json', bytes: enc('{"temperature":1}') },
+      { path: 'backgrounds/bg.png', bytes: new Uint8Array([1, 2, 3]) },
+    ]);
+    const modules = Object.keys(plan.counts.byModule).sort();
+    expect(modules).toEqual(expect.arrayContaining([
+      'characters', 'world-books', 'chats', 'settings', 'secrets', 'presets', 'assets',
+    ]));
+    for (const file of plan.files) {
+      expect(file.path.startsWith('modules/')).toBe(true);
+      expect(['record', 'blob']).toContain(file.kind);
+    }
+  });
+
+  it('不可逆条目原样保留到 passthrough 模块，不静默丢', async () => {
+    const plan = planPtNativeArchive([
+      { path: '_compat/tt/user/lan-sync/a.json', bytes: enc('{}') },
+      { path: `${PT_PRIVATE_PREFIX}modules/x/records/y/z.json`, bytes: enc('{}') },
+      { path: '_tauritavern/mcp/servers.json', bytes: enc('{}') },
+      { path: 'group chats/g1.jsonl', bytes: enc('{}') },
+    ]);
+    expect(plan.counts.byModule.passthrough).toBe(4);
+    expect(plan.skipped).toHaveLength(4);
+    for (const item of plan.skipped) expect(item.reason).toContain('原样保留');
+  });
+
+  it('派生缓存（thumbnails/vectors/backups）如实跳过并给原因', async () => {
+    const plan = planPtNativeArchive([
+      { path: 'thumbnails/t.png', bytes: enc('t') },
+      { path: 'vectors/v.json', bytes: enc('{}') },
+      { path: 'backups/b.json', bytes: enc('{}') },
+    ]);
+    expect(plan.files).toEqual([]);
+    expect(plan.skipped).toHaveLength(3);
+    for (const item of plan.skipped) expect(item.reason).toContain('自动重建');
+  });
+
+  it('manifest 逐条目真实 sha256 / size（不得虚报）', async () => {
+    const entries = [
+      { path: 'worlds/w.json', bytes: enc('{"entries":{}}') },
+      { path: 'settings.json', bytes: enc('{"a":1}') },
+    ];
+    const outPath = path.join(await tmpDir(), 'writer-manifest.zip');
+    const warnings = [];
+    const res = await writePtNativeArchive({
+      io: zipIo, entries, destination: outPath, onWarning: (m) => warnings.push(m),
+    });
+    const { sha256Hex } = await import('../src/core/codec-utils.js');
+    for (const desc of res.manifest.files) {
+      expect(desc.sha256).toMatch(/^[a-f0-9]{64}$/);
+      expect(desc.size).toBeGreaterThan(0);
+    }
+    /* 写端不是「原字节直存」：它把 hub 文件重建成 PT 记录（4 空格 JSON + 尾随换行），
+       所以哈希应当等于**重建后记录体**的哈希，而不是原始 hub 字节。
+       这里用 plan 里的真实字节验证「manifest 的 sha256 确实来自实际写出的字节」。 */
+    const worldFile = res.plan.files.find((f) => f.moduleId === 'world-books');
+    const expected = await sha256Hex(worldFile.bytes);
+    const worldDesc = res.manifest.files.find((f) => f.moduleId === 'world-books');
+    expect(worldDesc.sha256).toBe(expected);
+    // 且记录体确实是包裹后的结构（证明重建生效，不是原样搬运）
+    const rebuilt = JSON.parse(Buffer.from(worldFile.bytes).toString('utf8'));
+    expect(rebuilt).toMatchObject({ legacyFileId: 'w', name: 'w', document: { entries: {} } });
+    // manifest 目录统计与文件数一致
+    const totalFromModules = res.manifest.modules.reduce((sum, m) => sum + m.recordCount + m.blobCount, 0);
+    expect(totalFromModules).toBe(res.manifest.files.length);
+    expect(res.written).toBe(res.manifest.files.length + 1); // +manifest.json
+    expect(warnings).toEqual([]);
+  });
+
+  it('写端 → reader 无损 round-trip（B-3 结构性缺口闭环）', async () => {
+    const entries = [
+      { path: 'characters/C.png', bytes: new Uint8Array([137, 80, 78, 71]) },
+      { path: 'worlds/w.json', bytes: enc('{"entries":{"0":{"content":"lore"}}}') },
+      { path: 'chats/C/2026-09-01.jsonl', bytes: enc('{"character_name":"C"}\n{"mes":"hi"}') },
+      { path: 'settings.json', bytes: enc('{"firstRun":false}') },
+      { path: 'secrets.json', bytes: enc('{"k":"v"}') },
+      { path: 'OpenAI Settings/p1.json', bytes: enc('{"temperature":1}') },
+      { path: 'backgrounds/bg.png', bytes: new Uint8Array([1, 2, 3]) },
+    ];
+    const outPath = path.join(await tmpDir(), 'writer-roundtrip.zip');
+    await writePtNativeArchive({ io: zipIo, entries, destination: outPath });
+
+    // 产物必须是合法 PT 原生归档
+    expect((await detectLayout(outPath)).layout).toBe(LAYOUTS.PT_NATIVE);
+
+    const reader = await createPtNativeHubReader({ io: zipIo, sourcePath: outPath });
+    const hub = new Map();
+    for await (const entry of reader.entries()) hub.set(entry.fileName, Buffer.from(await entry.read()));
+
+    expect([...hub.keys()].sort()).toEqual([
+      'OpenAI Settings/p1.json',
+      'backgrounds/bg.png',
+      'characters/C.png',
+      'chats/C/2026-09-01.jsonl',
+      'secrets.json',
+      'settings.json',
+      'worlds/w.json',
+    ].sort());
+    expect(JSON.parse(hub.get('worlds/w.json').toString('utf8')).entries['0'].content).toBe('lore');
+    expect(JSON.parse(hub.get('settings.json').toString('utf8')).firstRun).toBe(false);
+    expect(reader.producedCount()).toBe(reader.totalEntries);
+  });
+
+  it('写端缺少 io 时明确抛错，不静默失败', async () => {
+    await expect(writePtNativeArchive({ entries: [] })).rejects.toThrow(/io/);
   });
 });

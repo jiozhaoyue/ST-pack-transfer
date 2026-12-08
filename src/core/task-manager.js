@@ -211,6 +211,21 @@ export class TaskManager {
 
   /**
    * 注册任务，返回控制面。
+   *
+   * ## 与 ALLOWED_TRANSITIONS 的关系（2026-12-08，#36 P2-2）
+   *
+   * `start()` **不是**状态迁移入口，而是「为某个 id 开一次新的执行代次」。这一点以前只写在
+   * 代码里、没写进契约，于是它看起来像第三条绕过迁移表的写状态路径：
+   * `existing.state === RUNNING` 以外的任何状态（含 DONE / FAILED / ABORTED）都被**静默**覆盖重建。
+   *
+   * 现在把这条契约写明并做到可观察：
+   * - `RUNNING` ⇒ 抛错（同一 id 不允许两个执行体并发跑）；
+   * - 三个**终态** ⇒ 视为「显式重跑」：先**退休**旧记录（从表里移除，不留幽灵），
+   *   代次继续 +1，并记一条 debug。终态「不可改写」仍然成立 —— 旧记录没有被改成 running，
+   *   它是被移除、再由新代次重新登记；
+   * - `queued / retrying / paused` ⇒ 同一 id 的重新登记（暂停后重跑走的是新代次，
+   *   断点仍在 adapter 里，由 `resume()` 读回），同样记 debug。
+   *
    * @param {string} id
    * @param {string} label
    * @param {object} [options]
@@ -224,6 +239,17 @@ export class TaskManager {
     const existing = this.tasks.get(id);
     if (existing && existing.state === TASK_STATES.RUNNING) {
       throw new Error(`TaskManager: 任务 ${id} 已在运行`);
+    }
+    if (existing) {
+      const previous = existing.state;
+      if (isTerminalTaskState(previous)) {
+        // 终态记录只被**退休**，不被改写：不留幽灵记录（否则 pruneTaskHistory 不淘汰它，
+        // 断点也永远清不掉），也不违反「终态不可改写」。
+        this.tasks.delete(id);
+        logger.debug?.(`[task-manager] ${id} 终态 ${previous} 被显式重跑：旧记录已退休，开新代次`);
+      } else {
+        logger.debug?.(`[task-manager] ${id} 由 ${previous} 重新登记为新代次（断点仍由 resume() 读回）`);
+      }
     }
     const controller = new AbortController();
     // 每次启动（含续传重跑）推进一代：旧执行体的在途回调捕获的是旧 generation，写盘前被丢弃。

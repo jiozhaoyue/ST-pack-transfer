@@ -4,6 +4,7 @@ import {
   createWebdavClient,
   encodeDavPath,
   joinDavUrl,
+  normalizeETag,
   parseOptionsAllow,
   parsePropfindXml,
 } from '../src/core/webdav-client.js';
@@ -291,5 +292,44 @@ describe('webdav-client 协议与降级', () => {
       })),
     });
     expect(await client.headObject('a.zip')).toMatchObject({ ok: true, size: 12, etag: 'abc', lastModified: 'Mon' });
+  });
+
+  /* 2026-12-08（HANDOFF §2.3 第 4 项 / RFC 9110 §8.8.3）：`If-Match` 是强比对，
+     回填 `W/"abc"` 会被服务端判 412（乐观锁永久失败）或静默忽略。 */
+  it('normalizeETag：剥离 W/ 弱校验前缀与最外层引号', () => {
+    expect(normalizeETag('W/"abc123"')).toBe('abc123');
+    expect(normalizeETag('w/"abc123"')).toBe('abc123');
+    expect(normalizeETag('W/ "abc123"')).toBe('abc123');
+    expect(normalizeETag('"abc123"')).toBe('abc123');
+    expect(normalizeETag('abc123')).toBe('abc123');
+    expect(normalizeETag('')).toBe('');
+    expect(normalizeETag(null)).toBe('');
+    expect(normalizeETag(undefined)).toBe('');
+    // 内部引号属校验值本体，只剥最外层
+    expect(normalizeETag('"a"b"')).toBe('a"b');
+  });
+
+  it('HEAD 读到弱 ETag 时归一，不把 W/ 泄漏给调用方', async () => {
+    const client = createWebdavClient({
+      config: { baseUrl: 'https://dav.example.com' },
+      fetchImpl: mockFetch(() => response('', {
+        status: 200,
+        headers: { 'content-length': '12', etag: 'W/"weak-v1"', 'last-modified': 'Mon' },
+      })),
+    });
+    const head = await client.headObject('a.zip');
+    expect(head.etag).toBe('weak-v1');
+  });
+
+  it('PUT 的 If-Match 归一：原始弱 ETag 回填后仍是强比对可用值', async () => {
+    const fetchImpl = mockFetch(() => response('', { status: 201 }));
+    const client = createWebdavClient({
+      config: { baseUrl: 'https://dav.example.com' },
+      fetchImpl,
+    });
+    await client.putObject('a.zip', new Uint8Array([1]), { ifMatch: 'W/"weak-v1"' });
+    const putCall = fetchImpl.calls.find((c) => c.method === 'PUT');
+    expect(putCall.headers['If-Match']).toBe('weak-v1');
+    expect(putCall.headers['If-Match']).not.toContain('W/');
   });
 });

@@ -581,11 +581,11 @@ export function getWorkbenchHtml() {
         <div class="lq-list" id="lq-list"></div>
       </div>
 
-      <!-- Feedback footer (fixed, outside the scroll area): export redacted log, community channels from KB, GitHub issue flow. -->
+      <!-- Feedback footer (fixed, outside the scroll area): the ONLY export entry is the toolbar
+           export button above (logger.exportText() -> redacted). No second export button here. -->
       <div class="log-feedback" id="log-feedback">
         <div class="lf-row">
-          <button type="button" class="fguide-btn" id="log-export-redacted" data-i18n="log.exportRedacted"></button>
-          <span class="lf-note" data-i18n="log.exportRedactedHint"></span>
+          <span class="lf-note" data-i18n="log.feedbackLead"></span>
         </div>
         <div class="lf-row lf-channels" id="log-feedback-channels"></div>
       </div>
@@ -641,10 +641,17 @@ export function getWorkbenchHtml() {
 
 <!-- Tutorial -->
 <div class="tutorial-overlay" id="st-pt-tutorial-overlay">
+  <!-- Backdrop: blocks clicks from passing through to the workbench underneath while the
+       tutorial is open (goal-picking stage included). Purely visual + hit-testing; hidden
+       together with the overlay. -->
+  <div class="tutorial-backdrop" data-tutorial-backdrop="1" aria-hidden="true"></div>
   <div class="tutorial-ring" id="tutorial-ring"></div>
   <div class="tutorial-card" id="tutorial-card">
     <div class="tt" id="tutorial-title"></div>
     <div class="td" id="tutorial-desc"></div>
+    <!-- Inline guard notice: tutorial-mode hints render HERE, never in the top #toast,
+         so they can never overlap this overlay. tone=demo|blocked (never error). -->
+    <div class="tutorial-notice" id="tutorial-notice" role="status" aria-live="polite" hidden></div>
     <div class="goals" id="tutorial-goals" hidden></div>
     <div class="dots" id="tutorial-dots"></div>
     <div class="acts">

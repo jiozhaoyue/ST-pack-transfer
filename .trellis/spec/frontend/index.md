@@ -39,6 +39,7 @@
 | [S3 / WebDAV 传输](./transfer-s3-webdav.md) | 共用分片/清单/断点协议；S3 HEAD/Range/multipart；WebDAV OPTIONS/PROPFIND/MKCOL 全降级；405/401/409/CORS 分类；`#transfer-view` 统一面板 | ✅ 就位（2026-11-09；小规模单测 `transfer-plan` / `transfer-runner` / `webdav-client`） |
 | [宿主能力矩阵与原生复用判据](./host-capability-matrix.md) | **四宿主 × 传输/备份能力矩阵**、插件各能力来源判定（用原生 / 补位 / 自建）、**原生 LAN Sync 为何接不了插件包**（单位是类目文件不是 zip）、**三层分层裁定**、TT 可抄的设计清单 | ✅ 就位（2026-11-10 用户裁定「三层分层」） |
 | [UI 实测通道：无头 Playwright](./ui-verification.md) | **禁止 Claude 预览做 UI 验证**（用户 2026-11-12 明令）· 一律 `e2e/` 库 + 后台无头 Chromium · 端口显式占用即失败 · 读数与截图落盘 · 最小脚本骨架 | ✅ 就位（2026-11-12；参考实现 `e2e/standalone/verify-ext-scope.cjs`） |
+| [全维度治本矩阵测试流程](./matrix-testing-protocol.md) | **五层递进质量闸门（静态全键与漏导、全量单测、双态同源构建、三维无头 Chromium 矩阵、无遮挡分块多模态与双路红队）** | ✅ 就位 |
 | [存储审查面板](./storage-inspector.md) | **浏览器 / 宿主同一个面板**：初始来源 = 点击的那一行，面板内可切换；占满 `.app-main` 内容区；只读；provider 响应契约；浏览器 L0 五类与下钻；宿主能力显式声明表；`?` 不伪造；验收脚本 `ui-verify-storage-inspector.cjs` | ✅ 就位（2026-11-11；UI 取证 26/26，桌面 1280 + 手机 380） |
 | [四宿主备份入口事实表](./host-backup-entries.md) | DOM 锚点、导出端点、各宿主文档清单、插件行为边界、硬规则、Luker 2.9 窗口、实测阻塞与对应实现 | ✅ 就位（2026-11-10 从 `host-capabilities.md` 拆出） |
 | [扩展管理与 Git 账号](./extension-git-manager.md) | **宿主安装契约**（URL 最后一段=目录名 ⇒ `/tree/<ref>` 必须解析成「根+ref」；`branch` 不收 commit）· URL 归一规则 · 多站点多账号与**凭据存放位置**（设置→隐私三档开关，默认全部仅浏览器，按档剥除服务端副本）· **管理员专属 UI 对非管理员完全不渲染** · 私有仓凭据注入的风险 · 站点 API 端点/鉴权 · 更新检查只读判据 | ✅ 就位（2026-11-11 P2；2026-11-16 补隐私区与管理员规则；单测 29 例 + UI 取证脚本 + Dev Luker 实测） |

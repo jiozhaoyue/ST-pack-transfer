@@ -45,3 +45,28 @@ Deletion policy: if **Delete import package after generating** is on, the automa
 - All levels (including DEBUG) are **always recorded** and never dropped by a threshold;
 - By default only **WARN + ERROR** are displayed; the console mirror threshold is also WARN;
 - **Settings → Logs → Log level** can switch to **Debug (all)**; the log view also has DEBUG / INFO / WARN / ERROR / SUCCESS filters for reviewing history.
+
+## From error to report: three routes
+
+No failure, block or error message stops at a bare reason. Each one offers three routes at once:
+
+- **`?` help**: jumps to the help topic for that feature and explains why it was blocked;
+- **Docs**: opens this page or the matching feature page with the full procedure and limits;
+- **Show log**: expands the log view straight at that error, with stage, error code and diagnostics.
+
+## Export a redacted log
+
+The log view can **export a redacted log** directly, with no manual copying:
+
+- It shares the redaction rules of the issue report: no credentials, no absolute paths, no character cards or chats;
+- Useful to attach when asking a question or reporting, so others see what happened without seeing your data.
+
+## Feedback channels
+
+Once you have the exported log, use any of the channels below. The list comes from the plugin's built-in
+knowledge base, the same source the UI renders; addresses are not restated in the docs:
+
+{% include feedback-channels.html lang="en" %}
+
+**The GitHub Issue flow is preferred**: **Settings → Issue report** gives you a template with environment
+details and a trackable thread. The community thread is better for quick exchanges and confirming a symptom.

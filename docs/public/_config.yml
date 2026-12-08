@@ -4,6 +4,10 @@ description: 四酒馆（SillyTavern / Luker / TauriTavern / PureTavern）数据
 description_en: Data pack transfer, migration and backup across SillyTavern, Luker, TauriTavern and PureTavern.
 theme: minima
 markdown: kramdown
+# Jekyll 4 的顶层键就是 `plugins:`（源码 site.rb: `self.gems = config["plugins"]`），
+# `gems:` 只是内部属性名，不是配置键。本机缺少某个插件 gem 时，
+# `tooling/build-docs-site.mjs` 用 `--plugins tooling/jekyll-plugins` 加载仓库内置副本，
+# 不改动这里的线上配置。
 plugins:
   - jekyll-relative-links
   - jekyll-seo-tag

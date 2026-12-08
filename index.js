@@ -360,8 +360,15 @@ function hasOpenUpperLayer() {
   const scanLayer = document.getElementById('lan-scan');
   if (scanLayer && !scanLayer.hidden) return true;
   if (document.querySelector('dialog[open]')) return true;
+  /* 教程浮层是否打开：判据是 `.open` 类，**不是 hidden 属性**。
+     `HTMLElement.hidden` 是反射布尔属性，属性缺失时读取返回 false，
+     于是 `!tutorial.hidden` 恒为 true —— 本函数会永远返回 true，
+     插件模态的 Esc 分支永远提前 return，整个转换器模态再也关不掉
+     （2026-12-08 红队实测：与 workbench-view.js 里已修的同一写法副本）。
+     模板 `workbench-template.js` 只有 class + id，显隐靠
+     `#st-pt-tutorial-overlay.open{display:block}`。 */
   const tutorial = document.getElementById('st-pt-tutorial-overlay');
-  if (tutorial && !tutorial.hidden) return true;
+  if (tutorial && tutorial.classList.contains('open')) return true;
   return false;
 }
 

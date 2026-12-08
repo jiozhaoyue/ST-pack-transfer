@@ -202,3 +202,54 @@ describe('TaskManager 暂停态断点的专用通道（真增量续传，2026-09
   });
 });
 
+/**
+ * #36 P2-2：`start()` 与 ALLOWED_TRANSITIONS 的契约。
+ *
+ * 旧实现只拦 `RUNNING`，其余状态（含三个终态）被**静默覆盖重建** —— 既让「终态不可改写」
+ * 在第三条路径上失效，又会留下幽灵记录（终态不参与 prune，断点也清不掉）。
+ * 现在的契约：终态只被**退休**（从表里移除）再由新代次重新登记，旧记录绝不变成 running。
+ */
+describe('TaskManager.start() 对已有记录的契约（#36 P2-2）', () => {
+  it('RUNNING ⇒ 抛错（同一 id 不允许两个执行体）', () => {
+    const tm = new TaskManager();
+    tm.start('x', 'a');
+    expect(() => tm.start('x', 'b')).toThrow(/已在运行/);
+  });
+
+  it('终态（done/failed/aborted）⇒ 旧记录被退休，不留幽灵，新代次 generation+1', async () => {
+    for (const kind of ['done', 'failed', 'aborted']) {
+      const tm = new TaskManager();
+      tm.start('t', 'a', { resumable: true });
+      const genBefore = tm.get('t').generation;
+      if (kind === 'done') await tm.complete('t');
+      else if (kind === 'failed') await tm.fail('t');
+      else await tm.abort('t');
+      expect(tm.get('t').state).toBe(kind);
+
+      // 重新登记：不抛错，且不是把旧记录改写成 running。
+      expect(() => tm.start('t', 'b')).not.toThrow();
+      const now = tm.get('t');
+      expect(now.state).toBe('running');
+      expect(now.generation).toBe(genBefore + 1);
+      // 新记录是干净的：上一轮的进度/断点不得带过来。
+      expect(now.receivedBytes).toBe(0);
+      expect(now.checkpoint).toBeNull();
+    }
+  });
+
+  it('paused ⇒ 重新登记走新代次（断点仍由 resume() 从 adapter 读回）', async () => {
+    const adapter = memoryAdapter();
+    const tm = new TaskManager(adapter);
+    const { onCheckpoint } = tm.start('p', 'a', { resumable: true });
+    await onCheckpoint({ receivedBytes: 42 }, { force: true, bytes: 42 });
+    expect(await tm.pause('p')).toBe(true);
+    const genBefore = tm.get('p').generation;
+
+    tm.start('p', 'a2', { resumable: true });
+    expect(tm.get('p').state).toBe('running');
+    expect(tm.get('p').generation).toBe(genBefore + 1);
+    // 断点没有被 start() 抹掉：它在 adapter 里，续传时能读回。
+    expect(await adapter.load('p')).toEqual({ receivedBytes: 42 });
+  });
+});
+

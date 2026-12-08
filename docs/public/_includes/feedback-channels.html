@@ -1,0 +1,37 @@
+{%- comment -%}
+  feedback-channels.html —— 从 `src/shared/kb/channels.json` 渲染反馈渠道说明。
+  （站点数据副本由 `tooling/docs-kb-sync.mjs` 生成，CI 用 `--check` 校验零漂移。）
+
+  用法（Markdown 里）：
+    {% include feedback-channels.html lang="zh" %}
+    {% include feedback-channels.html lang="en" %}
+
+  为什么必须走 include：渠道地址（类脑 Discord 扩展发布帖）只允许在
+  `src/shared/kb/channels.json` 写一次。文档里若手抄链接，就会与运行态各写一套，
+  改地址时必然漏改一处——这正是本页要消灭的问题。`origin: derived` 的渠道地址由
+  GitHub 坐标派生，文档端只渲染名称与说明，不重复书写地址。
+{%- endcomment -%}
+{%- assign ch_lang = include.lang | default: 'zh' -%}
+{%- assign ch_list = site.data.kb.channels.channels -%}
+{%- if ch_list and ch_list.size > 0 -%}
+<div class="feedback-channels" data-kb-channels="1">
+  <ul class="feedback-channel-list">
+    {%- for channel in ch_list -%}
+    {%- assign ch_label = channel.label[ch_lang] | default: channel.label.zh -%}
+    {%- assign ch_summary = channel.summary[ch_lang] | default: channel.summary.zh -%}
+    <li class="feedback-channel{% if channel.recommended %} is-recommended{% endif %}"
+        data-channel-id="{{ channel.id }}" data-channel-kind="{{ channel.kind }}">
+      {%- if channel.origin == 'config' and channel.url and channel.url != '' -%}
+      <a href="{{ channel.url }}" rel="noopener noreferrer nofollow" target="_blank">{{ ch_label }}</a>
+      {%- else -%}
+      <strong>{{ ch_label }}</strong>
+      {%- endif -%}
+      <span class="feedback-channel-summary">{{ ch_summary }}</span>
+      {%- if channel.recommended -%}
+      <span class="feedback-channel-badge">{% if ch_lang == 'en' %}Recommended{% else %}推荐优先{% endif %}</span>
+      {%- endif -%}
+    </li>
+    {%- endfor -%}
+  </ul>
+</div>
+{%- endif -%}

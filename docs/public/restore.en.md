@@ -10,8 +10,11 @@ lang: en
 
 Write a converted data pack back into the current tavern. The entry lives in the export area of the workbench, under "Upload / restore".
 
-> [!NOTE]
-> Current state in one line: only **Luker** can restore a whole package. **SillyTavern has no bulk endpoint, but it does support per-category item restore**. TauriTavern and PureTavern expose no browser-reachable write endpoint, so they rely on the host's native import.
+<div class="callout callout-note" markdown="1">
+**Current state**
+
+Only **Luker** can restore a whole package. **SillyTavern has no bulk endpoint, but it does support per-category item restore**. TauriTavern and PureTavern expose no browser-reachable write endpoint, so they rely on the host's native import.
+</div>
 
 ## Two restore modes (clearing up a common misconception)
 

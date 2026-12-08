@@ -12,43 +12,18 @@
  *   3. >= 1 KB 维持既有 KB/MB/GB 口径，不得回归。
  */
 import { describe, it, expect } from 'vitest';
-import { readFileSync } from 'node:fs';
-import { resolve, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
-// 包卡负载的唯一真源：index.js 从这里 import fmMB 并写入 p.size。
-import { fmtMB as chartFmtMB } from '../src/core/chart-model.js';
-
-const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const VIEW_SRC = readFileSync(resolve(ROOT, 'src/ui/workbench-view.js'), 'utf8');
-
-/**
- * 从源码中提取 `fmtMB` 函数体并求值，避免为了测试把私有函数改成导出。
- * 这是项目既有的「源码断言」测试风格（见 ui-viewport-guard.test.js）。
- */
-function loadFmtMB() {
-  const start = VIEW_SRC.indexOf('function fmtMB(mb)');
-  expect(start, 'src/ui/workbench-view.js 中必须存在 fmtMB 函数').toBeGreaterThan(-1);
-  // 取到匹配的右花括号
-  let depth = 0;
-  let i = VIEW_SRC.indexOf('{', start);
-  const bodyStart = i;
-  for (; i < VIEW_SRC.length; i += 1) {
-    if (VIEW_SRC[i] === '{') depth += 1;
-    else if (VIEW_SRC[i] === '}') {
-      depth -= 1;
-      if (depth === 0) break;
-    }
-  }
-  const body = VIEW_SRC.slice(bodyStart, i + 1);
-  // eslint-disable-next-line no-new-func
-  return new Function(`return (function fmtMB(mb)${body})`)();
-}
+// 包卡负载的唯一真源：index.js 从这里 import fmtMB 并写入 p.size。
+// 2026-12-06：`workbench-view.js` 内的同名副本已在合并去重中删除，体积格式化
+// 只剩这一份实现，故测试直接对真源断言，不再从源码里 eval 私有函数
+// （那种写法在去重后必然报「必须存在 fmtMB 函数」，属假红）。
+import { fmtMB } from '../src/core/chart-model.js';
+// 下方第二组断言保留原名 `chartFmtMB`，因为它验证的正是「真源实现」这一事实，
+// 与第一组的「渲染层口径」在语义上分开表述；两者指向同一个函数。
+const chartFmtMB = fmtMB;
 
 const MB = 1024 * 1024;
 
 describe('D1 体积格式化：禁假 0', () => {
-  const fmtMB = loadFmtMB();
-
   it('真实 0 字节显示 0 B（不是 0 KB）', () => {
     expect(fmtMB(0)).toBe('0 B');
   });

@@ -266,6 +266,262 @@ async function setViewport(cdp, { width, height }) {
   });
 }
 
+/* ------------------------------------------------------------------ *
+ * 模态遮罩 / 叠压 / 溢出：截图有效性门禁（matrix-testing-protocol.md 闸门三硬断言）
+ * ------------------------------------------------------------------ *
+ *
+ * 血泪根因（本轮实机截图事故）：截图流程本身只「点按钮 → 截图」，
+ * 从不检查此刻屏幕上有没有别的层叠在上面。于是 `#confirm-dialog` 开着时
+ * 拍出来的「失败提示 / 转换队列」全是糊的，而断言依然全绿 —— 截图存在 ≠ 截图有效。
+ *
+ * 本段做四件事，全部是**结构化读数**，不靠人眼看图：
+ *  1. `clearModals()`：拍非模态目标前，显式关闭所有 `<dialog>` / 遮罩层；
+ *  2. `assertNoOverlayOcclusion()`：拍完立刻复核，仍有模态层挡着即判失败；
+ *  3. `assertNoStacking()`：任意非弹窗自身元素不得与打开中的模态弹窗几何重叠；
+ *  4. `assertNoHorizontalOverflow()`：scrollWidth - clientWidth <= 1。
+ */
+
+/** 所有可能遮挡工作台的模态根：原生 <dialog> + 自绘遮罩 + 教程浮层。 */
+const MODAL_CLOSE_SCRIPT = `(() => {
+  const closed = [];
+  /* ① 原生 <dialog>：open 属性为真才是显示态，close() 才是正规关闭。 */
+  for (const dlg of document.querySelectorAll('dialog')) {
+    if (!dlg.open) continue;
+    try { if (typeof dlg.close === 'function') { dlg.close(); closed.push(dlg.id || 'dialog'); } } catch {}
+    if (dlg.open) { dlg.removeAttribute('open'); closed.push((dlg.id || 'dialog') + ':attr'); }
+  }
+  /* ② 教程浮层：显隐判据是 .open 类（没有 [hidden] 属性，写 !overlay.hidden 会永远为假）。 */
+  const overlay = document.getElementById('st-pt-tutorial-overlay');
+  if (overlay && overlay.classList.contains('open')) {
+    document.getElementById('tutorial-skip')?.click();
+    overlay.classList.remove('open');
+    closed.push('st-pt-tutorial-overlay');
+  }
+  /* ③ 自绘报告 / 详情遮罩：按类名与已知 id 一并收掉。 */
+  for (const el of document.querySelectorAll('.modal-backdrop, #wb-detail-overlay, #extmgr-report-panel')) {
+    if (el.hidden && !el.classList.contains('show')) continue;
+    el.hidden = true;
+    el.classList.remove('show', 'open');
+    closed.push(el.id || el.className);
+  }
+  return closed;
+})()`;
+
+/** 页面里当前还开着的模态层清单（用于断言「截图时没有任何遮挡」）。 */
+const OPEN_MODALS_SCRIPT = `(() => {
+  const open = [];
+  for (const dlg of document.querySelectorAll('dialog')) if (dlg.open) open.push(dlg.id || 'dialog');
+  const overlay = document.getElementById('st-pt-tutorial-overlay');
+  if (overlay && overlay.classList.contains('open')) open.push('st-pt-tutorial-overlay');
+  for (const el of document.querySelectorAll('.modal-backdrop, #wb-detail-overlay')) {
+    if (el.hidden || el.classList.contains('show') === false) continue;
+    if (getComputedStyle(el).display !== 'none') open.push(el.id || 'modal-backdrop');
+  }
+  return open;
+})()`;
+
+/** 拍非模态目标前调用：先关净模态，再断言确实关净了。 */
+async function clearModals(cdp, label) {
+  const closed = await cdp.eval(MODAL_CLOSE_SCRIPT);
+  if (Array.isArray(closed) && closed.length) {
+    process.stdout.write(`  · 关掉遮挡层[${label}]: ${closed.join(', ')}\n`);
+  }
+  const stillOpen = await cdp.eval(OPEN_MODALS_SCRIPT);
+  check(`截图前无残留模态层[${label}]`, Array.isArray(stillOpen) && stillOpen.length === 0, JSON.stringify(stillOpen));
+  return closed;
+}
+
+/**
+ * 元素防叠压通用几何探测（主人 2026-12-08 明令）。
+ *
+ * 判据：模态弹窗（`#st-pt-tutorial-overlay.open` / `#confirm-dialog[open]`）打开时，
+ * 任何**非该弹窗自身**的浮层（`#toast`）都不得与弹窗矩形相交。
+ * 只做矩形相交，不做像素比对：既便宜又不会因为半透明而误判。
+ */
+const STACKING_SCRIPT = `(() => {
+  const rectOf = (el) => {
+    const r = el.getBoundingClientRect();
+    return { left: r.left, top: r.top, right: r.right, bottom: r.bottom, w: r.width, h: r.height };
+  };
+  const intersects = (a, b) => a.w > 0 && a.h > 0 && b.w > 0 && b.h > 0
+    && a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+
+  const modals = [];
+  const overlay = document.getElementById('st-pt-tutorial-overlay');
+  if (overlay && overlay.classList.contains('open')) modals.push({ id: 'st-pt-tutorial-overlay', el: overlay });
+  const dlg = document.getElementById('confirm-dialog');
+  if (dlg && dlg.open) modals.push({ id: 'confirm-dialog', el: dlg });
+  if (!modals.length) return { modals: [], overlaps: [] };
+
+  const floating = [];
+  for (const el of document.querySelectorAll('#toast, .toast')) {
+    if (getComputedStyle(el).display === 'none') continue;
+    if (!el.classList.contains('show')) continue;
+    if (el.closest('#st-pt-tutorial-overlay')) continue;
+    floating.push({ id: el.id || 'toast', el });
+  }
+
+  const overlaps = [];
+  for (const modal of modals) {
+    const modalRect = rectOf(modal.el);
+    for (const item of floating) {
+      if (item.el.contains(modal.el) || modal.el.contains(item.el)) continue;
+      if (intersects(modalRect, rectOf(item.el))) overlaps.push({ modal: modal.id, floating: item.id });
+    }
+  }
+  return { modals: modals.map((m) => m.id), overlaps };
+})()`;
+
+/** 断言：打开中的模态弹窗上方没有任何浮层压着。 */
+async function assertNoStacking(cdp, label) {
+  const result = await cdp.eval(STACKING_SCRIPT);
+  check(
+    `浮层零叠压[${label}]`,
+    Array.isArray(result?.overlaps) && result.overlaps.length === 0,
+    JSON.stringify(result),
+  );
+  return result;
+}
+
+/** 断言：无横向溢出（scrollWidth - clientWidth <= 1）。 */
+async function assertNoHorizontalOverflow(cdp, label) {
+  const metrics = await cdp.eval(`(() => ({
+    scrollW: document.documentElement.scrollWidth,
+    clientW: document.documentElement.clientWidth,
+    bodyScrollW: document.body.scrollWidth,
+    bodyClientW: document.body.clientWidth,
+  }))()`);
+  const overflow = {
+    doc: metrics.scrollW - metrics.clientW,
+    body: metrics.bodyScrollW - metrics.bodyClientW,
+  };
+  check(
+    `无横向溢出[${label}] (doc=${overflow.doc}px, body=${overflow.body}px)`,
+    overflow.doc <= 1 && overflow.body <= 1,
+    JSON.stringify(metrics),
+  );
+  return metrics;
+}
+
+/**
+ * 教程模式全分流实测（主人 2026-12-08 明令 4 条门禁）。
+ *
+ * 覆盖：
+ *  1. 浮层打开 ⟺ `.open` 类；显隐**不**依赖 `[hidden]`（写错判据会把所有 toast 误杀）；
+ *  2. 浮层打开时 `#toast` 不得可见，且不得处于 is-rich / show 态；
+ *  3. 教程守卫提示**禁止** error 等级（不得出现 `data-level="error"`）与「查看日志」按钮；
+ *  4. 提示文本里「教程演示模式」出现次数 ≤ 1（禁止重复拼接）；
+ *  5. 选目标态（`#tutorial-goals` 未隐藏）时浮层必须拦截背景点击（不得 pointer-events: none）。
+ */
+async function runTutorialModeGates(cdp, outDir) {
+  process.stdout.write('\n[教程门禁] 浮层互斥 · 禁 error 态 · 文案零重复 · 背景点击拦截\n');
+
+  /* 从首屏触发教程入口进入（真实交互，不摆拍 DOM）。 */
+  await clearModals(cdp, 'tutorial-enter');
+  const entered = await cdp.eval(`(async () => {
+    const btn = document.getElementById('btn-guide');
+    if (!btn) return { ok: false, why: 'no btn-guide' };
+    btn.click();
+    await new Promise((r) => setTimeout(r, 420));
+    const overlay = document.getElementById('st-pt-tutorial-overlay');
+    const goals = document.getElementById('tutorial-goals');
+    const toast = document.getElementById('toast');
+    const cs = overlay ? getComputedStyle(overlay) : null;
+    return {
+      ok: !!overlay && overlay.classList.contains('open'),
+      hiddenAttr: overlay ? overlay.hidden === true : null,
+      openClass: overlay ? overlay.classList.contains('open') : null,
+      goalsVisible: goals ? goals.hidden === false : null,
+      pointerEvents: cs ? cs.pointerEvents : '',
+      toastShown: toast ? toast.classList.contains('show') : null,
+      toastRich: toast ? toast.classList.contains('is-rich') : null,
+      toastLevel: toast ? (toast.dataset.level || '') : '',
+    };
+  })()`, { awaitPromise: true });
+
+  check('教程浮层可进入（.open 类）', entered?.ok === true, JSON.stringify(entered));
+  /* 关键回归：判据必须是 .open 类。若实现改成 [hidden]，这条立刻红。 */
+  check('浮层显隐判据是 .open 类而非 [hidden]',
+    entered?.openClass === true && entered?.hiddenAttr === false, JSON.stringify(entered));
+  check('教程浮层打开时顶部 toast 不可见', entered?.toastShown === false, JSON.stringify(entered));
+  check('教程浮层打开时顶部 toast 不得为富提示',
+    entered?.toastRich === false && !/error/.test(entered?.toastLevel || ''), JSON.stringify(entered));
+  check('选目标态浮层拦截背景点击（pointer-events 非 none）',
+    entered?.goalsVisible !== true || entered?.pointerEvents !== 'none', JSON.stringify(entered));
+
+  await assertNoStacking(cdp, 'tutorial-open');
+
+  /* 触发一个「必须退出教程」的真实动作，断言提示落在卡片内联区且不套 error 态。 */
+  const guarded = await cdp.eval(`(async () => {
+    const overlay = document.getElementById('st-pt-tutorial-overlay');
+    if (!overlay || !overlay.classList.contains('open')) return { skipped: true };
+    /* 用生产入口点一个写操作：导入按钮在教程态应被策略表拦截。 */
+    document.getElementById('btn-generate')?.click();
+    await new Promise((r) => setTimeout(r, 320));
+    const notice = document.getElementById('tutorial-notice');
+    const toast = document.getElementById('toast');
+    const text = notice ? (notice.textContent || '') : '';
+    const bannerShort = text.match(/教程演示模式/g) || [];
+    return {
+      noticePresent: !!notice,
+      noticeHidden: notice ? notice.hidden === true : null,
+      noticeText: text.slice(0, 240),
+      tone: notice ? (notice.dataset.tone || '') : '',
+      levelAttr: notice ? (notice.getAttribute('data-level') || '') : '',
+      hasLogGuideBtn: notice ? !!notice.querySelector('[data-fguide="log"], [data-fguide-log]') : false,
+      hasErrorAttr: notice ? /error/i.test(notice.getAttribute('data-tone') || '') : false,
+      bannerShortCount: bannerShort.length,
+      toastShown: toast ? toast.classList.contains('show') : null,
+      toastRich: toast ? toast.classList.contains('is-rich') : null,
+    };
+  })()`, { awaitPromise: true });
+
+  if (guarded?.skipped) {
+    check('教程态守卫提示可测', false, '教程浮层未能保持打开，跳过该组断言');
+  } else {
+    check('教程卡片存在内联提示区', guarded.noticePresent === true, JSON.stringify(guarded));
+    check('教程提示禁止套用 error 等级',
+      guarded.tone !== 'error' && guarded.levelAttr !== 'error' && guarded.hasErrorAttr === false, JSON.stringify(guarded));
+    check('教程提示禁止「查看日志」误导按钮', guarded.hasLogGuideBtn === false, JSON.stringify(guarded));
+    check('提示中「教程演示模式」出现次数 ≤ 1', guarded.bannerShortCount <= 1, JSON.stringify(guarded));
+    check('教程拦截时顶部 toast 仍不可见', guarded.toastShown === false && guarded.toastRich === false, JSON.stringify(guarded));
+  }
+
+  await captureBlocks(cdp, outDir, 'pc', 'tutorial-mode');
+  await assertNoHorizontalOverflow(cdp, 'tutorial-mode-pc');
+
+  /* 退出教程，回到正常业务态，后续场景才能继续拍。 */
+  const exited = await cdp.eval(`(async () => {
+    document.getElementById('tutorial-skip')?.click();
+    await new Promise((r) => setTimeout(r, 320));
+    const overlay = document.getElementById('st-pt-tutorial-overlay');
+    return { open: overlay ? overlay.classList.contains('open') : null };
+  })()`, { awaitPromise: true });
+  check('教程可正常退出（.open 类被移除）', exited?.open === false, JSON.stringify(exited));
+
+  /* ------------------------------------------------------------------ *
+   * 判据副本回归：显隐判据写错会静默关掉整条交互链路。
+   * ------------------------------------------------------------------ *
+   * 真实事故（红队实测）：`index.js` 的 `hasOpenUpperLayer()` 曾写
+   * `!tutorial.hidden`。`HTMLElement.hidden` 是反射布尔属性，属性缺失时读取
+   * 返回 `false`，于是 `!false === true` ⇒ 该函数恒为 true ⇒ Esc 分支永远
+   * 提前 return，插件全屏模态的 Esc 再也关不掉。
+   * 这类缺陷既不会抛错也不会进 console，只能靠**真实按键 + 读 display** 抓住。
+   */
+  const escProbe = await cdp.eval(`(() => {
+    const tutorial = document.getElementById('st-pt-tutorial-overlay');
+    return {
+      hasHiddenAttr: tutorial ? tutorial.hasAttribute('hidden') : null,
+      /* 关态判定必须只看类名；若实现依赖 hidden 属性，这一项就会是 null。 */
+      closedByClass: tutorial ? !tutorial.classList.contains('open') : null,
+      reflectedHidden: tutorial ? tutorial.hidden : null,
+    };
+  })()`);
+  check('教程浮层不依赖 hidden 属性表达显隐',
+    escProbe.hasHiddenAttr === false && escProbe.reflectedHidden === false && escProbe.closedByClass === true,
+    JSON.stringify(escProbe));
+}
+
 /** 关闭教程 / 更新日志等首屏浮层，保证截到的是工作台本体。 */
 async function dismissOverlays(cdp) {
   await cdp.eval(`(() => {
@@ -309,14 +565,21 @@ async function main() {
   child.stderr.on('data', (chunk) => { stderr += String(chunk); });
 
   let cdp = null;
+  /* 故意注入的损坏包文件名，末尾闸门三用它把「预期诊断」与「未知噪音」精确分开。 */
+  let brokenZipPath = '';
   try {
     const info = await waitForDevTools(debugPort);
     cdp = await openTab(info.webSocketDebuggerUrl, 'about:blank');
 
     const consoleErrors = [];
+    /* 多语言缺键告警单独计数：`t()` 在缺键时 `console.warn('[i18n] missing key: …')`，
+       它既不该混进 console.error，也不许被「噪音过滤」吞掉 —— 闸门三要求 missingKeyCount === 0。 */
+    const missingKeys = [];
     cdp.on('Runtime.consoleAPICalled', (params) => {
-      if (params.type === 'error') {
-        consoleErrors.push((params.args || []).map((a) => a.value ?? a.description ?? '').join(' '));
+      const text = (params.args || []).map((a) => a.value ?? a.description ?? '').join(' ');
+      if (params.type === 'error') consoleErrors.push(text);
+      if (params.type === 'warning' && /\[i18n\] missing key/i.test(text)) {
+        missingKeys.push(text.replace(/^.*\[i18n\] missing key:\s*/i, '').trim());
       }
     });
     cdp.on('Runtime.exceptionThrown', (params) => {
@@ -348,9 +611,22 @@ async function main() {
     check('首帧 active 仅 WARN + ERROR（SUCCESS 不再预置）', JSON.stringify(firstFrame.active) === JSON.stringify(['WARN', 'ERROR']), JSON.stringify(firstFrame));
     check('五个级别按钮齐备', JSON.stringify(firstFrame.all) === JSON.stringify(['DEBUG', 'INFO', 'WARN', 'ERROR', 'SUCCESS']), JSON.stringify(firstFrame.all));
     check('日志定位提示条默认隐藏', await cdp.eval(`document.getElementById('log-focus-bar')?.hidden === true`));
-    check('日志页脚（导出脱敏日志 + 反馈渠道）存在', await cdp.eval(`!!document.getElementById('log-feedback') && !!document.getElementById('log-export-redacted')`));
+    /* 导出入口唯一性（2026-12-08 主人明令）：日志页脚**不得**再有第二个导出按钮，
+       唯一入口是工具栏 `#log-export`（走 logger.exportText() 脱敏导出）。
+       旧断言要求 `#log-export-redacted` 存在，该按钮已按要求移除，断言同步收口为「唯一且不存在第二套」。 */
+    const logExportEntries = await cdp.eval(`(() => {
+      const all = [...document.querySelectorAll('#view-log [id^="log-export"]')].map((el) => el.id);
+      return { all, hasToolbarExport: !!document.getElementById('log-export'), hasRedacted: !!document.getElementById('log-export-redacted') };
+    })()`);
+    check('日志页脚（反馈渠道）存在', await cdp.eval(`!!document.getElementById('log-feedback') && !!document.getElementById('log-feedback-channels')`));
+    check('导出入口唯一（只允许 #log-export 一个）',
+      logExportEntries.hasToolbarExport === true
+      && logExportEntries.hasRedacted === false
+      && JSON.stringify(logExportEntries.all) === JSON.stringify(['log-export']),
+      JSON.stringify(logExportEntries));
 
     await captureBlocks(cdp, outDir, 'pc', 'empty-workbench');
+    await assertNoHorizontalOverflow(cdp, 'empty-workbench-pc');
 
     process.stdout.write('\n[2/7] 导入测试包 → 转换 → 待导出区\n');
     /* 真实导入：通过隐藏 file input 设置文件（CDP 的 DOM.setFileInputFiles）。 */
@@ -437,6 +713,7 @@ async function main() {
     })()`);
     await new Promise((r) => setTimeout(r, 260));
     await captureBlocks(cdp, outDir, 'pc', 'convert-queue');
+    await assertNoHorizontalOverflow(cdp, 'convert-queue-pc');
 
     process.stdout.write('\n[3/7] 故障注入 → 队列行结构化诊断 + 三联引导\n');
     /* 故障注入必须走**真实业务路径**，不许摆拍 DOM：
@@ -444,6 +721,7 @@ async function main() {
        ② 富结构提示：直接把 core 的真实诊断（classifyTaskError 输出）交给 view，
           走的就是生产链路 `pumpQueue` catch → `view.toast(rich)` 同一条渲染。 */
     const brokenZip = path.join(os.tmpdir(), `stpt-broken-${Date.now()}.zip`);
+    brokenZipPath = brokenZip;
     fs.writeFileSync(brokenZip, Buffer.from('PK\u0003\u0004 this is not a real zip payload', 'utf8'));
     const doc2 = await cdp.send('DOM.getDocument', { depth: -1 });
     const fileInput2 = await cdp.send('DOM.querySelector', { nodeId: doc2.root.nodeId, selector: '#file-input' });
@@ -496,7 +774,9 @@ async function main() {
       check('富提示带 alert 语义与关闭键', richNotice.role === 'alert' && richNotice.close === true);
       check('富提示三联引导齐全', richNotice.guideHelp && richNotice.guideDocs && richNotice.guideLog, JSON.stringify(richNotice));
       check('富提示携带关联 ID 供日志定位', richNotice.corr === 'task-abc123', richNotice.corr);
+      await clearModals(cdp, 'rich-failure-toast');
       await shot(cdp, path.join(outDir, 'rich-failure-toast.png'));
+      await assertNoStacking(cdp, 'rich-failure-toast');
     }
 
     /* 队列失败行：用真实诊断对象喂给视图的生产渲染函数，断言六字段与引导。
@@ -573,7 +853,9 @@ async function main() {
       })()`);
       await new Promise((r) => setTimeout(r, 320));
       await captureBlocks(cdp, outDir, 'pc', 'failure-queue');
+      await clearModals(cdp, 'failure-error-box-full');
       await shot(cdp, path.join(outDir, 'failure-error-box-full.png'));
+      await assertNoHorizontalOverflow(cdp, 'failure-queue-pc');
 
       process.stdout.write('\n[4/7] 点「看日志」→ 按关联 ID 定位\n');
       await cdp.eval(`(() => {
@@ -596,13 +878,18 @@ async function main() {
       check('「看日志」升到全展开态', focusState.expand === 'full', JSON.stringify(focusState));
       check('定位提示条可见并说明只显示一条关联链', focusState.barHidden === false && /task-abc123/.test(focusState.barText), JSON.stringify(focusState));
       await captureBlocks(cdp, outDir, 'pc', 'log-focus');
+      await clearModals(cdp, 'log-focus-full');
       await shot(cdp, path.join(outDir, 'log-focus-full.png'));
+      await assertNoHorizontalOverflow(cdp, 'log-focus-pc');
 
       await cdp.eval(`document.getElementById('log-focus-clear')?.click()`);
       await new Promise((r) => setTimeout(r, 320));
       check('清除定位后提示条复位隐藏', await cdp.eval(`document.getElementById('log-focus-bar')?.hidden === true`));
       await shot(cdp, path.join(outDir, 'log-focus-cleared.png'));
     }
+
+    /* 教程模式专项门禁（主人 2026-12-08 明令）：浮层互斥 / 禁 error 态 / 文案零重复 / 背景点击拦截。 */
+    await runTutorialModeGates(cdp, outDir);
 
     process.stdout.write('\n[5/7] 日志页脚：导出脱敏日志 + 反馈渠道（零硬编码）\n');
     const feedback = await cdp.eval(`(() => {
@@ -686,18 +973,50 @@ async function main() {
       bodyScrollW: document.body.scrollWidth,
     }))()`);
     check('手机 390 视口无横向溢出', mobileOverflow.scrollW <= mobileOverflow.clientW + 1, JSON.stringify(mobileOverflow));
+    check('手机 390 视口 body 无横向溢出',
+      (mobileOverflow.bodyScrollW ?? mobileOverflow.scrollW) <= mobileOverflow.clientW + 1, JSON.stringify(mobileOverflow));
     await captureBlocks(cdp, outDir, 'phone', 'mobile-log');
 
     await setViewport(cdp, DESKTOP);
     await new Promise((r) => setTimeout(r, 340));
+    await clearModals(cdp, 'final-pc');
     await captureBlocks(cdp, outDir, 'pc', 'final');
+    const finalOverflow = await assertNoHorizontalOverflow(cdp, 'final-pc');
 
-    /* 控制台错误：允许 i18n 缺键告警之外的噪音，但要有上限并如实报告。 */
+    /* ---- 闸门三硬断言：四条结构化读数，任一非零即矩阵失败 ---- */
     const noisy = consoleErrors.filter((line) => !/favicon|net::ERR_/.test(line));
-    process.stdout.write(`\n控制台错误条目: ${noisy.length}\n`);
-    for (const line of noisy.slice(0, 6)) process.stdout.write(`  · ${String(line).slice(0, 200)}\n`);
-    check('控制台无未捕获页面异常', noisy.filter((l) => /Uncaught|TypeError|ReferenceError/.test(l)).length === 0,
-      noisy.slice(0, 3).join(' | ').slice(0, 300));
+
+    /* 预期内错误：本脚本**故意**注入的故障包（损坏 zip）会被生产日志链路如实记成
+       `[ERROR] 扫描失败：… End of central directory not found`。这正是「失败不静默」
+       的证据，不能算作矩阵失败；但必须**精确**匹配到注入的那一个文件名，
+       且条数固定为 1 —— 用宽泛过滤把未知错误一起放过去等于关掉门禁。 */
+    const isExpectedInjectedFailure = (line) => !!brokenZipPath
+      && line.includes(path.basename(brokenZipPath))
+      && /扫描失败|End of central directory|CORRUPT_ARCHIVE/.test(line);
+    const expectedFailures = noisy.filter(isExpectedInjectedFailure);
+    const unexpectedErrors = noisy.filter((line) => !isExpectedInjectedFailure(line));
+    const pageErrors = unexpectedErrors.filter((l) => /Uncaught|TypeError|ReferenceError|SyntaxError/.test(l));
+    const consoleErrorCount = unexpectedErrors.length;
+    const missingKeyCount = missingKeys.length;
+
+    process.stdout.write('\n========== 闸门三硬断言 ==========\n');
+    process.stdout.write(`pageerror           : ${pageErrors.length}\n`);
+    process.stdout.write(`console.error       : ${consoleErrorCount}（另有 ${expectedFailures.length} 条为故意注入故障的预期诊断）\n`);
+    process.stdout.write(`missingKeyCount     : ${missingKeyCount}\n`);
+    process.stdout.write(`PC 横向溢出(doc)     : ${finalOverflow.scrollW - finalOverflow.clientW}px\n`);
+    process.stdout.write(`PC 横向溢出(body)    : ${finalOverflow.bodyScrollW - finalOverflow.bodyClientW}px\n`);
+    for (const line of unexpectedErrors.slice(0, 6)) process.stdout.write(`  · console: ${String(line).slice(0, 200)}\n`);
+    for (const key of [...new Set(missingKeys)].slice(0, 10)) process.stdout.write(`  · 缺键: ${key}\n`);
+
+    check('闸门三 · pageerror === 0', pageErrors.length === 0, pageErrors.slice(0, 3).join(' | ').slice(0, 300));
+    check('闸门三 · console.error === 0（预期注入故障不计）', consoleErrorCount === 0,
+      unexpectedErrors.slice(0, 3).join(' | ').slice(0, 300));
+    /* 反过来也要断言注入故障**确实**被如实记录：既不许噪音混入，也不许静默吞掉。 */
+    check('闸门三 · 故意注入的损坏包被如实记录且仅一条',
+      expectedFailures.length === 1, `expected=${expectedFailures.length}`);
+    check('闸门三 · missingKeyCount === 0', missingKeyCount === 0, [...new Set(missingKeys)].slice(0, 6).join(', '));
+    check('闸门三 · scrollWidth - clientWidth <= 1', finalOverflow.scrollW - finalOverflow.clientW <= 1,
+      JSON.stringify(finalOverflow));
 
     fs.writeFileSync(path.join(outDir, 'report.json'), JSON.stringify({
       baseUrl,
@@ -706,6 +1025,19 @@ async function main() {
       failedRow,
       feedback,
       mobileOverflow,
+      /* 闸门三结构化断言结果：下游读取这一个对象即可判定矩阵成败。 */
+      gateThree: {
+        pageerror: pageErrors.length,
+        consoleError: consoleErrorCount,
+        expectedInjectedFailures: expectedFailures.length,
+        missingKeyCount,
+        overflowDocPx: finalOverflow.scrollW - finalOverflow.clientW,
+        overflowBodyPx: finalOverflow.bodyScrollW - finalOverflow.bodyClientW,
+        missingKeys: [...new Set(missingKeys)],
+        pageErrors,
+        consoleErrors: unexpectedErrors,
+        expectedFailures,
+      },
       consoleErrors: noisy,
       failures,
       generatedAt: new Date().toISOString(),

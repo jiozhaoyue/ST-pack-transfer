@@ -33,6 +33,7 @@
 - **存储审查**：按分类查看占用，可逐层下钻
 - **待导出区**：所有产物先进队列，不自动下载；支持存入工作区与文件名模板预览
 - **面板帮助**：各切换面板头带 `?` 帮助入口，点开即看当前视图用法
+- **失败三联引导**：任何不成功、被拦截或报错的提示都同时给出 `?` 帮助、文档站、看日志三个入口，并写明原因与下一步怎么做；日志面板可一键导出脱敏日志，反馈渠道（含类脑扩展发布帖与设置页标准 Issue 流程）由内置知识库同源渲染，不在代码里写死地址
 - **脱敏分发与上传门禁**：支持一键导出个人脱敏分发包（物理剔除角色卡、保留聊天记录、AST 白名单脱敏 settings.json）；上传服务器前强制执行**纯内容级**本地硬门禁，直接扫描 ZIP 实际条目与文本内容，命中角色卡或明文凭据即阻断，不依赖任何外挂标记文件
 - **双通道上游溯源**：自然支持 Fork 衍生版与本仓更新日志，同时通过 GitHub API source 派生链动态反查原始官方上游（jiozhaoyue），解析失败时回落到内置默认仓，全程不遍历 Git 历史，支持双轨 Issue 提交与直达文档
 - **问题报告**：一键采集环境信息并脱敏生成报告，可复制到剪贴板或导出为本地 Markdown；无需填写仓库地址，平台与账号在下拉中直接选择；附带日志时会明确告知所采集内容；附带日志的级别与条数可自选，默认取最小安全档；报告内容超长时会提示改用复制；报告预览可在原文与渲染视图间切换；表单字段跟随 GitHub Issue 模板动态生成；提交前需确认两项前置勾选；可一键跳转本仓与上游两条线的议题列表与文档。
@@ -106,6 +107,8 @@ npm run check:dom-injection # DOM 注入守卫
 npm run check:dom-refs      # 双向 DOM 契约守卫
 npm run check:i18n          # 硬编码文案守卫
 npm run docs:verify         # 文档同步校验
+npm run docs:build          # 本地构建文档站到 dist/docs（与 CI 同契约）
+npm run check:docs-render   # 文档站渲染守卫（正文零未解析 Markdown）
 ```
 
 ### 近期体验与稳定性架构特性
@@ -113,14 +116,15 @@ npm run docs:verify         # 文档同步校验
 - **双引擎扫码与拍照兜底**：`BarcodeDetector` 原生硬件解码优先 + `jsQR` 通用回退；在非 HTTPS 局域网地址或无摄像头设备上自动切至拍照/相册选图离线解码，不静默关层。
 - **转换前分卷预检与结构化失败诊断**：入队前检测已知多卷包缺卷并给出选择；转换失败在任务队列内联展示阶段、出错条目、原因与修复建议。
 - **响应式槽位解耦与极简色带**：移动端主副导航物理分层不裁切；任务队列行禁止垂直压缩裁字；条形占用图可平滑缩至 `12px` 单条色带并保留颜色比例。
+- **同构复用、单一实现**：占用条统一由 `buildUsageBarModel()` 一个纯函数出模型（极小切片有最小可视宽度、支持 Top-N 归并与 ok/warn/danger 分级）；体积与时间格式化只留 `format-model.js` / `logger.js` 两处导出；教程演示模式的「可演练 / 必须退出教程」由声明式策略表 `TUTORIAL_GUARD_POLICY` 统一判定，视图里不再散落判断分支。
 
-架构与改动指引见 [docs/DEVELOPER-GUIDE.md](docs/DEVELOPER-GUIDE.md)。
+架构与改动指引见 [docs/dev/DEVELOPER-GUIDE.md](docs/dev/DEVELOPER-GUIDE.md)。
 
 ## 文档
 
 - [完整文档站](https://jiozhaoyue.github.io/ST-pack-transfer/docs/)
-- [开发者指南](docs/DEVELOPER-GUIDE.md)
-- [常见问题](docs/faq.md)
+- [开发者指南](docs/dev/DEVELOPER-GUIDE.md)
+- [常见问题](docs/public/faq.md)
 - [English README](README.en.md)
 
 ## 许可

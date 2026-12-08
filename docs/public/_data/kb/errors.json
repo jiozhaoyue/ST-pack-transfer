@@ -97,6 +97,26 @@
         "en": "Check the metadata source, then retry"
       }
     },
+    "UNHANDLED_RUNTIME": {
+      "reason": {
+        "zh": "页面运行时异常",
+        "en": "The page hit an uncaught runtime error"
+      },
+      "hint": {
+        "zh": "导出日志后重试",
+        "en": "Export the log, then retry"
+      }
+    },
+    "UNHANDLED_REJECTION": {
+      "reason": {
+        "zh": "后台操作未完成",
+        "en": "A background operation did not finish"
+      },
+      "hint": {
+        "zh": "重试一次或看日志",
+        "en": "Retry once, or check the log"
+      }
+    },
     "UNKNOWN": {
       "reason": {
         "zh": "未识别的错误",

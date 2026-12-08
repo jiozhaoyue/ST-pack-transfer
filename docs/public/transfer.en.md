@@ -35,7 +35,7 @@ Open **Migration & backup** from the view switch at the top of the panel. Select
 - **Scan and connect**: if the phone and computer are on the same Wi-Fi/LAN, scanning the QR code establishes a direct peer-to-peer connection. Scanning opens a full-screen viewfinder: the framing box tells you whether the code is aligned, and a successful scan connects automatically.
 - **Private and fast**: data travels directly between the two devices without an external server. Browsers cannot actively scan for nearby devices; connection info is exchanged once via QR code or copy-and-paste.
 - **Resume support**: large packages are transferred in chunks and resume automatically after network hiccups.
-- **Secure-context requirement**: the peer-to-peer link relies on browser WebRTC, available only in a **secure context** (`https` or the machine's loopback address). Opening the tavern via `http://<LAN-IP>` is not a secure context, so the browser rejects the direct connection and the plugin says so honestly. Use https or the loopback address on the host machine instead.
+- **Secure-context requirement**: the peer-to-peer link relies on browser WebRTC, available only in a **secure context** (`https` or the machine's loopback address). Opening the tavern via `http://<LAN-IP>` is not a secure context, so the browser rejects the direct connection and the plugin says so honestly. See the next section for the four ways out.
 - **Same L2 subnet only (no external STUN)**: the plugin never contacts a public STUN / TURN server, so both devices must sit behind **the same router or the same Wi-Fi**. When a connection fails, the plugin asks you to check two things: whether both devices are on the same network, and whether the router has **AP isolation** enabled — that feature makes devices on the same Wi-Fi invisible to each other. In that case use cloud transfer or a USB drive instead.
 - **Integrity-check limit**: the transfer digest is a whole-file SHA-256, but a single file over **512 MB** cannot be digested by the browser; it falls back to a byte-level check and the UI honestly marks "digest not checked".
 
@@ -70,3 +70,34 @@ The cloud configuration page includes a help panel with the minimum permissions 
 ## Network proxy
 
 If Git or WebDAV access is slow on a particular network, set a dedicated CORS proxy in **Settings → Network**. Leave it empty to connect directly.
+
+## What to do when it says "this address is not a secure context"
+
+First, the cause: browsers treat only **`https://`** and **loopback** (the address reachable only from the machine itself) as secure
+contexts. Opening the tavern through `http://<LAN-IP>:port` (for example `http://192.168.1.20:8000`) is not a
+secure context, so the browser **disables** the capabilities that depend on it. The plugin reports that honestly
+rather than pretending to fail.
+
+Affected (LAN direct link and camera scanning need them):
+
+- **WebRTC peer-to-peer direct link** (face-to-face transfer)
+- **Live camera scanning** (album-image decoding is unaffected)
+
+Unaffected (keep working as usual):
+
+- Package conversion, compression and inspection
+- Pull from host and restore back to host
+- Cloud S3 / WebDAV backup and restore
+- Album-image scanning, extension management and packing
+
+Four ways out, pick one:
+
+1. **Open through a loopback address**: on the machine running the tavern, use `http://<loopback>:port`. That is a secure context by definition; phones and other machines use one of the next three.
+2. **Put an HTTPS reverse proxy in front**: issue a certificate with Caddy / Nginx and reverse-proxy the tavern, then always use the `https://` domain. Works for phones too.
+3. **Allowlist the origin in the browser**: in Chrome, add `http://<LAN-IP>:port` to `chrome://flags/#unsafely-treat-insecure-origin-as-secure` and enable it; after restarting the browser that origin counts as a secure context (per machine, not portable).
+4. **Use a channel that does not need a secure context**: switch to **cloud S3 / WebDAV backup**, or take a screenshot of the QR code and use **album-image scanning**. You can also forward the remote port over SSH to your local loopback and then open it via that loopback address.
+
+<div class="callout callout-tip" markdown="1">
+When you hit this message in the UI, use **`?` help** for the exact condition or **Docs** to come back to this
+section; **Show log** pins the stage and error code if you want to confirm exactly which step was blocked.
+</div>

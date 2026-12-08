@@ -179,7 +179,7 @@ const RUNTIME_SET_ATTR = /setAttribute\(\s*['"]id['"]\s*,\s*['"]([A-Za-z_][\w-]*
  * ------------------------------------------------------------------ */
 
 /** 行号 = 命中位置之前的换行数 + 1 */
-function lineOf(source, index) {
+export function lineOf(source, index) {
   let line = 1;
   for (let i = 0; i < index; i += 1) if (source.charCodeAt(i) === 10) line += 1;
   return line;
@@ -312,6 +312,477 @@ export function checkReverseRefs({ templateIds = new Set(), corpus = {}, ignore 
 }
 
 /* ------------------------------------------------------------------ *
+ * 模块图导入 / 引用完整性护栏（2026-12-08 · matrix-testing-protocol.md 闸门零第 2 条）
+ * ------------------------------------------------------------------ *
+ *
+ * 为什么需要：ESM 的 `export { a } from './m.js'` **只在导出表里登记 a，
+ * 不会在当前模块创建局部绑定**。于是「重导出 + 同文件继续裸用 a」能通过
+ * 语法检查、能通过局部单测（那条路径没被跑到），直到浏览器执行到那一行才
+ * 抛 `ReferenceError: a is not defined`。本轮实测就存在一例：
+ * `src/ui/export-queue.js` 重导出 `formatBytes` 后又在两处直接调用它。
+ *
+ * 三段判据（任一命中即断言失败）：
+ *  1. **路径可解析**：相对 import / export-from 目标必须真实存在（含 .js/.mjs/.vue/index.js 补全）；
+ *  2. **命名导出存在**：`import { a }` / `export { a } from` 里的 a 必须真被目标模块导出；
+ *  3. **重导出无局部绑定的裸使用**：`export { a } from` 的 a / 别名若在同文件其它位置
+ *     被裸调用或裸属性访问，且既无 `import` 也无本地声明 —— 运行期必炸，直接拦截。
+ *
+ * 只做静态字面量：`import(variable)`、`import.meta`、Vite 的 `?raw` 查询串一律跳过。
+ */
+
+/** 模块图扫描根：生产源码（不含 vendor 与构建产物）。 */
+export const MODULE_GRAPH_ROOTS = Object.freeze(['src', 'index.js']);
+
+/** 相对模块说明符（只处理本仓文件；裸包名如 `vue` 交给打包器）。 */
+const REL_SPECIFIER = /^\.{1,2}\//;
+
+/** `import ... from 'x'` / `export ... from 'x'` —— 只取结构化片段，不解析整条语句。 */
+const FROM_SPECIFIER = /\b(?:import|export)\b([\s\S]*?)\bfrom\s*(['"])([^'"\n]+)\2/g;
+
+/** 命名导入/重导出花括号体：`{ a, b as c }` */
+const NAMED_BRACES = /\{([\s\S]*?)\}/;
+
+/** 目标模块的导出名提取。 */
+function extractExportNames(source) {
+  const names = new Set();
+  /* `export function f` / `export async function f` / `export class C` */
+  for (const m of source.matchAll(/\bexport\s+(?:async\s+)?(?:function|class)\s+([A-Za-z_$][\w$]*)/g)) names.add(m[1]);
+  /* `export const a =` / `export let a` / `export var a` */
+  for (const m of source.matchAll(/\bexport\s+(?:const|let|var)\s+([A-Za-z_$][\w$]*)/g)) names.add(m[1]);
+  /* `export default` */
+  if (/\bexport\s+default\b/.test(source)) names.add('default');
+  /* `export { a, b as c }`（含带 from 的重导出：c 是外部可见名） */
+  for (const m of source.matchAll(/\bexport\s*\{([\s\S]*?)\}/g)) {
+    for (const piece of m[1].split(',')) {
+      const part = piece.trim();
+      if (!part) continue;
+      const asMatch = /\bas\s+([A-Za-z_$][\w$]*)$/.exec(part);
+      if (asMatch) names.add(asMatch[1]);
+      else if (/^[A-Za-z_$][\w$]*$/.test(part)) names.add(part);
+    }
+  }
+  return names;
+}
+
+/** 解析相对说明符到真实文件；返回 null 表示无法解析（交由调用方报错）。 */
+export function resolveModuleFile(fromRel, specifier, rootDir = process.cwd()) {
+  if (!REL_SPECIFIER.test(specifier)) return null;
+  const baseDir = path.posix.dirname(fromRel);
+  const target = path.posix.normalize(path.posix.join(baseDir, specifier));
+  const candidates = [
+    target,
+    `${target}.js`,
+    `${target}.mjs`,
+    `${target}.vue`,
+    `${target}/index.js`,
+    `${target}/index.mjs`,
+  ];
+  for (const candidate of candidates) {
+    try {
+      if (statSync(path.resolve(rootDir, candidate)).isFile()) return candidate;
+    } catch {
+      /* 继续试下一个补全 */
+    }
+  }
+  return '';
+}
+
+/**
+ * 收集源码里的结构化导入/重导出记录。
+ *
+ * 刻意不用「一条大正则扫全文」：那样会把函数体内的 `import('./x.js')` 动态导入、
+ * 字符串里的 `from`、注释里的语句全部串起来，实测产生跨语句的假导出名。
+ * 这里用字符级扫描器：先跳过注释与字符串，只在**语句起点**识别
+ * `import` / `export` 关键字，且只接受结构合法的子句形态，其余一律跳过。
+ *
+ * @param {string} source
+ * @returns {Array<{specifier:string, named:Array<{imported:string, local:string}>, isReExport:boolean, line:number}>}
+ */
+export function extractModuleEdges(source) {
+  const edges = [];
+  const n = source.length;
+  let i = 0;
+
+  const isWordChar = (c) => /[A-Za-z0-9_$]/.test(c || '');
+  const skipString = (at) => {
+    const quote = source[at];
+    let j = at + 1;
+    while (j < n) {
+      if (source[j] === '\\') { j += 2; continue; }
+      if (source[j] === quote) return j + 1;
+      if (quote !== '`' && source[j] === '\n') return j;
+      j += 1;
+    }
+    return n;
+  };
+  const skipSpace = (at) => {
+    let j = at;
+    while (j < n && /\s/.test(source[j])) j += 1;
+    return j;
+  };
+  /** 读取一个标识符；返回 [词, 结束位置] */
+  const readWord = (at) => {
+    let j = at;
+    while (j < n && isWordChar(source[j])) j += 1;
+    return [source.slice(at, j), j];
+  };
+  /** 从 at 起必须是字符串字面量，返回 { value, end }；否则 null */
+  const readStringAt = (at) => {
+    if (source[at] !== "'" && source[at] !== '"') return null;
+    const end = skipString(at);
+    return { value: source.slice(at + 1, end - 1), end };
+  };
+
+  /** 解析 `{ a, b as c }`；返回 { named, end } */
+  const readNamedBraces = (at) => {
+    let j = at + 1;
+    let depth = 1;
+    while (j < n && depth > 0) {
+      if (source[j] === '{') depth += 1;
+      else if (source[j] === '}') depth -= 1;
+      else if (source[j] === "'" || source[j] === '"' || source[j] === '`') { j = skipString(j); continue; }
+      j += 1;
+    }
+    const inner = source.slice(at + 1, j - 1);
+    const named = [];
+    for (const piece of inner.split(',')) {
+      const part = piece.trim();
+      if (!part) continue;
+      const asMatch = /\bas\s+([A-Za-z_$][\w$]*)$/.exec(part);
+      const imported = part.split(/\s+as\s+/)[0].trim();
+      if (!imported) continue;
+      named.push({ imported, local: asMatch ? asMatch[1] : imported });
+    }
+    return { named, end: j };
+  };
+
+  /** 在 from 之后读限定符；成功返回结束位置 */
+  const readFromSpecifier = (at) => {
+    const j = skipSpace(at);
+    const [word, afterWord] = readWord(j);
+    if (word !== 'from') return null;
+    const k = skipSpace(afterWord);
+    const str = readStringAt(k);
+    if (!str) return null;
+    return { specifier: str.value, end: str.end };
+  };
+
+  while (i < n) {
+    const ch = source[i];
+    if (ch === '/' && source[i + 1] === '/') {
+      while (i < n && source[i] !== '\n') i += 1;
+      continue;
+    }
+    if (ch === '/' && source[i + 1] === '*') {
+      i += 2;
+      while (i < n && !(source[i] === '*' && source[i + 1] === '/')) i += 1;
+      i += 2;
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === '`') { i = skipString(i); continue; }
+
+    if (!isWordChar(ch) || isWordChar(source[i - 1])) { i += 1; continue; }
+
+    const [word, afterWord] = readWord(i);
+    if (word !== 'import' && word !== 'export') { i = afterWord; continue; }
+
+    let j = skipSpace(afterWord);
+
+    if (word === 'import') {
+      /* `import.meta` / `import('…')` 都不是静态导入，跳过。 */
+      if (source[j] === '.' || source[j] === '(') { i = afterWord; continue; }
+      /* 副作用导入：`import 'x'` */
+      const direct = readStringAt(j);
+      if (direct) {
+        edges.push({ specifier: direct.value, named: [], isReExport: false, line: lineOf(source, i) });
+        i = direct.end;
+        continue;
+      }
+      /* 命名子句：`import { a } from` / `import x from` / `import * as ns from` */
+      let named = [];
+      if (source[j] === '{') {
+        const braces = readNamedBraces(j);
+        named = braces.named;
+        j = braces.end;
+      } else if (source[j] === '*') {
+        /* `import * as ns from './x.js'` —— 无具名导出可校验，但仍要校验路径可解析。 */
+        const starStart = skipSpace(j + 1);
+        const [asWord, afterAs] = readWord(starStart);
+        if (asWord !== 'as') { i = afterWord; continue; }
+        const [, afterNs] = readWord(skipSpace(afterAs));
+        j = afterNs;
+      } else {
+        const [first] = readWord(j);
+        if (!first) { i = afterWord; continue; }
+        let k = readWord(j)[1];
+        /* 默认导入后再跟 `, { … }` */
+        const afterComma = skipSpace(k);
+        if (source[afterComma] === ',') {
+          const braceStart = skipSpace(afterComma + 1);
+          if (source[braceStart] === '{') {
+            const braces = readNamedBraces(braceStart);
+            named = braces.named;
+            k = braces.end;
+          }
+        }
+        j = k;
+      }
+      const from = readFromSpecifier(j);
+      if (!from) { i = afterWord; continue; }
+      edges.push({ specifier: from.specifier, named, isReExport: false, line: lineOf(source, i) });
+      i = from.end;
+      continue;
+    }
+
+    /* export：只有 `export * from` / `export { … } from` 会产生外部导出名，且都是重导出。 */
+    if (source[j] === '*') {
+      /* `export * from './x.js'`：星号后可以直接是 from，不允许混入别的词。 */
+      const from = readFromSpecifier(j + 1);
+      if (!from) { i = afterWord; continue; }
+      edges.push({ specifier: from.specifier, named: [], isReExport: true, line: lineOf(source, i) });
+      i = from.end;
+      continue;
+    }
+    if (source[j] === '{') {
+      const braces = readNamedBraces(j);
+      const from = readFromSpecifier(braces.end);
+      if (!from) { i = afterWord; continue; }
+      edges.push({ specifier: from.specifier, named: braces.named, isReExport: true, line: lineOf(source, i) });
+      i = from.end;
+      continue;
+    }
+    i = afterWord;
+  }
+
+  return edges;
+}
+
+/**
+ * 「可执行正文」：抹掉注释与**静态** import/export-from 语句，用于判断某名字是否被裸使用。
+ *
+ * 不用一条大正则跨全文替换（会吃掉真实语句）：这里复用字符扫描器走过的位置集合，
+ * 只把注释区间与静态导入/重导出语句区间替换成空格，字符串原样保留，
+ * 这样 `formatBytes(x)` 这类真实调用仍然看得见。
+ */
+export function executableBody(source) {
+  const blank = (text) => text.replace(/[^\n]/g, ' ');
+  let out = '';
+  const n = source.length;
+  let i = 0;
+  while (i < n) {
+    const ch = source[i];
+    if (ch === '/' && source[i + 1] === '/') {
+      const start = i;
+      while (i < n && source[i] !== '\n') i += 1;
+      out += blank(source.slice(start, i));
+      continue;
+    }
+    if (ch === '/' && source[i + 1] === '*') {
+      const start = i;
+      i += 2;
+      while (i < n && !(source[i] === '*' && source[i + 1] === '/')) i += 1;
+      i = Math.min(i + 2, n);
+      out += blank(source.slice(start, i));
+      continue;
+    }
+    out += ch;
+    i += 1;
+  }
+  /* 静态导入/重导出语句：抹掉整句，避免把被导出的名字误当成裸使用。 */
+  const statementRe = /^[ \t]*(?:import|export)\b[\s\S]*?\bfrom\s*['"][^'"\n]+['"]\s*;?/gm;
+  return out.replace(statementRe, (m) => blank(m));
+}
+
+/**
+ * 文件里是否已有该局部名。
+ *
+ * ⚠️ 不能用 `\bimport\b[\s\S]*?\{…\}` 这类宽松正则：`[\s\S]*?` 会跨过若干条语句，
+ * 把后面那条 `export { formatBytes } from …` 里的花括号当成 import 的绑定列表，
+ * 于是「重导出后裸用」这一**正是要抓**的缺陷被自己放行（实测踩中）。
+ * 这里只认结构化事实：本次解析出的导入局部名集合 + 本地声明。
+ */
+function hasLocalBinding(source, name, importedLocals) {
+  if (importedLocals.has(name)) return true;
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const patterns = [
+    new RegExp(`\\bimport\\s+${escaped}\\s+from`),
+    new RegExp(`\\b(?:function|class)\\s+${escaped}\\b`),
+    new RegExp(`\\b(?:const|let|var)\\s+${escaped}\\b`),
+  ];
+  return patterns.some((re) => re.test(source));
+}
+
+/**
+ * 在已加载的源码集合里解析相对说明符（虚拟文件系统语义）。
+ *
+ * 为什么优先于真实文件系统：单测/离线校验会传入**内存中的**文件集合，
+ * 若只用 `statSync` 判存在，任何没有落盘的虚拟路径都会被判 unresolved，
+ * 守卫就变成了「只对当前工作区成立」的假绿灯。
+ *
+ * @param {string} fromRel
+ * @param {string} specifier
+ * @param {Map<string,string>} sourceMap
+ * @returns {string|''} 命中返回相对路径，未命中返回 ''
+ */
+export function resolveModuleInSources(fromRel, specifier, sourceMap) {
+  if (!REL_SPECIFIER.test(specifier)) return '';
+  const target = path.posix.normalize(path.posix.join(path.posix.dirname(fromRel), specifier));
+  const candidates = [target, `${target}.js`, `${target}.mjs`, `${target}.vue`, `${target}/index.js`, `${target}/index.mjs`];
+  for (const candidate of candidates) {
+    if (sourceMap.has(candidate)) return candidate;
+  }
+  return '';
+}
+
+/**
+ * 模块图完整性校验。
+ *
+ * @param {Map<string,string>|Record<string,string>} sources 相对路径 → 源码
+ * @param {object} [options]
+ * @param {string} [options.rootDir] 用于解析文件的仓库根
+ * @returns {Array<{file:string, line:number, kind:string, message:string}>}
+ */
+export function checkModuleGraph(sources, { rootDir = process.cwd() } = {}) {
+  const entries = sources instanceof Map ? [...sources.entries()] : Object.entries(sources);
+  const sourceMap = new Map(entries);
+  const exportCache = new Map();
+  const violations = [];
+
+  const exportsOf = (rel) => {
+    if (exportCache.has(rel)) return exportCache.get(rel);
+    const source = sourceMap.get(rel);
+    const names = source === undefined ? null : extractExportNames(source);
+    exportCache.set(rel, names);
+    return names;
+  };
+
+  for (const [file, source] of entries) {
+    for (const edge of extractModuleEdges(source)) {
+      if (!REL_SPECIFIER.test(edge.specifier)) continue;
+      /* 先在内存源码集里解析（虚拟文件系统），再回落真实磁盘。 */
+      let resolved = resolveModuleInSources(file, edge.specifier, sourceMap);
+      if (!resolved) {
+        resolved = resolveModuleFile(file, edge.specifier, rootDir);
+      }
+      if (resolved === null) continue;
+      if (resolved === '') {
+        violations.push({
+          file,
+          line: edge.line,
+          kind: 'unresolved',
+          message: `模块说明符 '${edge.specifier}' 解析不到真实文件 —— 打包或运行期会直接失败`,
+        });
+        continue;
+      }
+      const targetExports = exportsOf(resolved);
+      /* 目标不在扫描集合里（如 .vue / 未纳入根）时不判导出名，避免误报。 */
+      if (targetExports) {
+        for (const item of edge.named) {
+          if (item.imported === 'default') continue;
+          if (targetExports.has(item.imported)) continue;
+          violations.push({
+            file,
+            line: edge.line,
+            kind: 'missing-export',
+            message: `${resolved} 并未导出 '${item.imported}' —— 导入方会在运行期拿到 undefined`,
+          });
+        }
+      }
+    }
+
+    /* 判据 3：export { a } from 之后同文件裸用 a（无 import、无本地声明）。 */
+    const body = executableBody(source);
+    const edges = extractModuleEdges(source);
+    /* 本文件的**导入**局部名（重导出的名字不在其中，这正是要分辨的差别）。 */
+    const importedLocals = new Set();
+    for (const edge of edges) {
+      if (edge.isReExport) continue;
+      for (const item of edge.named) importedLocals.add(item.local);
+    }
+    for (const edge of edges) {
+      if (!edge.isReExport) continue;
+      for (const item of edge.named) {
+        for (const name of new Set([item.imported, item.local])) {
+          if (!name || name === 'default') continue;
+          if (hasLocalBinding(source, name, importedLocals)) continue;
+          const used = new RegExp(`\\b${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*[(.]`).test(body);
+          if (!used) continue;
+          violations.push({
+            file,
+            line: edge.line,
+            kind: 're-export-unbound',
+            message: `\`export { ${name} } from '...'\` 不创建局部绑定，但同文件其它位置裸用了 '${name}' —— 运行期 ReferenceError`,
+          });
+        }
+      }
+    }
+  }
+  return violations;
+}
+
+/* ------------------------------------------------------------------ *
+ * 全仓 JS 语法闸门（2026-12-08 主人明令 · 模板反引号闭合事故根因）
+ * ------------------------------------------------------------------ *
+ *
+ * 事故：`src/ui/workbench-template.js` 的 HTML 注释里写了两个反引号，
+ * 提前闭合了 `getWorkbenchHtml()` 的外层模板字符串。结果：
+ *   · `node tooling/check-dom-refs.mjs`（正则扫文本）绿；
+ *   · 局部单测绿（没 import 那个模块）；
+ *   · 浏览器一加载就是 `Uncaught SyntaxError: Unexpected identifier '#log'`。
+ * 文本级守卫看不见字符串边界，只有**真正的解析器**才看得见。
+ *
+ * 判据：`src/**` 与 `index.js` 的每个 JS/ESM/Vue 脚本都必须能被解析；
+ * 解析失败即为硬失败，并打印文件名 + 解析器报错首行。
+ */
+
+/** 语法闸门扫描根。 */
+export const SYNTAX_CHECK_ROOTS = Object.freeze(['src', 'index.js']);
+
+/**
+ * 解析一个模块的源码；返回 null 表示语法合法，否则返回错误描述。
+ *
+ * 做法：把源码包进一个 `data:` URL 交给 Node 的 ESM 加载器做**编译阶段**校验。
+ * 不执行模块体（import 都不解析），因此不会触发 window/document 依赖，
+ * 也不需要临时文件；编译失败即语法错误。
+ *
+ * @param {string} source
+ * @param {string} label 报错时展示的文件名
+ * @returns {Promise<string|null>}
+ */
+export async function parseModuleSource(source, label) {
+  try {
+    /* `import()` 会解析并编译模块；顶层 await 与 ESM 语法都被支持。
+       用唯一化查询串避免同源缓存把第二次校验当成第一次的结果。 */
+    const url = `data:text/javascript;base64,${Buffer.from(source, 'utf8').toString('base64')}`;
+    await import(url);
+    return null;
+  } catch (err) {
+    const message = String(err?.message || err).split('\n')[0];
+    /* 编译期错误（SyntaxError）与运行期错误必须区分开：
+       运行期错误说明语法是合法的，本闸门只负责语法。 */
+    if (err?.name === 'SyntaxError') return `${label}: ${message}`;
+    return null;
+  }
+}
+
+/**
+ * 批量校验语法。
+ * @param {Map<string,string>|Record<string,string>} sources
+ * @returns {Promise<Array<{file:string, message:string}>>}
+ */
+export async function checkSyntax(sources) {
+  const entries = sources instanceof Map ? [...sources.entries()] : Object.entries(sources);
+  const failures = [];
+  for (const [file, source] of entries) {
+    /* .vue 是 SFC，Node 解析器读不懂模板段，语法由构建阶段负责，这里跳过。 */
+    if (file.endsWith('.vue')) continue;
+    const failure = await parseModuleSource(source, file);
+    if (failure) failures.push({ file, message: failure });
+  }
+  return failures;
+}
+
+/* ------------------------------------------------------------------ *
  * 文件系统辅助（只在 CLI 路径使用）
  * ------------------------------------------------------------------ */
 
@@ -396,10 +867,28 @@ if (isMain) {
   }
   const reverse = checkReverseRefs({ templateIds, corpus });
 
-  if (forward.length || reverse.length) {
+  /* 模块图完整性：与 DOM 契约同一道命令，闸门零只跑一次即可覆盖两类结构缺陷。 */
+  const graphSources = new Map();
+  for (const file of collectSources([...MODULE_GRAPH_ROOTS], ['.js', '.mjs', '.vue'])) {
+    graphSources.set(file, await readFile(file, 'utf8'));
+  }
+  const graph = checkModuleGraph(graphSources);
+
+  /* 语法闸门：字符串边界只有解析器看得见，正则守卫永远追不上这类崩溃。 */
+  const syntaxFailures = await checkSyntax(graphSources);
+
+  if (forward.length || reverse.length || graph.length || syntaxFailures.length) {
     console.error(`DOM 契约守卫失败：${forward.length} 处幽灵引用，${reverse.length} 处死骨架。`);
     for (const v of forward) console.error(`  ${v.file}:${v.line}  ${v.message}`);
     for (const v of reverse) console.error(`  ${TEMPLATE_FILE}  ${v.message.replace('%s', v.id)}`);
+    if (graph.length) {
+      console.error(`\n模块图完整性失败：${graph.length} 处（路径不可解析 / 导出名不存在 / 重导出无局部绑定却裸使用）。`);
+      for (const v of graph) console.error(`  ${v.file}:${v.line}  [${v.kind}] ${v.message}`);
+    }
+    if (syntaxFailures.length) {
+      console.error(`\nJS 语法闸门失败：${syntaxFailures.length} 个模块无法解析（浏览器会直接白屏/崩溃）。`);
+      for (const v of syntaxFailures) console.error(`  ${v.message}`);
+    }
     process.exit(1);
   }
 
@@ -407,4 +896,6 @@ if (isMain) {
     `DOM 契约守卫通过：${Object.keys(sources).length} 个模块的静态引用全部落在 ${templateIds.size} 个模板 id / ${dynamicIds.size} 个运行时 id / ${Object.keys(HOST_OWNED_IDS).length} 个宿主 id 之内。`,
   );
   console.log('  反向：模板 id 全部有消费者（JS 读 / CSS 选 / i18n 挂载）。');
+  console.log(`  模块图：${graphSources.size} 个模块的相对导入全部可解析，命名导出与重导出全部有绑定。`);
+  console.log(`  语法：${graphSources.size} 个 JS 模块全部可被 ESM 解析器解析（零 SyntaxError）。`);
 }

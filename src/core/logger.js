@@ -87,6 +87,29 @@ export function redact(text) {
   // 6b. 查询参数令牌扩展白名单（P1 加固）：refresh_token/id_token/client_secret/sig/signature/accesskey。
   //     独立追加，规则 6 原正则与其 6 个参数名的行为完全不变（只做追加）。
   out = out.replace(/([?&])(refresh_token|id_token|client_secret|sig|signature|accesskey)=[^&\s]+/gi, '$1$2=[REDACTED]');
+  // 6c. AWS SigV4 查询串参数（P1 加固 2026-12-08）：参数名带 `X-Amz-` 前缀，
+  //     规则 6/6b 的裸 `signature` / `accesskey` 匹配不上（前缀把词界吃掉了）。
+  //     预签名 URL 是完整凭据：Signature 可直接复用、Security-Token 是临时会话凭据，
+  //     两者都必须打码；Credential 里含 AccessKeyId，同样打码。参数名原样保留便于排障。
+  out = out.replace(
+    /([?&])(x-amz-signature|x-amz-security-token|x-amz-credential|awsaccesskeyid|aws_secret_access_key|secretaccesskey)=[^&\s]+/gi,
+    '$1$2=[REDACTED]',
+  );
+  // 6d. AWS 长期密钥与 SigV4 键名的**非查询串**形态（P1 加固 2026-12-08）：
+  //     JSON（`"xAmzSignature": "dead"` / `"aws_secret_access_key":"wJal"`）、
+  //     冒号式（`X-Amz-Signature: dead`）与等号式（`secretAccessKey=wJal`）都覆盖。
+  //     键名（含 camelCase / snake_case / 短横线）、引号形态与分隔符间距**原样保留**，
+  //     只折叠值 —— 否则日志里的 JSON 会被改写成不可解析的形状。
+  //     两轮：先带引号的值（保留成对引号），再裸值。`(?![[])` 避免二次改写已折叠的值。
+  const AWS_SECRET_KEY = 'x-?amz-?(?:signature|security-?token|credential)|aws[_-]?secret[_-]?access[_-]?key|aws[_-]?access[_-]?key[_-]?id|secret[_-]?access[_-]?key';
+  out = out.replace(
+    new RegExp(`(["']?)\\b(${AWS_SECRET_KEY})\\b\\1(\\s*[:=]\\s*)(["'])([^\\s&"',;}\\]]+)\\4`, 'gi'),
+    '$1$2$1$3$4[REDACTED]$4',
+  );
+  out = out.replace(
+    new RegExp(`(["']?)\\b(${AWS_SECRET_KEY})\\b\\1(\\s*[:=]\\s*)(?![[])([^\\s&"',;}\\]]+)`, 'gi'),
+    '$1$2$1$3[REDACTED]',
+  );
   // 7. Windows 用户目录：保留盘符，替换用户名
   //    VULN-01/02 加固：分隔符兼容单反斜杠 \ 与 JSON 序列化后的双反斜杠 \\（含 / 形态）；
   //    用户名字符集排除路径分隔、引号与换行，使含空格的用户名整体掩掉而非在空格处断开。
@@ -139,6 +162,11 @@ export function redact(text) {
 const SCRUB_CORE_WORDS = new Set([
   'token', 'secret', 'password', 'passwd', 'pwd',
   'credential', 'credentials', 'authorization', 'cookie', 'apikey',
+  /* AWS SigV4（P1 加固 2026-12-08）：键名拆分后的独立词。
+     `xAmzSignature` → x/amz/signature，`X-Amz-Security-Token` → x/amz/security/token（已被 token 覆盖），
+     `aws_secret_access_key` → aws/secret/access/key（已被 secret + key 覆盖），
+     `SigV4Signature` 之类仍靠 signature。补齐后**不依赖**其它词偶然命中。 */
+  'signature', 'sig', 'amz',
 ]);
 
 /* ── 结构化诊断上下文（correlationId / stage / errorCode / context / causeChain） ──

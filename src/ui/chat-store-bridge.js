@@ -1,4 +1,6 @@
 import { logger } from '../core/logger.js';
+/* 有界等待唯一真源（#36 P1-1）：本模块不再自带 Promise.race 超时实现。 */
+import { withTimeout as coreWithTimeout } from '../core/async-utils.js';
 
 /**
  * 聊天库桥 —— 与「把聊天收进数据库的插件」（当前已知实现：ChatFilesys）打交道的**唯一落点**。
@@ -147,6 +149,18 @@ export function probeChatStore() {
 
 /**
  * 有界等待一个可能永不 settle 的调用。
+ *
+ * ## 去重归一（2026-12-08，#36 P1-1）
+ *
+ * 本文件曾自带一份 `Promise.race([promise, abortPromise, timer])` 实现，与
+ * `src/core/async-utils.js` 的 `withTimeout` 功能重复。现在竞速只在 core 实现一次，
+ * 本函数只是**语义适配层**：core 超时会 reject，而本模块的历史契约是"超时不抛错、
+ * 返回 `TIMED_OUT` 哨兵"（调用方据此区分「供给方自己 reject」与「供给方永不 settle」）。
+ * 适配后两者语义仍严格分离：
+ * - 超时 ⇒ 返回 `TIMED_OUT`（不抛）
+ * - 外部 signal 中止 ⇒ 抛 `AbortError`
+ * - 供给方 reject ⇒ 原样上抛
+ *
  * @param {Promise<any>} promise
  * @param {number} timeoutMs
  * @param {AbortSignal} [signal] 外部中止信号；aborted 时立即以 AbortError 拒绝
@@ -159,26 +173,17 @@ async function withTimeout(promise, timeoutMs, signal) {
     err.name = 'AbortError';
     throw err;
   }
-  let timer = null;
-  let onAbort = null;
-  const abortPromise = new Promise((_, reject) => {
-    onAbort = () => {
-      const err = new Error('aborted');
-      err.name = 'AbortError';
-      reject(err);
-    };
-    try { signal?.addEventListener('abort', onAbort, { once: true }); } catch { /* signal 形状异常时忽略 */ }
-  });
   try {
-    return await Promise.race([
-      promise,
-      abortPromise,
-      new Promise((resolve) => { timer = setTimeout(() => resolve(TIMED_OUT), timeoutMs); }),
-    ]);
-  } finally {
-    // 必须清掉：否则一个 8s 的定时器会把 Node 测试进程钉在事件循环里
-    if (timer !== null) clearTimeout(timer);
-    try { if (signal && onAbort) signal.removeEventListener('abort', onAbort); } catch { /* 忽略 */ }
+    return await coreWithTimeout(promise, timeoutMs, { signal });
+  } catch (err) {
+    // core 的 AbortError 是 DOMException；本模块历史上抛普通 Error，保持既有消费方契约。
+    if (err?.name === 'AbortError') {
+      const abortErr = new Error('aborted');
+      abortErr.name = 'AbortError';
+      throw abortErr;
+    }
+    if (err?.name === 'TimeoutError') return TIMED_OUT;
+    throw err;
   }
 }
 

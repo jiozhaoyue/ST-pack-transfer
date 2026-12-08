@@ -33,6 +33,7 @@ All screenshots come from the tutorial demo mode and contain no real data.
 - **Storage inspector**: usage by category, drill down level by level
 - **Pending export area**: every artifact lands in a queue, nothing downloads automatically; save into the workspace with filename-template preview
 - **Panel help**: every panel header carries a `?` help entry that opens the usage of the current view
+- **Three-route failure guidance**: every failure, block or error message offers `?` help, the docs site and Show log at once, and states the cause plus the next step; the log panel can export a redacted log in one click, and feedback channels (including the community extension thread and the standard Issue flow in settings) are rendered from the built-in knowledge base instead of hardcoded addresses
 - **Sanitized share and upload guard**: one-click sanitized share pack (character cards physically removed, chats kept, `settings.json` cleaned via an AST whitelist); before any server upload a content-level local hard guard scans the actual ZIP entries and text — a character card or plaintext credential blocks the upload, with no external marker files
 - **Dual-channel upstream tracing**: naturally covers fork derivatives and this repo's changelog, and dynamically traces the original official upstream (jiozhaoyue) through the GitHub API source chain, falling back to the built-in default repo on parse failure — no Git history walking; dual-track issue submission and direct doc links
 - **Issue reports**: one-click, sanitized environment reports you can copy to the clipboard or export as local Markdown — with key-level redaction that folds token/secret/password values; no repository URL to fill in, platform and account picked from dropdowns; attached logs are level- and count-selectable with a safe-minimum default and a clear notice of what is collected; over-long content or a URL past the 8000-character guard falls back to copy; preview toggles between raw and rendered views; form fields follow the GitHub issue template; two required checkboxes must be confirmed before submitting; one-click links to issue lists and docs for both this repo and the upstream
@@ -106,6 +107,8 @@ npm run check:dom-injection # DOM injection guard
 npm run check:dom-refs      # bidirectional DOM ref guard
 npm run check:i18n          # hardcoded-copy guard
 npm run docs:verify         # documentation sync check
+npm run docs:build          # build the docs site into dist/docs (same contract as CI)
+npm run check:docs-render   # docs render guard (no unparsed Markdown in the body)
 ```
 
 ### Reliability & UI architecture highlights
@@ -113,14 +116,15 @@ npm run docs:verify         # documentation sync check
 - **Dual-engine QR & photo fallback**: Native `BarcodeDetector` first with `jsQR` fallback; on non-HTTPS LAN URLs or camera-restricted environments, stays open and offers offline photo/album QR decoding.
 - **Split pre-flight & structured failure diagnostics**: Detects missing split parts before conversion when total/index metadata indicates missing volumes; surfaces stage, entry name, reason, and hint directly in the task queue.
 - **Decoupled mobile navigation & micro-strip bars**: Primary view switch and secondary transfer subbar use separate slots; queue rows resist flex clipping; bar charts shrink down to a `12px` color-preserving strip instead of vanishing.
+- **Shared contracts, one implementation**: every usage bar is modelled by one pure function, `buildUsageBarModel()` (minimum visible width for tiny slices, Top-N folding, ok/warn/danger grading); byte and time formatting live only in `format-model.js` / `logger.js`; whether a tutorial action is rehearsable or requires leaving demo mode is decided by a single declarative `TUTORIAL_GUARD_POLICY` table instead of scattered branches in the views.
 
-Architecture and change guidance: [docs/DEVELOPER-GUIDE.md](docs/DEVELOPER-GUIDE.md).
+Architecture and change guidance: [docs/dev/DEVELOPER-GUIDE.md](docs/dev/DEVELOPER-GUIDE.md).
 
 ## Documentation
 
 - [Documentation site](https://jiozhaoyue.github.io/ST-pack-transfer/docs/)
-- [Developer guide](docs/DEVELOPER-GUIDE.md)
-- [FAQ](docs/faq.md)
+- [Developer guide](docs/dev/DEVELOPER-GUIDE.md)
+- [FAQ](docs/public/faq.md)
 - [中文 README](README.md)
 
 ## License

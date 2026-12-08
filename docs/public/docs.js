@@ -3,6 +3,11 @@
  * 零依赖、零 CDN、零外部请求；任何一步失败都只降级，不阻塞阅读。
  */
 (() => {
+  /* 幂等护栏：本文件是文档站唯一的客户端初始化入口。被重复引入或重复执行时只允许跑一次，
+     否则主题监听、上/下一页、页内目录、灯箱 dialog、搜索监听都会各自叠加一份。 */
+  if (window.__stptDocsInit) return;
+  window.__stptDocsInit = true;
+
   const root = document.documentElement;
   const themeKey = 'stpt.docs.theme';
   const scrollKey = 'stpt.docs.scrollY';
@@ -90,10 +95,50 @@
     quote.classList.add('callout', type);
   });
 
-  /* ---------- 页内目录：h2 / h3 / h4 三级 + 滚动高亮 ---------- */
+  /* ---------- 侧栏高亮 + 上/下一页：由侧栏顺序推导，不依赖 Liquid 作用域 ---------- */
+  const sideLinks = [...document.querySelectorAll('.side-link')];
+  const here = location.pathname.split('/').pop() || 'index.html';
+  let curIdx = -1;
+  sideLinks.forEach((link, i) => {
+    link.classList.remove('active');
+    if (link.getAttribute('href') === here) { curIdx = i; link.classList.add('active'); }
+  });
+  const pager = document.getElementById('doc-pager');
+  if (pager && curIdx >= 0) {
+    const mk = (i, cls, prefix) => {
+      const link = sideLinks[i];
+      if (!link) return;
+      const a = document.createElement('a');
+      a.className = cls;
+      a.href = link.getAttribute('href');
+      a.textContent = prefix + '：' + link.textContent.trim();
+      pager.appendChild(a);
+    };
+    mk(curIdx - 1, 'pager-prev', isEn ? '← Previous' : '← 上一篇');
+    mk(curIdx + 1, 'pager-next', isEn ? 'Next →' : '下一篇 →');
+  }
+
+  /* ---------- 锚点偏移：按顶栏真实高度同步，不写死像素 ----------
+     顶栏是 sticky 的，且手机端会因导航换行而长高（不同语言行数也不同）。
+     固定 scroll-margin-top 会在矮屏/换行时把标题压在顶栏下面，所以这里按实测高度
+     写回 CSS 变量；CSS 里保留兜底值，脚本不可用时仍可读。 */
+  const header = document.querySelector('.site-header');
+  if (header) {
+    const syncHeaderOffset = () => {
+      const height = Math.ceil(header.getBoundingClientRect().height);
+      if (height > 0) root.style.setProperty('--header-offset', height + 8 + 'px');
+    };
+    syncHeaderOffset();
+    if ('ResizeObserver' in window) new ResizeObserver(syncHeaderOffset).observe(header);
+    else window.addEventListener('resize', syncHeaderOffset, { passive: true });
+  }
+
+  /* ---------- 页内目录：h2 / h3 / h4 三级 + 滚动高亮（唯一生成者） ---------- */
   const body = document.querySelector('.doc-body');
   const toc = document.getElementById('doc-toc');
   if (body && toc) {
+    /* 生成前清空：脚本被重复执行或旧实现残留时，目录只会有一份，不会整页重复两遍。 */
+    toc.replaceChildren();
     const heads = [...body.querySelectorAll('h2, h3, h4')];
     heads.forEach((h, i) => {
       if (!h.id) h.id = 'sec-' + i;

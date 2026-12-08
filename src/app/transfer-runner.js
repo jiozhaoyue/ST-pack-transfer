@@ -29,6 +29,10 @@ import {
   randomBytes,
 } from '../core/s3-crypto.js';
 import { preUploadGuard } from '../core/sanitize-share.js';
+/* ETag 归一唯一真源（#36 P1-4）：`W/"abc"` 与 `abc` 必须可比，否则弱 ETag 服务端的
+   每一次续传都会判「分片缺失」而全量重传。该函数只依赖 path-safety / net-proxy
+   两个零导入模块，不存在与运行器的循环依赖。 */
+import { normalizeETag } from '../core/webdav-client.js';
 import { logger } from '../core/logger.js';
 /* 运行器层文案统一走 i18n（2026-12-08 守卫扩到 src/app/**）。 */
 import { t } from '../i18n/index.js';
@@ -288,6 +292,24 @@ export function createTransferRunner({
   }
 
   /**
+   * 判断清单里的 etag 与 HEAD 回来的 etag 是否指同一片（#36 P1-4 存量修复）。
+   *
+   * 为什么不能直接 `normalizeETag(a) !== normalizeETag(b)`：修复前 PUT 侧只做了
+   * `replace(/^"|"$/g,'')`，所以**已经写进用户清单**的脏值形如 `W/"abc`（W/ 保留、
+   * 尾引号丢失）。这种半残形态再走一次标准归一，只会把开头的 `W/"` 去掉、留下 `abc"`
+   * （尾部孤立引号）⇒ 与 HEAD 归一出的 `abc` 仍不等 ⇒ 存量包继续每次全量重传。
+   *
+   * 这里只在**比较**时额外剥掉「单侧残留引号」，不改变 normalizeETag 的既有契约
+   * （它仍用于写入侧与 If-Match）。空值一律视为「无证据」，返回 false。
+   */
+  function sameETag(a, b) {
+    const stripResidual = (value) => normalizeETag(value).replace(/^"+|"+$/g, '');
+    const left = stripResidual(a);
+    const right = stripResidual(b);
+    return Boolean(left) && left === right;
+  }
+
+  /**
    * 逐片 HEAD 探测已存在的分片，并校验远端尺寸 / 指纹 / etag 是否与本地计划一致。
    * 只有 head.ok 且尺寸、指纹、etag 都吻合才算可复用；尺寸不符说明是陈旧或损坏分片，
    * 必须当作缺失重传，否则断点续传会把错误字节拼进产物。
@@ -303,7 +325,7 @@ export function createTransferRunner({
    *
    * @returns {{present:number[],mismatches:number[]}} 纯 JSON（可序列化），调用方据此构造 Set 与统计
    */
-  async function headChunks(name, chunks, { encrypted = false, remoteShas = {}, remoteCipherShas = {} } = {}) {
+  async function headChunks(name, chunks, { encrypted = false, remoteShas = {}, remoteEtags = {}, remoteCipherShas = {} } = {}) {
     const present = [];
     const mismatches = [];
     await pool(chunks, concurrency, async (chunk) => {
@@ -324,6 +346,12 @@ export function createTransferRunner({
           return;
         }
       }
+      /* 旧清单里该片的 etag（#36 P1-4）。
+         必须从 `remoteEtags` 取：`chunk` 来自 `planChunks()`，它的字段只有
+         index/start/end/size，**从来没有** etag。旧实现在这里读 `chunk.etag`
+         ⇒ 恒为 undefined ⇒ 下面三处 etag 比较全是死分支 ⇒ 分片只要没有内容指纹
+         就一律判缺失，弱 ETag 服务端每次续传都全量重传。 */
+      const remoteEtag = remoteEtags?.[chunk.index] ? String(remoteEtags[chunk.index]) : '';
       // 明文指纹优先：它能证明「同名同体积但内容已改」的陈旧分片。
       const remoteSha = String(remoteShas?.[chunk.index] || '');
       const remoteCipherSha = String(remoteCipherShas?.[chunk.index] || '');
@@ -335,8 +363,10 @@ export function createTransferRunner({
               清单时确实上传过一片、且此后长度未变」的自洽证据。它弱于 etag，但比
               「尺寸相同就复用」强得多——旧实现在加密模式下正是只看尺寸。
            两者都没有 ⇒ 不复用该片（安全方向，宁多传一片）。 */
-        if (chunk.etag && head.etag) {
-          if (String(chunk.etag) !== String(head.etag)) {
+        if (remoteEtag && head.etag) {
+          /* 两侧都归一（#36 P1-4）：旧版清单里可能已存下 `W/"abc` 这类脏值，
+             只修写入侧会让存量清单继续每次全量重传。 */
+          if (!sameETag(remoteEtag, head.etag)) {
             mismatches.push(chunk.index);
             return;
           }
@@ -361,8 +391,10 @@ export function createTransferRunner({
           return;
         }
         // 旧清单无指纹（升级前上传）：只能靠 etag 证明；没有就重传，绝不「无证据复用」。
-        if (chunk.etag && head.etag) {
-          if (String(chunk.etag) !== String(head.etag)) {
+        if (remoteEtag && head.etag) {
+          /* 两侧都归一（#36 P1-4）：旧版清单里可能已存下 `W/"abc` 这类脏值，
+             只修写入侧会让存量清单继续每次全量重传。 */
+          if (!sameETag(remoteEtag, head.etag)) {
             mismatches.push(chunk.index);
             return;
           }
@@ -373,8 +405,9 @@ export function createTransferRunner({
         return;
       }
       // 本地无法算指纹（无 crypto.subtle）：双方都有 etag 时比较（尺寸相同但内容指纹不同同样是陈旧分片）。
-      if (chunk.etag && head.etag) {
-        if (String(chunk.etag) !== String(head.etag)) {
+      if (remoteEtag && head.etag) {
+        /* 同上：两侧归一后再比（#36 P1-4）。 */
+        if (!sameETag(remoteEtag, head.etag)) {
           mismatches.push(chunk.index);
           return;
         }
@@ -495,6 +528,9 @@ export function createTransferRunner({
     for (const item of existing?.chunks || []) {
       if (item?.etag) chunkEtags[item.index] = String(item.etag);
     }
+    // 探测用的旧清单 etag（与上面同一份事实，单列出来是为了让 headChunks 的入参自解释：
+    // 没有它，`chunk.etag` 恒 undefined ⇒ etag 复用判定是死代码，弱 ETag 服务端每次全量重传）。
+    const remoteEtags = chunkEtags;
 
     if (encrypted && !existing) {
       // 先落一张临时清单把 salt 固定下来：否则中断后旧分片会失去 salt，
@@ -521,7 +557,7 @@ export function createTransferRunner({
     // 仅断点续传（清单存在）才逐片探测，保证「已存在分片不重传」的正确性。
     // 探测结果还要过尺寸 / 指纹 / etag 校验：陈旧或损坏的分片判为缺失并重新上传。
     const headResult = existing
-      ? await headChunks(name, chunks, { encrypted, remoteShas, remoteCipherShas: cipherShas })
+      ? await headChunks(name, chunks, { encrypted, remoteShas, remoteEtags, remoteCipherShas: cipherShas })
       : { present: [], mismatches: [] };
     const present = new Set(headResult.present);
     const mismatched = new Set(headResult.mismatches);
@@ -595,7 +631,10 @@ export function createTransferRunner({
           return;
         }
         // 记录该片的 etag：加密续传没有内容哈希可依赖，etag 是唯一可复用证据。
-        const etag = String(result.etag || result.headers?.get?.('etag') || '').replace(/^"|"$/g, '');
+        // 必须走 normalizeETag：旧实现在此只 `replace(/^"|"$/g,'')`，弱 ETag `W/"abc"`
+        // 会被存成 `W/"abc`（去尾引号、留 `W/`），而 HEAD 侧已归一成 `abc`
+        // ⇒ 续传比较必然不等 ⇒ 弱 ETag 服务端每次全量重传（#36 P1-4）。
+        const etag = normalizeETag(result.etag || result.headers?.get?.('etag') || '');
         if (etag) chunkEtags[chunk.index] = etag;
       } catch (err) {
         // 分片读取 / 加密异常同样必须变成可见失败：此前会冒泡成未捕获 rejection，

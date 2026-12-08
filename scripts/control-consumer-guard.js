@@ -45,7 +45,6 @@ export const CONTROL_CONSUMERS = Object.freeze({
   'log-close': 'src/ui/workbench-view.js — 事件绑定 / 读取（log-close）',
   'log-copy': 'src/ui/workbench-view.js — 事件绑定 / 读取（log-copy）',
   'log-export': 'src/ui/workbench-view.js — 导出审计日志文件（log-export）',
-  'log-export-redacted': 'src/ui/workbench-view.js — 导出脱敏日志供反馈附送（log-export-redacted，复用 logger/issue-report 脱敏通道）',
   'settings-close': 'src/ui/workbench-view.js — 关闭设置视图（settings-close）',
   'settings-version': 'src/ui/workbench-view.js — 点击打开完整更新日志（openSettingsView 绑定 data-action=changelog）',
   'settings-cancel': 'src/ui/workbench-view.js — 放弃修改并返回工作台（settings-cancel）',

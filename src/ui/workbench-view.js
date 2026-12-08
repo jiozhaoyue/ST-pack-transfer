@@ -21,9 +21,19 @@ import {
   EXT_PACK_MODES,
 } from '../core/extension-pack-mode.js';
 import {
-  normalizeResponse, stackSegments, dotFill, maxEntrySize,
+  normalizeResponse, dotFill, maxEntrySize,
   formatSize, formatSizeOrUnknown, categoryColorClass, iconKey,
 } from '../core/storage-inspector-model.js';
+/* 三处占用条（#quota-head / #si-bar / .vol-chart）统一经此渲染，禁止各算一套。 */
+import {
+  usageBarModel,
+  usageStackHtml,
+  usageLegendHtml,
+  usageFillHtml,
+  usageBarIsEmpty,
+  usageColorClass,
+  USAGE_PALETTE_SIZE,
+} from './usage-bar.js';
 import { createS3Client, buildBaseUrl, normalizePrefix, objectKey } from '../core/s3-client.js';
 import { createWebdavClient } from '../core/webdav-client.js';
 import { createTransferTarget } from '../core/transfer-target.js';
@@ -45,7 +55,12 @@ import { isDeltaArchiveName } from '../core/backup-set.js';
 import { RESULT_STATUSES, createBackupPlan, persistablePlan, PLAN_LIMITS } from '../core/backup-plans.js';
 import { ONLY_WHILE_PAGE_OPEN_NOTE } from '../app/backup-plan-runner.js';
 import { queueControls } from '../core/task-queue-controls.js';
-import { wrapWithTutorialGuard } from './tutorial-guard.js';
+import {
+  wrapWithTutorialGuard,
+  tutorialActionName,
+  TUTORIAL_READONLY_ACTIONS,
+  TUTORIAL_KINDS,
+} from './tutorial-guard.js';
 import { APP_VERSION, APP_COMMIT } from '../core/app-version.js';
 import { docsPageUrl, resolveDocsBase } from '../core/docs-site.js';
 import { resolveDocsUrl, resolveFeedbackChannels } from '../core/upstream-resolver.js';
@@ -606,6 +621,10 @@ function tt(key, fallback = '', params = {}) {
  * @param {string|{level?:string,msg?:string,hint?:string,helpTopic?:string,docSlug?:string,correlationId?:string}} input
  */
 function toast(input){
+  /* 互斥铁律（2026-12-08）：教程浮层开着时，顶部 #toast 一律不亮。
+     浮层是全屏层（z-index 2147483000），任何顶部 toast 都会压在它上面造成叠压；
+     教程内的提示走卡片内联区（showTutorialInlineNotice），不经这里。 */
+  if (tutorialOverlayOpen()) return;
   const rich = input && typeof input === 'object';
   if (rich) {
     const level = String(input.level || 'error');
@@ -648,6 +667,9 @@ function toast(input){
  * @param {{level:string,msg:string,hint:string,helpTopic:string,docSlug:string,correlationId:string}} data
  */
 function showRichToast(data){
+  /* 同 toast()：教程浮层开着时不许在顶部叠一层富提示。
+     教程内的演练/真实环境提示由 showTutorialInlineNotice() 写进卡片。 */
+  if (tutorialOverlayOpen()) return;
   const el = document.getElementById('toast');
   if (!el) return;
   const parts = [];
@@ -658,8 +680,10 @@ function showRichToast(data){
     docSlug: data.docSlug || 'queue-and-logs',
     correlationId: data.correlationId,
     target: 'toast',
+    /* 非故障提示（教程演练等）显式关掉「查看日志」，避免误导成程序崩溃。 */
+    suggestLog: data.suggestLog !== false,
   });
-  parts.push(guide);
+  if (guide) parts.push(guide);
   /* 关闭键：富提示可能挡住操作，必须随时能关掉（键盘可达）。 */
   el.innerHTML = '<button type="button" class="ts-close" data-toastclose="1" aria-label="'
       + escapeHtml(t('header.close')) + '" title="' + escapeHtml(t('header.close')) + '">×</button>'
@@ -1392,20 +1416,28 @@ function renderQuota(){
   const head=document.getElementById('quota-head');
   if(!head) return;
   // 两行都是「打开存储审查面板」的入口：面板里再切浏览器 / 宿主数据源。
+  // 每行的百分比与告警分级一律来自 buildUsageBarModel()（同一真源，三处共用），
+  // 渲染层只负责把模型画出来，不许再自己算 used/total。
   const row=(label,ico,cell,emptyText,kind,disabled=false)=>{
     const hasReading=!!cell && typeof cell.used==='number';
-    const total=hasReading && typeof cell.total==='number' ? cell.total : 0;
-    const pct=hasReading && total>0 ? Math.max(0,Math.min(100,Math.round(cell.used/total*100))) : 0;
+    const total=hasReading && typeof cell.total==='number' && cell.total>0 ? cell.total : 0;
+    /* 文本读数与条**同源**：百分比取模型 totals.usedPct，不再单独 Math.round 算一遍
+       （否则条上 85% 与文本 84% 这种不一致会重现）。 */
+    const model = hasReading ? usageBarModel([{ id:kind, bytes:cell.used }], { totalBytes: total }) : null;
+    const pct = model && Number.isFinite(Number(model.totals?.usedPct))
+      ? Math.round(Number(model.totals.usedPct))
+      : 0;
     let val;
     if(!hasReading) val=emptyText;
     else if(total<=0) val=formatSize(cell.used)+' · '+t('quota.unknownTotal');
     else val=formatSize(cell.used)+' / '+formatSize(total)+' · '+pct+'%';
+    const bar = model ? usageFillHtml(model, { unknownTotal: total<=0 }) : '';
     return '<button type="button" class="quota-row'+(hasReading?'':' is-empty')+'"'
       +' data-quota-kind="'+kind+'" title="'+escapeHtml(disabled?t('pluginOnlyHint'):t('si.open'))+'"'
       +(disabled?' disabled':'')
       +'>'
       +'<span class="q-label">'+svg(ico,'tree-ico')+label+'</span>'
-      +'<span class="quota-bar"><span class="quota-fill'+(pct>85?' warn':'')+'" style="width:'+pct+'%"></span></span>'
+      +'<span class="quota-bar">'+bar+'</span>'
       +'<span class="quota-val">'+val+'</span>'
       +'<span class="qd-caret" aria-hidden="true">›</span>'
       +'</button>';
@@ -1512,18 +1544,43 @@ function renderStorageInspector(){
         +'<span class="si-quota-total">'+escapeHtml(total)+'</span>';
     }
   }
-  const segs=showBody?stackSegments(entries):[];
+  /* 存储审查占用条：条目 + 配额一律交给 buildUsageBarModel() 统一分段。
+     旧实现用 stackSegments() 自己算百分比，与配额条/图表卡各算一套（三套漂移）。 */
+  const siItems = showBody
+    ? (Array.isArray(entries) ? entries : []).map((e) => ({
+      id: String(e.key ?? ''),
+      label: siEntryLabel(e),
+      bytes: Number(e.sizeBytes) || 0,
+      categoryKey: e.categoryKey,
+      key: e.key,
+      entry: e,
+    }))
+    : [];
+  const siQuotaBytes = showBody && Number.isFinite(Number(data?.quota?.quotaBytes))
+    ? Number(data.quota.quotaBytes)
+    : 0;
+  const siModel = usageBarModel(siItems, { totalBytes: siQuotaBytes, minSegmentPct: 0.6 });
   const bar=document.getElementById('si-bar');
   if(bar){
-    bar.innerHTML=segs.map((s)=>'<span class="si-bar-seg '+s.colorClass+'" style="width:'+s.pct.toFixed(2)+'%"'
-      +' title="'+escapeHtml(siEntryLabel(s))+' · '+escapeHtml(formatSize(s.sizeBytes))+'"></span>').join('');
+    if(usageBarIsEmpty(siModel)) bar.innerHTML='';
+    else{
+      bar.innerHTML=usageStackHtml(siModel, {
+        bare:true,
+        labelOf:(seg)=>siEntryLabel(seg.entry || seg),
+        sizeOf:(bytes)=>formatSize(bytes),
+        /* 存储审查按类目配色（categoryColorClass），与树行图标同色，不按序号轮色。 */
+        colorOf:(seg)=>(seg.kind==='remainder' ? 'is-remainder' : categoryColorClass(seg.categoryKey||seg.key)),
+      });
+    }
   }
   const legend=document.getElementById('si-legend');
   if(legend){
-    legend.innerHTML=segs.map((s)=>'<span class="si-legend-item">'
-      +'<i class="si-legend-dot '+s.colorClass+'"></i>'
-      +'<span class="si-legend-text">'+escapeHtml(siEntryLabel(s))+' · '+escapeHtml(formatSize(s.sizeBytes))+'</span>'
-      +'</span>').join('');
+    legend.innerHTML=usageLegendHtml(siModel, {
+      labelOf:(seg)=>siEntryLabel(seg.entry || seg),
+      sizeOf:(bytes)=>formatSize(bytes),
+      colorOf:(seg)=>categoryColorClass(seg.categoryKey||seg.key),
+      className:'si-legend-list',
+    });
   }
   const list=document.getElementById('si-list');
   if(list){
@@ -1706,14 +1763,21 @@ function renderTreeRows(nodes,depth,scope,readonly,tools,totalMb,drill,colorMap,
 
 /* ── 图表可视化：Luker 式单条多色 + 圆环；颜色说明只在下方列表 ── */
 const CHART_FMTS = ['bar','donut'];
-const VC_PALETTE_SIZE = 12;
+/* 调色板常量与类名拼装**只有一份**：`usage-bar.js` 的 USAGE_PALETTE_SIZE / usageColorClass。
+   这里保留 volColorClass 这个名字（多处调用点历史命名），但实现直接委托，
+   不再各存一个 12（改调色板只需改 usage-bar.js 一处）。 */
+function volColorClass(index){ return usageColorClass(index); }
 function chartFmtOf(key){
   const fmt = state.chartFmt[key];
   return CHART_FMTS.includes(fmt) ? fmt : 'bar';
 }
 function volChartData(nodes, mbMap){
+  /* 每项同时给 mb 与 bytes：`buildUsageBarModel()` 优先读 bytes（同源真源），
+     图例/色带都不再自己把 mb 换算成比例。 */
   const items = (nodes||[])
-    .map(n=>({ id:String(n.id||''), label:String(n.label||''), mb:mbMap?(mbMap.get(n)||0):(Number(n.mb)||0) }))
+    .map(n=>({ id:String(n.id||''), label:String(n.label||''),
+      mb:mbMap?(mbMap.get(n)||0):(Number(n.mb)||0) }))
+    .map(it=>({ ...it, bytes: it.mb*1024*1024 }))
     .filter(x=>x.mb>0)
     .sort((a,b)=>b.mb-a.mb);
   return { items, total: items.reduce((a,b)=>a+b.mb,0) };
@@ -1735,59 +1799,58 @@ function selectedMbMap(nodes, scope){
   (nodes||[]).forEach(visit);
   return map;
 }
-function volColorClass(index){ return 'vc-c'+((Math.max(1,index)-1)%VC_PALETTE_SIZE+1); }
 /* 图表内嵌最小图例（2026-12-06 P1）：颜色此前只靠下方树行的 `.tree-dot` 解释，
    树一折叠 `.vol-chart` 就退化成「一条没有说明的彩色带」。这里在图表本体下方
    固定渲染「前三类 + 其他 N 类」，折叠与否都有解释，且不依赖 hover（触屏可用）。 */
 function volLegendHtml(items, total){
   if(!items || !items.length) return '';
+  /* 2026-12-08：改为消费 buildUsageBarModel() 的段（与配额条/存储审查同一真源），
+     避免图例百分比与色带 flex-grow 各算一套。 */
   const TOP = 3;
-  const top = items.slice(0, TOP);
-  const restCount = items.length - top.length;
-  const restMb = items.slice(TOP).reduce((sum, it)=>sum + it.mb, 0);
-  const pct = (mb)=> total>0 ? Math.round((mb/total)*100) : 0;
-  const rows = top.map((it, i)=>'<span class="vc-legend-item" title="'+escapeHtml(it.label+' · '+fmtMB(it.mb))+'">'
-    +'<i class="vc-legend-dot '+volColorClass(i+1)+'"></i>'
-    +'<span class="vc-legend-label">'+escapeHtml(it.label)+'</span>'
-    +'<span class="vc-legend-pct">'+pct(it.mb)+'%</span>'
-    +'</span>').join('');
-  const others = restCount>0
-    ? '<span class="vc-legend-item is-others" title="'+escapeHtml(t('chart.others')+' '+restCount+' · '+fmtMB(restMb))+'">'
-      +'<i class="vc-legend-dot is-others"></i>'
-      +'<span class="vc-legend-label">'+escapeHtml(t('chart.others'))+' '+restCount+'</span>'
-      +'<span class="vc-legend-pct">'+pct(restMb)+'%</span>'
-      +'</span>'
-    : '';
-  return '<div class="vc-legend">'+rows+others+'</div>';
+  const model = usageBarModel(items, { totalBytes: total, topN: TOP, minSegmentPct: 0 });
+  return usageLegendHtml(model, {
+    labelOf:(seg)=>(seg.kind === 'others'
+      ? t('chart.others') + ' ' + (seg.count || 0)
+      : seg.label),
+    sizeOf:(bytes)=>Math.round(Number(bytes) / (1024 * 1024) * 10) / 10 + ' MB',
+    colorOf:(seg)=>(seg.kind === 'others' ? 'is-others' : volColorClass(seg.colorIndex)),
+    className:'vc-legend',
+  });
 }
 function volChartHtml(nodes, fmt, mbMap, height){
   const { items, total } = volChartData(nodes, mbMap);
   if(!items.length) return '<div class="vol-chart is-empty" data-volchart="1"></div>';
   const heightStyle = Number(height) > 0 ? ' style="height:'+Math.round(height)+'px"' : '';
+  /* 分段统一来自 buildUsageBarModel()：极小项最小宽度兜底、舍入误差归末段都在模型里，
+     渲染层只读 seg.pct，不再自己算 it.mb/total（三处各算一套的历史根因）。 */
+  const barModel = usageBarModel(items, { totalBytes: total, minSegmentPct: 0.6 });
   if(fmt==='donut'){
     let offset = 25;
-    const arcs = items.map((it,i)=>{
-      const p = total ? it.mb/total*100 : 0;
-      const shown = Math.max(p, 0.6);
-      const arc = '<circle class="vc-arc '+volColorClass(i+1)+'" cx="21" cy="21" r="15.915" fill="none" stroke-width="7"'
-        +' stroke-dasharray="'+shown.toFixed(2)+' '+(100-shown).toFixed(2)+'" stroke-dashoffset="'+offset.toFixed(2)+'">'
-        +'<title>'+escapeHtml(it.label)+' · '+fmtMB(it.mb)+'</title></circle>';
-      offset -= shown;
+    const arcs = barModel.segments.map((seg)=>{
+      const arc = '<circle class="vc-arc '+volColorClass(seg.colorIndex)+'" cx="21" cy="21" r="15.915" fill="none" stroke-width="7"'
+        +' stroke-dasharray="'+seg.pct.toFixed(2)+' '+(100-seg.pct).toFixed(2)+'" stroke-dashoffset="'+offset.toFixed(2)+'">'
+        +'<title>'+escapeHtml(seg.label)+' · '+fmtMB(seg.bytes/(1024*1024))+'</title></circle>';
+      offset -= seg.pct;
       return arc;
     }).join('');
     return '<div class="vol-chart is-donut"'+heightStyle+' data-volchart="1"><svg class="vc-donut" viewBox="0 0 42 42" role="img">'+arcs+'</svg></div>'
       + volLegendHtml(items, total);
   }
-  const segs = items.map((it,i)=>{
-    const p = total ? it.mb/total*100 : 0;
-    return '<i class="vc-seg '+volColorClass(i+1)+'" style="flex-grow:'+p.toFixed(2)+'" title="'+escapeHtml(it.label)+' · '+fmtMB(it.mb)+'"></i>';
-  }).join('');
+  const segs = usageStackHtml(barModel, {
+    bare:true,
+    sizeOf:(bytes)=>fmtMB(Number(bytes)/(1024*1024)),
+    colorOf:(seg)=>volColorClass(seg.colorIndex),
+    labelOf:(seg)=>seg.label,
+  });
+  /* .vc-stack 是图表自己的容器（占满可用高度），段直接放进去；
+     段样式由 .usage-seg 提供，与 #si-bar 完全同源，不另写第二套。 */
   return '<div class="vol-chart is-bar"'+heightStyle+' data-volchart="1"><div class="vc-stack">'+segs+'</div></div>'
     + volLegendHtml(items, total);
 }
 function volColorMap(nodes, mbMap){
   const map = {};
-  volChartData(nodes, mbMap).items.forEach((it,i)=>{ map[it.id] = (i%VC_PALETTE_SIZE)+1; });
+  /* 调色板大小取 usage-bar.js 的唯一常量，不再各存一个 12。 */
+  volChartData(nodes, mbMap).items.forEach((it,i)=>{ map[it.id] = (i%USAGE_PALETTE_SIZE)+1; });
   return map;
 }
 
@@ -3838,6 +3901,40 @@ function downloadTextFile(name, text){
     setTimeout(()=>URL.revokeObjectURL(url),1000);
   } catch { toast(t('extmgr.exportFailed')); }
 }
+
+/**
+ * 扩展安装结果导出（**唯一实现**，安装页与报告页共用）。
+ *
+ * 历史缺陷（2026-12-08 红队）：两处各写一份，字段口径与文件名已经漂移——
+ * 安装页导出 `{generatedAt,total,ok,failed,results}`，报告页只有 `{generatedAt,results}`；
+ * 同一个「扩展安装报告」按钮在两张面板里导出的文件内容不一样。
+ *
+ * @param {Array<{status?:string,url?:string}>} results 服务端 extResults 快照
+ */
+const EXT_INSTALL_REPORT_FILE = 'extension-install-report.json';
+const EXT_INSTALL_FAILED_FILE = 'extension-install-failed.txt';
+
+/** 只导失败清单（每行一个 URL，便于直接贴进 issue）。 */
+function exportExtInstallFailed(results){
+  const failed=(Array.isArray(results)?results:[])
+    .filter((r)=>r && r.status==='failed')
+    .map((r)=>String(r.url||''))
+    .filter(Boolean);
+  downloadTextFile(EXT_INSTALL_FAILED_FILE, failed.join('\n'));
+}
+
+/** 导出完整报告：字段口径固定为 `{generatedAt,total,ok,failed,results}`。 */
+function exportExtInstallReport(results){
+  const list=Array.isArray(results)?results:[];
+  const report={
+    generatedAt:new Date().toISOString(),
+    total:list.length,
+    ok:list.filter((r)=>r && r.status==='ok').length,
+    failed:list.filter((r)=>r && r.status==='failed').length,
+    results:list,
+  };
+  downloadTextFile(EXT_INSTALL_REPORT_FILE, JSON.stringify(report,null,2));
+}
 function accountRowHtml(acc){
   const masked=maskAccounts([acc])[0];
   return '<div class="ext-entry acc-row is-ok">'
@@ -4175,17 +4272,10 @@ function renderExtInstall(body){
   });
   /* 安装日志不再单独维护：全部日志统一进全局日志视图（报告与失败链接仍为本页独有）。 */
   const openGlobalLog=()=>{ renderLog(); showPane('log'); };
-  const exportFailed=()=>{
-    const failed=(state.extResults||[]).filter((r)=>r.status==='failed').map((r)=>r.url);
-    downloadTextFile('extension-install-failed.txt', failed.join('\n'));
-  };
-  const exportReport=()=>{
-    const report={ generatedAt:new Date().toISOString(), total:(state.extResults||[]).length,
-      ok:(state.extResults||[]).filter((r)=>r.status==='ok').length,
-      failed:(state.extResults||[]).filter((r)=>r.status==='failed').length,
-      results:state.extResults||[] };
-    downloadTextFile('extension-install-report.json', JSON.stringify(report,null,2));
-  };
+  /* 导出实现唯一：模块级 exportExtInstallFailed / exportExtInstallReport 两个函数，
+     本页与报告页共用（曾各写一份，字段口径与文件名已经漂移过）。 */
+  const exportFailed=()=>exportExtInstallFailed(state.extResults);
+  const exportReport=()=>exportExtInstallReport(state.extResults);
   body.querySelector('#extmgr-open-log')?.addEventListener('click',openGlobalLog);
   body.querySelector('#extmgr-export-failed')?.addEventListener('click',exportFailed);
   body.querySelector('#extmgr-export-report')?.addEventListener('click',exportReport);
@@ -6069,8 +6159,8 @@ function renderExtReport(body){
       +'<button type="button" class="btn" id="extmgr-export-failed2">'+t('extmgr.exportFailed')+'</button>'
       +'<button type="button" class="btn" id="extmgr-export-report2">'+t('extmgr.exportReport')+'</button>'
     +'</div></div>';
-  const exportFailed=()=>downloadTextFile('extension-install-failed.txt', results.filter(r=>r.status==='failed').map(r=>r.url).join('\n'));
-  const exportReport=()=>downloadTextFile('extension-install-report.json', JSON.stringify({generatedAt:new Date().toISOString(),results},null,2));
+  const exportFailed=()=>exportExtInstallFailed(results);
+  const exportReport=()=>exportExtInstallReport(results);
   body.querySelector('#extmgr-open-log2')?.addEventListener('click',()=>{ renderLog(); showPane('log'); });
   body.querySelector('#extmgr-export-failed2')?.addEventListener('click',exportFailed);
   body.querySelector('#extmgr-export-report2')?.addEventListener('click',exportReport);
@@ -6433,7 +6523,7 @@ function taskActionsHtml(item){
  *  - 文档：已部署文档站对应页（URL 全部由 `docsPageUrl()` 动态拼，禁止硬编码）；
  *  - 日志：一键展开日志面板并按 correlationId 定位到那一条。
  *
- * @param {{helpTopic?:string, docSlug?:string, correlationId?:string, target?:string}} opts
+ * @param {{helpTopic?:string, docSlug?:string, correlationId?:string, target?:string, suggestLog?:boolean}} opts
  * @returns {string} 已转义的按钮组 HTML（无可用入口时返回空串）
  */
 function failureGuideHtml(opts = {}) {
@@ -6441,16 +6531,24 @@ function failureGuideHtml(opts = {}) {
   const slug = String(opts.docSlug || '').trim();
   const corr = String(opts.correlationId || '').trim();
   const target = String(opts.target || 'row').trim();
+  /* 「查看日志」是**故障**入口，默认给；教程提示这类非故障场景显式关掉
+     （2026-12-08 实机截图事故：教程提示挂着「查看日志」，把演练提示误导成程序崩溃）。 */
+  const suggestLog = opts.suggestLog !== false;
   const data = ' data-fguide-target="' + escapeHtml(target) + '"'
     + (corr ? ' data-fguide-corr="' + escapeHtml(corr) + '"' : '');
   const buttons = [];
   const helpLabel = tt('guide.help', 'log.help');
   const docsLabel = tt('guide.docs', 'header.docs');
   const logLabel = tt('guide.log', 'extmgr.openLog');
+  /* 按钮自己只显示极短文案（? / 文档 / 日志），完整含义放 title 与 aria：
+     390px 手机端三枚必须单行横排，长文案会折行（2026-12-08 实机截图事故）。 */
+  const helpShort = tt('guide.short.help', helpLabel);
+  const docsShort = tt('guide.short.docs', docsLabel);
+  const logShort = tt('guide.short.log', logLabel);
   if (topic) {
     buttons.push('<button type="button" class="fguide-btn" data-fguide="help" data-fguide-topic="'
       + escapeHtml(topic) + '"' + data + ' aria-label="' + escapeHtml(helpLabel) + '" title="'
-      + escapeHtml(helpLabel) + '">?</button>');
+      + escapeHtml(helpLabel) + '">' + escapeHtml(helpShort) + '</button>');
   }
   if (slug) {
     /* 先解析再决定是否出按钮：坐标/基址都取不到时（离线且无默认仓）
@@ -6458,11 +6556,17 @@ function failureGuideHtml(opts = {}) {
     const href = resolveGuideDocsUrl(slug);
     if (isSafeHttpUrl(href)) {
       buttons.push('<button type="button" class="fguide-btn" data-fguide="docs" data-fguide-slug="'
-        + escapeHtml(slug) + '"' + data + ' title="' + escapeHtml(docsLabel) + '">' + escapeHtml(docsLabel) + '</button>');
+        + escapeHtml(slug) + '"' + data + ' aria-label="' + escapeHtml(docsLabel) + '" title="'
+        + escapeHtml(docsLabel) + '">' + escapeHtml(docsShort) + '</button>');
     }
   }
-  buttons.push('<button type="button" class="fguide-btn" data-fguide="log"' + data
-    + ' title="' + escapeHtml(logLabel) + '">' + escapeHtml(logLabel) + '</button>');
+  if (suggestLog) {
+    buttons.push('<button type="button" class="fguide-btn" data-fguide="log"' + data
+      + ' aria-label="' + escapeHtml(logLabel) + '" title="' + escapeHtml(logLabel) + '">'
+      + escapeHtml(logShort) + '</button>');
+  }
+  /* 一个入口都没有时不留空壳容器（否则会出现一条只有边距的空框）。 */
+  if (!buttons.length) return '';
   return '<div class="fguide" role="group" aria-label="'
     + escapeHtml(tt('guide.title', 'log.help')) + '">' + buttons.join('') + '</div>';
 }
@@ -6509,7 +6613,13 @@ function taskErrorBoxHtml(item){
   if(!reason && !hint && !stage && !entry && !code) return '';
   /* 类名与 style.css 的 `.lqe-row / .lqe-k / .lqe-v / .lqe-hint` 逐字对齐：
      此前视图输出 `.lq-error-line/.lq-error-*`，CSS 里没有任何对应规则，失败详情完全没有排版。 */
-  const line=(key,cls,value)=>'<div class="lqe-row '+cls+'"><span class="lqe-k">'+escapeHtml(t(key))+'</span><b class="lqe-v">'+escapeHtml(value)+'</b></div>';
+  /* `line()` 内部第一件事就是 `t(key)`：调用处**必须传键**，不许先 tt() 翻成中文再传
+     （否则 t('错误码') 查不到键，每次重绘刷一条 missing key 告警——2026-12-08 实机 39 条）。
+     词典缺该键时由 `line()` 自己去 tt() 兜底，兜底也只翻译一次。 */
+  const line=(key,cls,value,fallbackKey)=>{
+    const label = hasKey(key) ? t(key) : tt(fallbackKey||key, key);
+    return '<div class="lqe-row '+cls+'"><span class="lqe-k">'+escapeHtml(label)+'</span><b class="lqe-v">'+escapeHtml(value)+'</b></div>';
+  };
   /* 「复制完整诊断」= 用户报障时要贴的那一份。字段顺序固定，便于他人按行读取；
      原始明细只在存在时追加，且已由 core 的 `scrubDetailKeys`/`redact` 处理过凭据键名。 */
   const diagText=[
@@ -6527,12 +6637,12 @@ function taskErrorBoxHtml(item){
   return '<div class="lq-error-box" data-lqerror="'+escapeHtml(code||'unknown')+'"'
       +(corr?' data-lqcorr="'+escapeHtml(corr)+'"':'')+'>'
     +(stage?line('taskq.failStage','lqe-stage',stage):'')
-    +(code?line(tt('taskq.failCode','taskq.failStage'),'lqe-code',code):'')
-    +(corr?line(tt('taskq.failCorrelationId','taskq.detail'),'lqe-corr',corr):'')
+    +(code?line('taskq.failCode','lqe-code',code,'taskq.failStage'):'')
+    +(corr?line('taskq.failCorrelationId','lqe-corr',corr,'taskq.detail'):'')
     +(reason||hint?line('taskq.failReason','lqe-reason',reason||t('taskq.failUnknown')):'')
     +(entry?line('taskq.failEntry','lqe-entry',entry):'')
     +(hint?line('taskq.failHint','lqe-hint',hint):'')
-    +(rawDetail?line(tt('taskq.failDetail','taskq.detail'),'lqe-detail',rawDetail):'')
+    +(rawDetail?line('taskq.failDetail','lqe-detail',rawDetail,'taskq.detail'):'')
     +'<div class="lqe-acts">'
       +'<button type="button" class="fguide-btn" data-lqcopy="'+escapeHtml(String(item.id||''))+'"'
         +' title="'+escapeHtml(copyLabel)+'">'+escapeHtml(copyLabel)+'</button>'
@@ -6960,7 +7070,19 @@ async function cloudSave() {
     /* 失败不静默（R-30）：演示态给专属原因，其他失败走通用文案。 */
     C.status = t(state.tutorialMode ? 'cloud.demoNoSave' : 'cloud.saveFailed');
     renderCloud();
-    if (state.tutorialMode) toast(t('cloud.demoNoSave'));
+    if (state.tutorialMode) {
+      /* 演示态不落盘是**正常的**，不是失败：走教程卡内联提示（浮层开着时）
+         或普通 toast（浮层已收起），绝不用 error 级红框，也不静默。
+         2026-12-08 红队：此前浮层开着时 toast 被互斥门吞掉，用户点保存零反馈。 */
+      const notice = {
+        level:'notice', suggestLog:false, kind:'demo',
+        msg: t('cloud.demoNoSave'),
+        hint: t('tutorial.guard.demoHint'),
+        helpTopic:'transfer', docSlug:'transfer',
+      };
+      if (tutorialOverlayOpen()) showTutorialInlineNotice(notice);
+      else toast(notice.msg);
+    }
     return;
   }
   if (C.provider === 'webdav') {
@@ -8090,45 +8212,87 @@ function buildDemoHostTree(){
  *  3. 可逆：退出教程时整份 state 快照还原。
  */
 /**
- * 教程演示模式下的只读动作白名单：这些入口在演示态照常透传，
- * 否则教程里点什么都弹提示，用户学不到任何操作。
- */
-const tutorialReadOnly = new Set([
-  'activity', 'onProgress', 'queuePause', 'queueResume', 'queueMove', 'queueRemove',
-  'pendingRemove', 'pendingClear', 'pendingDownload', 'pendingStash',
-  'openExtensionManifest', 'gotoImportZone', 'inspectPackage', 'storageInspector',
-  'restoreEligibility', 'settingsRead', 'onActivePackage', 'onTargetChange',
-  'openHelp', 'openLog', 'reportDownload', 'exportAssetList',
-]);
-
-/**
- * 动作的本地化名称：优先用动作表里登记过的任务类型名，
- * 兜底用本地化的「演示模式」短名（不暴露内部动作名给用户）。
+ * 动作的本地化名称：单一真源是 `tutorial-guard.js` 的标签表
+ * （`tutorial.act.*` → 动作全名），**不再回退成「教程演示模式」横幅短名**。
+ *
+ * 2026-12-08 实机截图事故：旧实现拿横幅短名兜底，于是同一个词在一条提示里
+ * 出现两三次，用户既看不出点了哪个操作，也读不出该怎么办。
+ *
  * @param {string} action
  * @returns {string}
  */
 function tutorialActionLabel(action){
-  const key='taskq.type.'+String(action||'');
-  return hasKey(key)?t(key):t('tutorial.modeBannerShort');
+  return tutorialActionName(action, { t, hasKey });
+}
+
+/**
+ * 教程浮层是否真的打开。
+ *
+ * **判据是 `.open` 类，不是 `hidden` 属性**（2026-12-08 关键修正）：
+ * `#st-pt-tutorial-overlay` 由 `style.css` 的 `#st-pt-tutorial-overlay.open{display:block}`
+ * 控制显隐，它从来没有 `hidden` 属性——写成 `!overlay.hidden` 会恒为 true，
+ * 把所有 toast 一起误杀。
+ *
+ * @returns {boolean}
+ */
+function tutorialOverlayOpen(){
+  const overlay = typeof document !== 'undefined' ? document.getElementById('st-pt-tutorial-overlay') : null;
+  return !!overlay && overlay.classList.contains('open');
+}
+
+/**
+ * 把教程守卫提示**内联**渲染进教程卡片里。
+ *
+ * 为什么不在顶部浮 #toast：教程浮层是全屏层（z-index 2147483000），
+ * 任何顶部 toast 都会压在这层之上或与它视觉叠压——2026-12-08 实机截图事故
+ * 正是「你想做什么？」弹窗上方又浮出一个双层边框提示。既然教程卡片就在屏幕中央，
+ * 把提示写在卡片里既不会叠压，也不会被遮罩挡住。
+ *
+ * @param {{level?:string,msg?:string,hint?:string,kind?:string}} notice
+ */
+function showTutorialInlineNotice(notice){
+  const host = typeof document !== 'undefined' ? document.getElementById('tutorial-notice') : null;
+  if (!host) return;
+  const msg = String(notice?.msg || '').trim();
+  const hint = String(notice?.hint || '').trim();
+  if (!msg && !hint) { hideTutorialInlineNotice(); return; }
+  host.innerHTML = (msg ? '<div class="tn-msg">' + escapeHtml(msg) + '</div>' : '')
+    + (hint ? '<div class="tn-hint">' + escapeHtml(hint) + '</div>' : '');
+  /* 只区分「演练」与「需要真实环境」两档：都不是故障，绝不套 error 等级。 */
+  host.dataset.tone = notice?.kind === TUTORIAL_KINDS.DEMO ? 'demo' : 'blocked';
+  host.hidden = false;
+}
+function hideTutorialInlineNotice(){
+  const host = typeof document !== 'undefined' ? document.getElementById('tutorial-notice') : null;
+  if (!host) return;
+  host.hidden = true;
+  host.innerHTML = '';
+  delete host.dataset.tone;
 }
 
 function demoTutorialActions(real){
   /* 演示模式守卫统一走声明式策略表（`tutorial-guard.js`）：
      旧实现对所有函数一律弹「教程演示模式：不会写入真实数据或宿主」，
      用户既不知道这一步在演练什么、也不知道怎么真正执行（2026-12-07 实机截图事故）。
-     现在按策略表区分只读/写操作，写操作给出「演练什么 + 点右上角退出教程」。 */
-  const demoOnly=(label)=>(notice)=>{
-    /* 提示出口优先富结构：原因 + 怎么办 + 三联引导。 */
-    if(typeof showRichToast==='function') showRichToast(notice);
-    else toast(notice.msg||t('toast.tutorialDemoOnly'));
+     现在按策略表区分只读/演练/需真实环境，提示分「继续演练」与「先退出教程」两档。 */
+  const demoOnly=()=>(notice)=>{
+    /* 出口唯一且互斥（2026-12-08 关键修正）：
+       教程浮层开着 → 提示写进卡片内联区，顶部 #toast 一律不亮（禁止叠压）；
+       浮层已收起（跳过教程但仍在演示态）→ 才走顶部富提示。 */
+    if(tutorialOverlayOpen()) showTutorialInlineNotice(notice);
+    else if(typeof showRichToast==='function') showRichToast(notice);
+    else toast(notice.msg||t('tutorial.guard.blockedMsg',{action:''}));
   };
   const notify=demoOnly();
   const wrap=wrapWithTutorialGuard(real,{
     t,
+    hasKey,
     notify,
     labelOf:(key)=>tutorialActionLabel(key),
     /* 只读入口透传：教程要能真的点着学，不能全拦截。 */
-    isReadOnly:(key)=>tutorialReadOnly.has(key),
+    isReadOnly:(key)=>TUTORIAL_READONLY_ACTIONS.has(key),
+    /* 未登记动作补表提示：只写技术日志，绝不打扰用户。 */
+    onUnknown:(key)=>{ try{ logger.debug?.('[tutorial] 未登记动作，请在 TUTORIAL_EXTRA_LABELS 补表: '+key); }catch{} },
   });
   /* 教程=不写真实数据的轻量模式（主人 2026-11-21 定性）：
      只读浏览入口透传静态数据；写操作一律由策略表拦截为富结构提示。 */
@@ -8186,6 +8350,10 @@ function setTutorialBanner(on){
 function tutorialWriteBlocked(){ return !!state.tutorialMode; }
 function enterTutorialMode(){
   if(state.tutorialMode) return;
+  /* 进入演示态的第一步就是清掉顶部提示：教程浮层马上会铺满全屏，
+     任何残留 toast 都会与它叠压（2026-12-08 实机截图事故）。 */
+  hideRichToast();
+  hideTutorialInlineNotice();
   tutorialStateSnapshot=cloneDemoState();
   tutorialActionsSnapshot=actions;
   tutorialPrefsSnapshot=cloneDemoValue(chartPrefs);
@@ -8371,6 +8539,10 @@ function hideTutorialOverlay(){
   state.tutorialOpen=false;
 }
 function openTutorial(){
+  /* 绝对互斥（2026-12-08）：浮层一开，先把任何已亮起的顶部 toast 收掉，
+     避免「你想做什么？」弹窗上用叠着一个双层边框提示（实机截图事故）。 */
+  hideRichToast();
+  hideTutorialInlineNotice();
   if(!state.tutorialMode) enterTutorialMode();
   state.tutorialOpen=true; state.tutorialStep=0; state.tutorialGoal=null;
   const overlay=document.getElementById('st-pt-tutorial-overlay');
@@ -9437,15 +9609,10 @@ function bind(){
      });
   }
   document.getElementById('log-close').addEventListener('click',backToWorkbench);
-  /* 日志页脚三件套（一次性绑定，不随重绘重复）：
-     ① 导出脱敏日志 → 走 logger 的脱敏导出（与「复制」同一通道，凭据不外泄）；
-     ② 社区渠道 / 推荐 Issue 入口 → 委托给 #log-feedback 容器（渠道是动态渲染的）；
-     ③ 定位提示条 → 清除关联 ID 过滤。 */
-  document.getElementById('log-export-redacted')?.addEventListener('click',()=>{
-    /* 明示「先导出脱敏日志再反馈」：导出的就是 `logger.exportText()`，
-       它硬走 `buildExportText(true)`（脱敏），与 `exportRaw()` 区分开。 */
-    exportLog();
-  });
+  /* 日志页脚（一次性绑定，不随重绘重复）：
+     ① 社区渠道 / 推荐 Issue 入口 → 委托给 #log-feedback 容器（渠道是动态渲染的）；
+     ② 定位提示条 → 清除关联 ID 过滤。
+     导出只有工具栏 `#log-export` 唯一入口（见下方绑定），页脚不再另设第二个导出按钮。 */
   const feedbackHost=document.getElementById('log-feedback');
   feedbackHost?.addEventListener('click',(e)=>{
     const issueBtn=e.target.closest('#log-feedback-issue');
@@ -9522,7 +9689,14 @@ function bind(){
   document.getElementById('tutorial-next').addEventListener('click',()=>{
     const steps=tutorialSteps();
     /* 教程走完不退出演示模式：只回到目标菜单，退出必须由用户关掉教程开关。 */
-    if(state.tutorialStep>=steps.length-1){ state.tutorialStep=0; state.tutorialGoal=null; renderTutorial(); toast(t('toast.tutorialDone')); }
+    if(state.tutorialStep>=steps.length-1){
+      state.tutorialStep=0; state.tutorialGoal=null; renderTutorial();
+      /* 「完成」= 教程走完了：先收起浮层再提示，否则提示会被互斥门吞掉（零反馈）；
+         演示态本身仍保留，用户可继续点着浏览（跳过 ≠ 退出，2026-11-21 裁定）。 */
+      hideRichToast();
+      hideTutorialOverlay();
+      toast(t('toast.tutorialDone'));
+    }
     else{ state.tutorialStep++; renderTutorial(); }
   });
   document.getElementById('tutorial-adv').addEventListener('click',()=>{

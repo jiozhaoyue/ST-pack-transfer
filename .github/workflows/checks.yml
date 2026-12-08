@@ -67,6 +67,14 @@ jobs:
       - name: Docs search index in sync
         run: node tooling/docs-search-index.mjs --check
 
+      # 渲染守卫（2026-12-08 红队）：构建产物里不得残留未解析 Markdown。
+      # 线上事故：kramdown 不认 GitHub 的 `> [!NOTE]`，曾把 `[!NOTE]` 原样展示给读者。
+      # 只判 `<article class="doc-body">` 正文、且先剥掉代码块，正常 HTML 不会误报。
+      - name: Docs render guard
+        run: |
+          npm run docs:build
+          node tooling/check-docs-render.mjs dist/docs
+
       - name: UI token guard
         run: npm run check:ui-tokens
 

@@ -1,6 +1,6 @@
 {
   "name": "st-pack-transfer",
-  "version": "0.7.0",
+  "version": "1.0.0",
   "description": "SillyTavern / Luker / PureTavern / TauriTavern 数据包转运工具",
   "type": "module",
   "license": "AGPL-3.0-or-later",
@@ -61,6 +61,9 @@
     "check:rule-paths": "node tooling/rules/run.mjs --only=rule-paths-resolve",
     "verify:all": "npm run verify:rules && npm test && npm run check:checkbox-centering",
     "docs:verify": "node tooling/docs-sync.mjs --verify",
+    "docs:build": "node tooling/build-docs-site.mjs && node tooling/check-docs-links.mjs dist/docs",
+    "check:docs-render": "node tooling/check-docs-render.mjs dist/docs",
+    "docs:shots-site": "node tooling/capture-docs-site-shots.cjs",
     "docs:update": "node tooling/docs-sync.mjs --update",
     "docs:kb": "node tooling/docs-kb-sync.mjs",
     "docs:search": "node tooling/docs-search-index.mjs",

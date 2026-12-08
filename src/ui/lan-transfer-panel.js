@@ -28,6 +28,11 @@ import {
   progressPercent,
   readSignalPayload,
   verifyTransfer,
+  /* 接收顺序守卫与会话隔离账本（#36 P1-2）。core 里早已实现并有单测，但生产代码 0 处消费
+     ⇒ 注释承诺的「q_done 早于末帧不得 finalize」「legacy 与 peer 不互相关 sink」在真机不存在。 */
+  createReceiveGuard,
+  createSessionRegistry,
+  RECV_SETTLE,
 } from '../core/lan-transfer.js';
 import { qr } from './qr.js';
 import { t } from '../i18n/index.js';
@@ -78,6 +83,15 @@ const ICE_RESTART_GRACE_MS = 4000;
 /* 半成品侧车元数据后缀：`.part` 文件名是身份哈希，不可逆，
    故另存 name+size 供「可复用半成品」清单展示与同包判定。 */
 const PARTIAL_META_SUFFIX = '.meta.json';
+
+/* 会话 key：legacy（单次取件码）与 peer（长连接队列）是两条**独立**通道，
+   同一页面可同时使用（同一时刻各自最多一个在途接收）。 */
+const LEGACY_SESSION_KEY = 'legacy';
+const PEER_SESSION_KEY = 'peer';
+/* 「q_done 已到、字节未齐」的最长等待（#36 P1-2）：超过即如实失败并删半成品。
+   取值依据：末帧通常在同一毫秒内到达（DataChannel 有序），这里留足写盘抖动余量；
+   再长只会让用户对着「接收中」干等（L1-MR-7 有界等待）。 */
+const RECV_SETTLE_WAIT_MS = 15_000;
 
 /** 排障日志：`localStorage.setItem('lan-debug','1')` 后刷新页面才输出。 */
 function dbg(...args) {
@@ -435,6 +449,31 @@ export function mountLanTransferPanel({ view, getSendTargets = null, onReceive =
   let incoming = null;
   let pendingOffer = null;
   let writeChain = Promise.resolve();
+  /* 本次接收的顺序守卫（#36 P1-2）：**按会话分开**。
+     为什么不能只有一份：legacy 与 peer 可同时使用，共用一份账本会让「peer 的字节」
+     记进 legacy 的期望里（两端都判溢出）。`null` 表示该会话当前没有在收任务。 */
+  const recvGuards = { [LEGACY_SESSION_KEY]: null, [PEER_SESSION_KEY]: null };
+  const getRecvGuard = (key) => recvGuards[key] || null;
+  const setRecvGuard = (key, guard) => { recvGuards[key] = guard; };
+  /** legacy 的守卫（本文件历史变量名，保持既有调用点可读）。 */
+  const legacyRecvGuard = () => getRecvGuard(LEGACY_SESSION_KEY);
+  const peerRecvGuard = () => getRecvGuard(PEER_SESSION_KEY);
+  /* q_done 已到但字节还没对齐时的待收尾登记（防止重复 q_done 起两条 finalize 流程）。
+     结构：`{ expectedBytes, expectedDigest, taskId }` */
+  let recvPendingDone = null;
+  /* 放行判定是否在途（避免每来一帧就并发起一条 settleReceiveIfReady）。 */
+  let recvSettleInflight = false;
+  /* 有界等待句柄：q_done 未对齐时启动，到点仍未到齐即如实失败。 */
+  let recvSettleTimer = null;
+  /* 会话隔离账本（#36 P1-2）：legacy 单次传输与 peer 长连接各自持有自己的 sink 与收尾动作，
+     任何一侧 closeSession 都不得误关另一侧仍在写的 sink。
+     key 固定为 `LEGACY_SESSION_KEY` / `PEER_SESSION_KEY`，closeAll 仅用于页面卸载。 */
+  const sessions = createSessionRegistry({
+    onClose: (key, sink) => {
+      try { void sink?.close?.(); } catch { /* 已关闭 */ }
+      dbg('session closed', key);
+    },
+  });
   let doneWaiter = null;
   let doneWaitTimer = null; // 等待对端确认的超时句柄，需在 settle 的各路径清理
   let cancelRequested = false;
@@ -494,26 +533,88 @@ export function mountLanTransferPanel({ view, getSendTargets = null, onReceive =
 
   const isActiveSend = () => sendState === 'waiting' || sendState === 'connecting' || sendState === 'sending';
 
-  function closeSession() {
-    if (expiryTimer) { clearTimeout(expiryTimer); expiryTimer = null; }
-    try { channel?.close(); } catch { /* 已关闭 */ }
-    try { pc?.close(); } catch { /* 已关闭 */ }
-    channel = null;
-    pc = null;
-    // 发送端可能正卡在「等待对端核对」：必须显式 settle，不能把 promise 留悬。
-    if (doneWaiter) {
-      const cb = doneWaiter;
-      doneWaiter = null;
-      if (doneWaitTimer) { clearTimeout(doneWaitTimer); doneWaitTimer = null; }
-      cb(false, t('lan.err.sessionClosed'));
+  /**
+   * 收尾**指定会话**（#36 P1-2）。
+   *
+   * 真实缺陷（HANDOFF §2.3 第 3 项）：legacy 与 peer 共用同一个 `incoming` / `recvBatcher`，
+   * 任一侧结束都调同一个 `closeSession()`，于是「peer 传输中粘贴 legacy 取件码」会把
+   * peer 正在写的 sink 一起关掉（用户看到「接收莫名其妙没了」）。
+   *
+   * 现在：连接级资源（pc / channel / expiryTimer / doneWaiter）只有 legacy 用，
+   * 按 key 分开收尾；接收侧（攒批器 / sink / 守卫）也只清该会话自己的那一份。
+   *
+   * @param {'legacy'|'peer'} [key='legacy'] 要收尾的会话；不传时按旧语义收尾 legacy。
+   */
+  function closeSession(key = LEGACY_SESSION_KEY) {
+    const session = String(key || LEGACY_SESSION_KEY);
+    if (session === LEGACY_SESSION_KEY) {
+      if (expiryTimer) { clearTimeout(expiryTimer); expiryTimer = null; }
+      try { channel?.close(); } catch { /* 已关闭 */ }
+      try { pc?.close(); } catch { /* 已关闭 */ }
+      channel = null;
+      pc = null;
+      // 发送端可能正卡在「等待对端核对」：必须显式 settle，不能把 promise 留悬。
+      if (doneWaiter) {
+        const cb = doneWaiter;
+        doneWaiter = null;
+        if (doneWaitTimer) { clearTimeout(doneWaitTimer); doneWaitTimer = null; }
+        cb(false, t('lan.err.sessionClosed'));
+      }
     }
-    // abort/失败/页隐藏：丢弃攒批 pending（尚未写盘的数据，校验必然失败，方向正确）。
-    // 已入链批任务自然完成或失败，由 failRecv/closeSession 既有路径收尾。
+    /* 注意：这里**不能**直接调用 stopPeerPing / cancelPeerPump。
+       它们是稍后才定义的函数声明（在「对等长运行时」区块里），本函数在挂载阶段
+       就会被 closeSession（例如 acceptOffer 第一行）执行到，此时 const 初始化尚未完成，
+       直接调用会命中 TDZ 并在真机抛 ReferenceError。peer 侧清理统一由
+       peerDisconnect（唯一持有 peerPc/peerDc/心跳/补漏定时器的入口）负责。 */
+    // 接收侧只清该会话登记的那一份：攒批器是**共享**的（两条通道复用同一写链），
+    // 因此只有在该会话确实收尾后才 reset（由 sessions.close 的回调统一关闭 sink）。
+    const entry = sessions.get(session);
+    const fileId = entry?.fileId ? String(entry.fileId) : '';
+    if (fileId) {
+      const wasIncoming = incoming && String(incoming.fileId) === fileId;
+      if (entry?.sink?.kind === 'opfs') partials.delete(fileId);
+      if (wasIncoming) incoming = null;
+      if (session === LEGACY_SESSION_KEY) { setRecvGuard(LEGACY_SESSION_KEY, null); recvPendingDone = null; }
+    }
+    /* 直接 close（**不要**先 detach）：detach 会把 entry.sink 置空，
+       随后 onClose 拿到的就是 null ⇒ sink 永远不会被关，文件句柄泄漏。
+       关闭动作由 registry 的 onClose 统一执行，这里只负责触发。 */
+    sessions.close(session);
+    // 只有**没有任何会话**还登记着资源时才丢弃 pending：否则会丢另一侧尚未写盘的数据。
+    if (sessions.size === 0) recvBatcher.reset();
+    // 让「某一侧收尾」不影响另一侧：writeChain 是共享串行链，此处**不重置**
+    // （重置会让另一侧已入链的写任务丢失完成回调）。
+  }
+
+  /** 页面卸载 / 用户主动断开全部：显式全局收尾（唯一允许 closeAll 的位置）。 */
+  function closeAllSessions() {
+    closeSession(LEGACY_SESSION_KEY);
+    closeSession(PEER_SESSION_KEY);
+    sessions.closeAll();
     recvBatcher.reset();
-    if (incoming?.sink) {
-      void incoming.sink.close();
-      if (incoming.sink.kind === 'opfs') partials.delete(incoming.fileId);
-    }
+    incoming = null;
+    setRecvGuard(LEGACY_SESSION_KEY, null);
+    setRecvGuard(PEER_SESSION_KEY, null);
+    recvPendingDone = null;
+    if (recvSettleTimer) { clearTimeout(recvSettleTimer); recvSettleTimer = null; }
+  }
+
+  /**
+   * peer 通道是否正在接收（#36 P1-2）。
+   * 判据取**账本 + 会话登记**两处：`incoming` 是共享变量，被 legacy 抢走后就不再可信。
+   */
+  function isPeerReceiving() {
+    const entry = sessions.get(PEER_SESSION_KEY);
+    if (entry && entry.fileId) return true;
+    const guard = peerRecvGuard();
+    return Boolean(guard && guard.getState().receivedBytes > 0 && !guard.isSettled());
+  }
+
+  /** legacy 是否正在收（同上，用于 peer 侧回 q_busy 的判定）。 */
+  function legacyReceiving() {
+    if (recvState === 'receiving' || recvState === 'connecting') return true;
+    const entry = sessions.get(LEGACY_SESSION_KEY);
+    return Boolean(entry && entry.fileId);
   }
 
   /**
@@ -878,6 +979,9 @@ export function mountLanTransferPanel({ view, getSendTargets = null, onReceive =
   function failRecv(message) {
     if (recvState === 'failed') return;
     recvState = 'failed';
+    // 失败即取消待收尾等待：否则定时器到点会对着已失败的任务再跑一次判死。
+    recvPendingDone = null;
+    if (recvSettleTimer) { clearTimeout(recvSettleTimer); recvSettleTimer = null; }
     try { machine.fail(message); } catch { /* 已终态 */ }
     const received = incoming?.sink?.bytes || 0;
     setRecv({
@@ -885,7 +989,9 @@ export function mountLanTransferPanel({ view, getSendTargets = null, onReceive =
       detail: message + (received ? ` · ${t('lan.detail.received', { size: formatBytes(received) })}` : ''),
       pct: 0, busy: false, done: false,
     });
-    closeSession();
+    /* 只收尾 legacy（#36 P1-2）：failRecv 属于 legacy 接收路径，
+       旧实现无条件 closeSession() 会把 peer 正在写的 sink 一起关掉。 */
+    closeSession(LEGACY_SESSION_KEY);
     log('ERROR', t('lan.log.recvFailed', { msg: message }));
   }
 
@@ -895,6 +1001,32 @@ export function mountLanTransferPanel({ view, getSendTargets = null, onReceive =
     await writeChain;
     const sink = current.sink || await current.sinkReady;
     if (!sink) { failRecv(t('lan.err.sinkUnavailable')); return; }
+    /* 落盘字节必须与 q_done 声明一致才允许收尾（#36 P1-2）。
+       这是**最后一道同步闸门**：即使调用方忘了先过 guard，也不会 finalize 一个短包。
+       缺失时不当失败处理 —— 末帧可能仍在攒批器/写链里，转「等待」由 recheck 放行。 */
+    const declared = Number(expectedBytes) || 0;
+    if (declared > 0) {
+      if (sink.bytes > declared) {
+        // 多于声明：包体异常（对端重发 / 身份错配）。删半成品并明确失败，绝不入库。
+        try { channel?.send(JSON.stringify({ t: 'err', message: t('lan.err.verifyFailed', { msg: 'overflow' }) })); } catch { /* 通道已断 */ }
+        partials.delete(current.fileId);
+        void discardPartial(current.fileId);
+        failRecv(t('lan.err.verifyFailed', { msg: `received ${sink.bytes} > declared ${declared}` }));
+        return;
+      }
+      if (sink.bytes < declared) {
+        /* 短包：**不得 finalize**。登记待收尾并等待末帧；末帧到达时由
+           settleReceiveIfReady() 再次判定。超时仍未到齐 ⇒ 走 failRecv（方向安全）。 */
+        recvPendingDone = {
+          expectedBytes: declared,
+          expectedDigest: String(expectedDigest || ''),
+          taskId: String(current.fileId || ''),
+        };
+        armRecvSettleDeadline();
+        dbg('recv pending done: bytes not aligned', { received: sink.bytes, declared });
+        return;
+      }
+    }
     let blob = null;
     try {
       blob = await sink.finalize();
@@ -937,7 +1069,10 @@ export function mountLanTransferPanel({ view, getSendTargets = null, onReceive =
     });
     incoming = null;
     pendingOffer = null;
-    closeSession();
+    setRecvGuard(LEGACY_SESSION_KEY, null);
+    recvPendingDone = null;
+    if (recvSettleTimer) { clearTimeout(recvSettleTimer); recvSettleTimer = null; }
+    closeSession(LEGACY_SESSION_KEY);
 
     try {
       if (typeof onReceive === 'function') await onReceive(blob, current.name);
@@ -950,6 +1085,71 @@ export function mountLanTransferPanel({ view, getSendTargets = null, onReceive =
       setRecv({ phase: t('lan.phase.storeFailed'), detail: err.message, busy: false });
       log('ERROR', t('lan.log.storeFailed', { msg: err.message }));
     }
+  }
+
+  /**
+   * 末帧晚于 `q_done` 到达时的放行点（#36 P1-2）。
+   *
+   * `createReceiveGuard.onDone()` 在字节未对齐时返回 `INCOMPLETE` 且**不 settle**；
+   * 末帧随后到达，必须由接线层再判一次，否则这次传输永远停在「等待」。
+   *
+   * 两个关键细节（否则会退化成死等）：
+   * 1. 先 `recvBatcher.flush()` 把仍在 pending 里的末帧入链，再 `await writeChain`；
+   *    判定用 **sink 已落盘字节**而不是账本到达字节 —— 账本先于写盘，光看它会
+   *    finalize 一个还没写完的 sink。
+   * 2. 有界等待：`RECV_SETTLE_WAIT_MS` 内字节仍未到齐 ⇒ 明确失败并删半成品，
+   *    绝不让 UI 停在「接收中」等一个永不到来的帧（L1-MR-7）。
+   *
+   * @returns {Promise<void>}
+   */
+  async function settleReceiveIfReady() {
+    if (!recvPendingDone || recvSettleInflight) return;
+    recvSettleInflight = true;
+    try {
+      recvBatcher.flush();
+      /* 只等写链本身（它必然 settle：每批都有 catch）。**不要**在这里再套一层
+         setTimeout 竞速 —— 每来一帧都会新建一个 15s 定时器，慢链路上会堆成雪崩。
+         用户可见的上限由 armRecvSettleDeadline 的单个定时器负责。 */
+      await writeChain;
+      if (!recvPendingDone) return;
+      const pending = recvPendingDone;
+      const current = incoming;
+      const sink = current ? (current.sink || await current.sinkReady) : null;
+      const written = Number(sink?.bytes) || 0;
+      if (written > pending.expectedBytes) {
+        recvPendingDone = null;
+        failRecv(t('lan.err.verifyFailed', { msg: `received ${written} > declared ${pending.expectedBytes}` }));
+        return;
+      }
+      if (written < pending.expectedBytes) {
+        // 还没到齐：下一个数据帧到达时会再次进入；兜底由 armRecvSettleDeadline 收口。
+        return;
+      }
+      recvPendingDone = null;
+      await finishReceive(pending.expectedBytes, pending.expectedDigest);
+    } catch (err) {
+      failRecv(err?.message || String(err));
+    } finally {
+      recvSettleInflight = false;
+    }
+  }
+
+  /**
+   * 给「q_done 已到、字节未齐」的等待装上硬上限（L1-MR-7）。
+   * 超时仍未到齐 ⇒ 如实失败并删半成品，绝不当成功。
+   */
+  function armRecvSettleDeadline() {
+    if (recvSettleTimer) clearTimeout(recvSettleTimer);
+    recvSettleTimer = setTimeout(() => {
+      recvSettleTimer = null;
+      if (!recvPendingDone) return;
+      const pending = recvPendingDone;
+      recvPendingDone = null;
+      const fileId = incoming?.fileId;
+      if (fileId) { partials.delete(fileId); void discardPartial(fileId); }
+      failRecv(t('lan.err.verifyTimeout'));
+      dbg('recv settle timeout', pending);
+    }, RECV_SETTLE_WAIT_MS);
   }
 
   const handleReceiverControl = (text, dc) => {
@@ -975,6 +1175,17 @@ export function mountLanTransferPanel({ view, getSendTargets = null, onReceive =
       recvBatcher.reset(); // 新文件开始：清掉旧残留 pending，批计时器一并复位
       writeChain = Promise.resolve();
       incoming = entry;
+      /* 新的一次接收 ⇒ 换一个新账本（#36 P1-2）。旧账本的计数绝不能带到新文件上，
+         否则第一个数据帧就会被判「溢出」。 */
+      setRecvGuard(LEGACY_SESSION_KEY, createReceiveGuard({ taskId: String(fileId) }));
+      recvPendingDone = null;
+      // 会话隔离：把本次接收的 sink 归属登记到 legacy，peer 一侧无法误关它。
+      // 注意 sink 此刻还是 null（sinkReady 之后才有），所以下面 sinkReady 完成时**回填**。
+      sessions.set(LEGACY_SESSION_KEY, {
+        fileId: String(fileId),
+        sink: null,
+        sinkReady: null,
+      });
       dbg('recv meta', { size, fileId, digest: Boolean(entry.digest) });
       setRecv({ phase: t('lan.phase.receiving'), pct: 0, detail: `${formatBytes(0)} / ${formatBytes(size)}`, busy: true, done: false });
       const existing = partials.get(fileId);
@@ -983,6 +1194,11 @@ export function mountLanTransferPanel({ view, getSendTargets = null, onReceive =
       entry.sinkReady = (async () => {
         entry.sink = existing || (await opfsSink(fileId)) || memorySink();
         partials.set(fileId, entry.sink);
+        /* 回填会话登记里的 sink（#36 P1-2）：登记发生在 sink 存在之前，
+           不回填的话 closeSession 的 onClose 拿到 null，sink 永远不会被关。
+           同时校验 fileId：期间用户可能已经换了这一轮的接收对象。 */
+        const registered = sessions.get(LEGACY_SESSION_KEY);
+        if (registered && String(registered.fileId) === String(fileId)) registered.sink = entry.sink;
         dbg('recv sink', entry.sink.kind, entry.sink.bytes);
         setRecv({
           phase: entry.sink.bytes > 0 ? t('lan.phase.resuming') : t('lan.phase.receiving'),
@@ -1001,6 +1217,32 @@ export function mountLanTransferPanel({ view, getSendTargets = null, onReceive =
       // 先同步 flush 最后一批（不满批的数据此刻入链），再等整条写链走完才 finalize/校验——
       // 保证 done 前所有字节都已落写，不会校验到残缺内容。
       recvBatcher.flush();
+      /* 顺序判决走 core 的 createReceiveGuard（#36 P1-2）：
+         · 字节已对齐 ⇒ COMPLETE，可以收尾；
+         · q_done 早于末帧 ⇒ INCOMPLETE，**不得 finalize**，登记待收尾等末帧；
+         · 多于声明 ⇒ OVERFLOW，明确失败。
+         旧实现在这里直接 `writeChain.then(finishReceive)`，等于无条件收尾。 */
+      const verdict = legacyRecvGuard()
+        ? legacyRecvGuard().onDone({ bytes: expected, digest: msg.digest || incoming.digest })
+        : { state: RECV_SETTLE.COMPLETE, canFinalize: true };
+      if (verdict.state === RECV_SETTLE.INCOMPLETE) {
+        recvPendingDone = {
+          expectedBytes: expected,
+          expectedDigest: msg.digest || incoming.digest || '',
+          taskId: String(incoming.fileId || ''),
+        };
+        armRecvSettleDeadline();
+        dbg('recv done early: waiting for final frames', verdict.missingBytes);
+        // 末帧可能已在攒批器里（未满批）：立刻 flush 并再判一次，不要在慢链路上干等 8ms。
+        void settleReceiveIfReady();
+        return;
+      }
+      if (verdict.state === RECV_SETTLE.OVERFLOW) {
+        partials.delete(incoming.fileId);
+        void discardPartial(incoming.fileId);
+        failRecv(t('lan.err.verifyFailed', { msg: 'overflow' }));
+        return;
+      }
       writeChain.then(() => finishReceive(expected, msg.digest || incoming.digest))
         .catch((err) => failRecv(err.message));
       return;
@@ -1022,23 +1264,40 @@ export function mountLanTransferPanel({ view, getSendTargets = null, onReceive =
       const chunk = event.data instanceof ArrayBuffer
         ? new Uint8Array(event.data)
         : new Uint8Array(event.data?.buffer || event.data || []);
+      /* 每个数据帧先记账（#36 P1-2）：账本按**到达字节**累计，finalize 前用它对齐
+         q_done 声明的总量。放在 push 之前，保证「末帧到达」这一事实先于任何异步写盘被记录。 */
+      legacyRecvGuard()?.onChunk(chunk.byteLength);
       // 攒批入口（设计二 3.1）：块进 pending，凑满 1 MiB 或 30ms 到点由 onFlush 挂上写链——
       // write 调用 ÷16、链上任务数 = 批数，内存上界 = pending(≤1 MiB+1 块) + 在飞批 ≤2。
       recvBatcher.push(chunk);
+      /* q_done 早于末帧的竞态：末帧此刻才到 ⇒ 写链跑完后必须再判一次，
+         否则这条传输会永远停在「已等待」而没有任何人放行。 */
+      if (recvPendingDone) {
+        recvBatcher.flush();
+        writeChain.then(() => settleReceiveIfReady()).catch((err) => failRecv(err?.message || String(err)));
+      }
     };
   }
 
   async function acceptOffer(code) {
     if (!directOrExplain()) return;
+    /* 跨模式互斥（#36 P1-2 旁证）：`lanMode` 旧实现只赋值、全仓零读取 ⇒ 模式开关是死控件。
+       现在 legacy 入口在**对等模式仍有在途接收**时直接拒绝：否则 legacy 会把共享的
+       `incoming` 置空、把 peer 正在写的会话打断（用户看到「接收莫名其妙没了」）。
+       文案复用既有的 receivingBusy（语义正是「正在接收，请先放弃当前任务」），不新增 i18n 键。 */
     if (recvState === 'connecting' || recvState === 'receiving') { toast(t('lan.toast.receivingBusy')); return; }
+    if (lanMode !== 'legacy' && isPeerReceiving()) { toast(t('lan.toast.receivingBusy')); return; }
     const text = String(code || '').trim();
     if (!text) { toast(t('lan.toast.pasteCode')); return; }
 
-    closeSession();
+    closeSession(LEGACY_SESSION_KEY);
     machine = createTransferMachine();
     recvState = 'connecting';
     incoming = null;
     pendingOffer = null;
+    setRecvGuard(LEGACY_SESSION_KEY, null);
+    recvPendingDone = null;
+    if (recvSettleTimer) { clearTimeout(recvSettleTimer); recvSettleTimer = null; }
     setRecv({ offer: text, code: '', phase: t('lan.phase.parsingCode'), detail: '', pct: 0, busy: true, done: false });
 
     let payload = null;
@@ -1095,9 +1354,12 @@ export function mountLanTransferPanel({ view, getSendTargets = null, onReceive =
 
   async function abandon() {
     const fileId = incoming?.fileId || pendingOffer?.fileId;
-    closeSession();
+    closeSession(LEGACY_SESSION_KEY);
     incoming = null;
     pendingOffer = null;
+    setRecvGuard(LEGACY_SESSION_KEY, null);
+    recvPendingDone = null;
+    if (recvSettleTimer) { clearTimeout(recvSettleTimer); recvSettleTimer = null; }
     recvState = 'idle';
     if (fileId) {
       partials.delete(fileId);
@@ -1218,6 +1480,8 @@ export function mountLanTransferPanel({ view, getSendTargets = null, onReceive =
            进度与落盘错位（与 startReceive 守卫要防的是同一类问题）。 */
         if (!incoming) { dbg('peer chunk dropped: no incoming', event.data.byteLength); return; }
         const chunk = new Uint8Array(event.data);
+        // peer 独立账本记账（#36 P1-2）：不能记到 legacy 的账本上，否则两边字节互相污染。
+        peerRecvGuard()?.onChunk(chunk.byteLength);
         recvBatcher.push(chunk);
         peerManager.advanceReceive(chunk.byteLength);
         syncPeerUi();
@@ -1249,11 +1513,22 @@ export function mountLanTransferPanel({ view, getSendTargets = null, onReceive =
           syncPeerUi();
           return;
         }
+        /* 跨通道互斥（#36 P1-2）：legacy 正在收同一个包时，peer 也来抢同一份字节流。
+           攒批器是共享的 ⇒ 两边的块会被拼进同一个 sink（包体错乱）。此时回 q_busy，
+           让对端稍后重排；本端不动 legacy 的 in-flight 状态。 */
+        if (legacyReceiving()) {
+          try { dc.send(JSON.stringify({ t: 'q_busy', taskId: msg.taskId, active: 'legacy' })); } catch { /* 通道已断 */ }
+          peerManager.finishReceive(false, t('lan.toast.receivingBusy'));
+          log('WARN', t('lan.log.recvBusy', { name: task.name, active: 'legacy' }));
+          syncPeerUi();
+          return;
+        }
         log('INFO', t('lan.log.recvStart', { name: task.name, size: formatBytes(task.size) }));
         const fileId = String(msg.fileId || msg.taskId);
         /* 同 taskId 重发元数据（幂等）：core 返回的是**进行中的原任务**。
            此时绝不能重建 incoming / 重开 sink——那会把已写入的字节截断或错位。
-           只需重发一次 q_ready，让对端拿到当前起点。 */
+           只需重发一次 q_ready，让对端拿到当前起点。
+           ⚠ 这条判定必须在任何 reset 之前：否则重发的 q_meta 会把在途 pending 丢掉。 */
         if (incoming && String(incoming.fileId) === fileId) {
           const resumeFromNow = Number(peerManager.getState().currentReceiving?.receivedBytes) || 0;
           try { dc.send(JSON.stringify({ t: 'q_ready', taskId: msg.taskId, resumeFrom: resumeFromNow })); } catch { /* 通道已断 */ }
@@ -1261,6 +1536,10 @@ export function mountLanTransferPanel({ view, getSendTargets = null, onReceive =
           syncPeerUi();
           return;
         }
+        /* 新的一次 peer 接收：清掉攒批器里的旧残留，绝不让上一包的尾块拼进新包。
+           只 reset 攒批器，**不重置** writeChain（它必然已 settle；重置反而会丢掉
+           旧任务最后一批的完成回调）。 */
+        recvBatcher.reset();
         /* 续传协商：只有当对端声明的是**同一个稳定 fileId**、且 .part 未超出声明体积时，
            才复用已有字节。否则一律 0 起点 + 截断重写——绝不允许「旧 100MB + 新整包」翻倍。
            注意：incoming 必须**同步**赋值，续传判定放在 sinkReady 里异步做；
@@ -1312,6 +1591,18 @@ export function mountLanTransferPanel({ view, getSendTargets = null, onReceive =
           toast(m);
         });
         incoming = entry;
+        /* peer 侧独立账本（#36 P1-2）：与 legacy 分开计数，互不污染。
+           先建账本再赋值 incoming —— 数据帧可能在同一个事件循环里紧接着到达。 */
+        setRecvGuard(PEER_SESSION_KEY, createReceiveGuard({ taskId: String(fileId) }));
+        // 会话隔离：peer 的 sink 归属 peer，legacy 收尾时无法误关它。
+        sessions.set(PEER_SESSION_KEY, { fileId: String(fileId), sink: null, sinkReady: entry.sinkReady });
+        void (async () => {
+          try {
+            const sink = await entry.sinkReady;
+            const registered = sessions.get(PEER_SESSION_KEY);
+            if (registered && registered.fileId === String(fileId)) registered.sink = sink;
+          } catch { /* sink 失败由 entry.sinkReady.catch 分支统一处理 */ }
+        })();
         // 侧车元数据：让「可复用半成品」清单能显示人看得懂的 name+size。
         void writePartialMeta(fileId, { name: task.name, size: task.size, taskId: msg.taskId });
         syncPeerUi();
@@ -1330,6 +1621,35 @@ export function mountLanTransferPanel({ view, getSendTargets = null, onReceive =
         try {
           recvBatcher.flush();
           await writeChain;
+          /* 顺序判决（#36 P1-2）：peer 侧此前同样是无条件 finalize。
+             现在先用 core 的守卫判定「账本字节 === q_done 声明」：
+             · INCOMPLETE（q_done 早于末帧）⇒ **绝不 finalize**，明确回 q_err 并本地失败
+               （peer 是长连接，没有「等末帧」的第二次机会时不能把半成品当成品；
+               若末帧真的还在途，它会在 finalize 之前把写入补完 —— 但账本已不等，
+               继续等只会让两端都停在半路，故按失败处理并让对端重发该包）；
+             · OVERFLOW ⇒ 明确失败，绝不入库。 */
+          if (current && peerRecvGuard()) {
+            const guardVerdict = peerRecvGuard().onDone({
+              bytes: Number(msg.bytes) || Number(current.size) || 0,
+              digest: String(msg.digest || current.digest || ''),
+            });
+            if (guardVerdict.state !== RECV_SETTLE.COMPLETE) {
+              const reason = t('lan.err.verifyFailed', {
+                msg: `${guardVerdict.state} (${guardVerdict.receivedBytes}/${guardVerdict.expectedBytes})`,
+              });
+              try { dc.send(JSON.stringify({ t: 'q_err', taskId, code: 'incomplete', message: reason })); } catch { /* 通道已断 */ }
+              peerManager.finishReceive(false, reason);
+              partials.delete(current.fileId);
+              void discardPartial(current.fileId);
+              incoming = null;
+              sessions.detach(PEER_SESSION_KEY);
+              sessions.close(PEER_SESSION_KEY);
+              syncPeerUi();
+              log('ERROR', t('lan.log.recvVerifyFailed', { name: current.name, msg: reason }));
+              toast(reason);
+              return;
+            }
+          }
           if (current) {
             const sink = current.sink || await current.sinkReady;
             const blob = await sink.finalize();
@@ -1390,6 +1710,10 @@ export function mountLanTransferPanel({ view, getSendTargets = null, onReceive =
             // 入库成功后清半成品与侧车（失败时上面的分支已清）。
             partials.delete(current.fileId);
             void discardPartial(current.fileId);
+            // 收尾后清掉 peer 会话登记与账本：否则下一次 q_meta 会带着上一包的字节数。
+            setRecvGuard(PEER_SESSION_KEY, null);
+            sessions.detach(PEER_SESSION_KEY);
+            sessions.close(PEER_SESSION_KEY);
             incoming = null;
             syncPeerUi();
             const digestLabel = verifyMode === 'over-limit' ? t('lan.detail.digestSkippedOverLimit')
@@ -1852,15 +2176,39 @@ export function mountLanTransferPanel({ view, getSendTargets = null, onReceive =
   }
 
   const onPageHide = () => {
-    closeSession();
+    /* 页面卸载是**唯一**允许全局收尾的时刻（#36 P1-2）：
+       两条通道的 sink 都要关，不能像旧实现那样只关 legacy 那一份。 */
+    closeAllSessions();
     peerDisconnect();
   };
   if (typeof window !== 'undefined') window.addEventListener('pagehide', onPageHide);
 
+  /**
+   * 模式切换（#36 P1-2 旁证）：旧实现 `setMode: (m) => { lanMode = m; }` 只赋值、
+   * 全仓零读取 ⇒ 是死控件。现在它是一个**真门禁**：
+   * - 切到 `legacy`：显式收尾 peer 通道的**接收会话**，避免用户以为「已经切走了」
+   *   而 peer 仍在后台往同一个攒批器写盘（两条链共用攒批器时尤其容易错位）；
+   * - 切到 `peer`：同理收尾 legacy 的接收会话。
+   * 发送侧与连接级资源不在此处强杀（用户可能只想切视图），接收侧不跨模式污染即可。
+   * @param {'legacy'|'peer'} mode
+   */
+  function setMode(mode) {
+    const next = mode === 'legacy' ? 'legacy' : 'peer';
+    if (next === lanMode) return;
+    lanMode = next;
+    /* 关闭动作**延后一拍**：closeSession 内部会用到 peer 侧的清理函数,
+       而 setMode 可能在「对等运行时区块」初始化之前被 view 调用到（模块加载即绑定）。
+       用 queueMicrotask 延后，既不改语义（仍是立刻收尾），也彻底避开 TDZ。 */
+    const stale = next === 'legacy' ? PEER_SESSION_KEY : LEGACY_SESSION_KEY;
+    queueMicrotask(() => { try { closeSession(stale); } catch { /* 会话未建立 */ } });
+    dbg('lan mode switched', next);
+  }
+
+  /** 卸载：摘掉页面监听并做一次全局收尾（两条通道都关）。 */
   function destroy() {
     if (typeof window !== 'undefined') window.removeEventListener('pagehide', onPageHide);
     cancelPeerPump();
-    closeSession();
+    closeAllSessions();
     peerDisconnect();
   }
 
@@ -1869,6 +2217,6 @@ export function mountLanTransferPanel({ view, getSendTargets = null, onReceive =
 
   return {
     generate, applyAnswer, acceptOffer, retry, cancel, abandon, destroy,
-    peerGenerate, peerConnect, peerDisconnect, peerSend, setMode: (m) => { lanMode = m; },
+    peerGenerate, peerConnect, peerDisconnect, peerSend, setMode,
   };
 }

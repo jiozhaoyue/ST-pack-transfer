@@ -13,6 +13,23 @@
 
 const FALLBACK_RELEASES = [
   {
+    version: '1.0.0',
+    date: '2026-12-08',
+    title: '1.0 正式版：同构去重收口、LAN 接收契约真接线、凭据脱敏补齐、弱 ETag 续传修复、教程浮层互斥',
+    notes: [
+      '同构去重收口：超时竞速唯一真源收敛到 core/async-utils，src/ui 三处独立实现全部改为委托，对外超时契约不变。',
+      'LAN 接收契约真接线：createReceiveGuard / createSessionRegistry 从「仅测试覆盖」变为生产消费，字节未对齐绝不 finalize。',
+      '凭据脱敏补齐 AWS SigV4：X-Amz-Signature、X-Amz-Security-Token、aws_secret_access_key 等在查询串/JSON/camelCase 各形态均被擦除。',
+      '弱 ETag 续传修复：ETag 改从旧清单取并双侧归一，修复后第二次上传零上传，存量脏 ETag 可识别。',
+      '教程浮层互斥修复：Esc 关不掉的阻断级缺陷消除，关闭依据从 hidden 属性改为 open 类。',
+      '任务状态机契约落定：终态退休旧记录、generation 代次隔离，暂停续跑保留断点不再产生幽灵记录。',
+      '占用条与调色板单一真源：usage-bar.js 为唯一实现，三处面板与扩展管理共用同一模型。',
+      '39 条缺失文案键补齐，中英双语零缺键；390px 三联按钮不折行、不再裁切。',
+      '扩展安装报告导出统一为唯一实现，字段口径固定为 generatedAt/total/ok/failed/results。',
+      '全量单测 2457 passed / 0 failed；五道静态守卫全绿；文档站 32 页零死链。',
+    ],
+  },
+  {
     version: '0.7.0',
     date: '2026-11-22',
     title: '回传严格拦截与单选、分卷识别修复、恢复门禁下沉、离线入口澄清与质量加固',

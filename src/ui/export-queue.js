@@ -15,9 +15,11 @@ import { ORIGINS } from '../storage/db.js';
 import { mirrorArtifact } from '../storage/authority-store.js';
 import { escapeHtml, trustedStaticMarkup } from './escape.js';
 import { t } from '../i18n/index.js';
-
 /* 体积格式化唯一真源在 `src/core/format-model.js`：本文件只重导出，不再保留第二份实现。
-   历史调用方按名 `formatBytes` 使用，行为与旧实现一致（二进制单位），零改动。 */
+   历史调用方按名 `formatBytes` 使用，行为与旧实现一致（二进制单位），零改动。
+   ⚠️ 重导出行**不创建局部绑定**（ESM 语义）：本文件内部要用它，必须另有 import，
+   否则渲染待导出区时抛 `ReferenceError: formatBytes is not defined`（2026-12-08 实机抓出）。 */
+import { formatBytes } from '../core/format-model.js';
 export { formatBytes } from '../core/format-model.js';
 
 export function triggerBlobDownload(blob, name) {

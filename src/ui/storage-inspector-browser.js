@@ -7,6 +7,8 @@
  * 绝不抛出、绝不伪造数字。
  */
 
+import { withTimeoutValue as coreWithTimeoutValue } from '../core/async-utils.js';
+
 const ROOT = Object.freeze({ labelKey: 'si.root', path: [] });
 const OPEN_TIMEOUT_MS = 3000;
 
@@ -18,22 +20,23 @@ function readGlobal(name) {
   }
 }
 
-/** 有界等待：浏览器 API 可能永不 settle（例如被阻塞的 IndexedDB open）。 */
+/**
+ * 有界等待（带兜底值）：浏览器 API 可能永不 settle（例如被阻塞的 IndexedDB open）。
+ *
+ * ## 去重归一（2026-12-08，#36 P1-1）
+ *
+ * 本文件曾自带一份「setTimeout + resolve(fallback)」实现，与
+ * `src/core/async-utils.js` 的 `withTimeoutValue` 语义完全相同却各写一遍。
+ * 现在超时机制只在 core 实现一次；本模块**不吞异常分类** —— core 的
+ * `withTimeoutValue` 对超时与失败都返回 fallback，正是这里既有的对外契约
+ * （读不到就显示未提供，绝不伪造数字，G-34）。
+ *
+ * @param {Promise<any>} promise
+ * @param {number} ms
+ * @param {any} fallback
+ */
 function withTimeout(promise, ms, fallback) {
-  return new Promise((resolve) => {
-    let done = false;
-    const finish = (value) => {
-      if (done) return;
-      done = true;
-      clearTimeout(timer);
-      resolve(value);
-    };
-    const timer = setTimeout(() => finish(fallback), ms);
-    Promise.resolve(promise).then(
-      (value) => finish(value),
-      () => finish(fallback),
-    );
-  });
+  return coreWithTimeoutValue(promise, ms, fallback);
 }
 
 function storageUsage(storage) {
@@ -124,20 +127,15 @@ export function createBrowserStorageProvider(deps = {}) {
   }
 
   function openDatabase(name) {
-    return new Promise((resolve) => {
-      let done = false;
-      const finish = (db) => {
-        if (done) return;
-        done = true;
-        clearTimeout(timer);
-        resolve(db);
-      };
-      const timer = setTimeout(() => finish(null), OPEN_TIMEOUT_MS);
+    /* 超时归一到 core（#36 P1-1）：旧实现自带 setTimeout，且 finish() 里 clearTimeout(timer)
+       引用的是常量声明前的 TDZ 变量（首帧即抛），同时 open 阻塞时请求永不释放。
+       这里改成「请求 Promise + withTimeoutValue」：超时/失败都返回 null（既有对外契约）。 */
+    const request = new Promise((resolve) => {
       try {
         const req = idb.open(String(name));
-        req.onsuccess = () => finish(req.result);
-        req.onerror = () => finish(null);
-        req.onblocked = () => finish(null);
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => resolve(null);
+        req.onblocked = () => resolve(null);
         // 不升级：vendor 库若缺失结构，直接放弃这一行，不写用户数据。
         req.onupgradeneeded = () => {
           try {
@@ -147,9 +145,10 @@ export function createBrowserStorageProvider(deps = {}) {
           }
         };
       } catch {
-        finish(null);
+        resolve(null);
       }
     });
+    return withTimeout(request, OPEN_TIMEOUT_MS, null);
   }
 
   function countRecords(db, storeName) {

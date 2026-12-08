@@ -213,6 +213,65 @@ npm run qa:static        # 静态守卫串跑
   或打 `v*` tag；部署后验证两个 URL 均 200。
 - 细则：仓内规范「两个云端 Page 与部署」。
 
+### 文档站本地构建与渲染判据（避免「看到原始 Markdown」误判）
+
+文档站不是 Vite 产物，`dist/` 里没有 `docs/`。三个必须分清的落点：
+
+| 落点 | 内容 | 怎么看 |
+| --- | --- | --- |
+| `http://<dev>:3040/` | Vite 应用本体 | 插件界面调试 |
+| `dist/docs/` | Jekyll 构建产物 | 由 `npm run docs:build` 生成，**文档站唯一本地真值** |
+| `docs/public/*.md` | 源文件 | 只读源码；直接打开看到的是 Markdown 原文，不是缺陷 |
+
+构建链路（本地与 CI 同契约）：
+
+- CI：`deploy.yml` 用 `actions/jekyll-build-pages@v1`，`source: ./docs/public` → `_site_docs` → 合并进 `dist/docs`，
+  并把 `/ST-pack-transfer/` 前缀改写为 `/ST-pack-transfer/docs/` 后跑 `check-docs-links.mjs`。
+- 本地：`npm run docs:build`（`tooling/build-docs-site.mjs`）复现同一套参数：`baseurl=/ST-pack-transfer`、
+  同样的前缀改写、同样的死链校验，外加「`.md` 链接必须已改写为 `.html`」的自检。
+- 插件来源：`docs/public/_config.yml` 的 `plugins:` 是**线上真值**，写的是 gem 名。本机缺 gem 时，
+  构建脚本用 `--config a.yml,<临时覆盖>` 把 `plugins:` 置空、再用 `--plugins tooling/jekyll-plugins`
+  加载仓库内置副本。**线上配置一个字都不改**；新增插件时记得同步补内置副本。
+- kramdown 不认 GitHub 专有语法。`> [!NOTE]` 会原样输出成 `[!NOTE]` 文本，必须写成显式块：
+  `<div class="callout callout-note" markdown="1"> … </div>`。
+- 判据：`npm run check:docs-render` 扫产物正文，残留标题井号 / 表格分隔行 / Callout 标记 / 未成对强调符 /
+  行首列表符 / Liquid 标签即失败。它已在 `checks.yml` 与 `deploy.yml` 前的守卫链里，构建完立刻拦。
+
+### 同构复用契约（占用条 / 格式化 / 教程守卫）
+
+跨视图的重复实现一律收束到单点导出，新增视图只消费、不另写。三条已落地的契约：
+
+**1. 占用条模型 `buildUsageBarModel()`（`src/core/chart-model.js`）**
+
+```js
+buildUsageBarModel(items, { totalBytes, minSegmentPct = 0.6, topN = 0, warnPct = 80, dangerPct = 95 })
+// → { segments: [{ id, label, bytes, exactPct, pct, kind: 'item'|'others'|'remainder', colorIndex }],
+//     totals: { usedBytes, totalBytes, freeBytes, usedPct, unknownTotal },
+//     level: 'ok'|'warn'|'danger'|'unknown', hasRemainder }
+```
+
+- 纯函数、无 DOM 依赖，浏览器视图与 Node 单测共用同一份逻辑；
+- `minSegmentPct` 给极小切片留最小可视宽度，`topN>0` 时其余归并为 `others` 段；
+- `level` 由 `warnPct` / `dangerPct` 推导，颜色索引由 `colorIndex` 交给调用方映射主题色，模型本身不碰颜色；
+- 视图侧（`#quota-head` / 存储审查 `#si-bar` / 卡片 `.vol-chart`）正在接线到本模型，接线未完成前它们仍是旧实现。
+
+**2. 格式化单一导出 `src/core/format-model.js`**
+
+`formatBytes` / `formatSize` / `formatSizeOrUnknown` / `fmtMB` / `toMb` / `formatDuration` / `formatRate` 与常量 `BYTES_PER_MB` 只此一处。
+`logger.js` 另导出 `formatTimestamp(date)` 供视图复用时间戳格式。**禁止在视图里再写一份体积或时间格式化**：口径分叉过，同一数据两处显示不同数字。
+
+**3. 声明式教程守卫 `src/ui/tutorial-guard.js`**
+
+```js
+TUTORIAL_GUARD_POLICY // action → { kind: 'demo'|'blocked', helpTopic, docSlug }
+tutorialPolicyFor(action)              // 未登记动作按 blocked 处理，不静默
+wrapWithTutorialGuard(real, { t, notify, labelOf, isReadOnly })
+```
+
+- 键名与 `createWorkbenchView({ actions })` 的动作名逐字对应；新增动作忘记登记也不会漏提示；
+- `blocked` = 必须点「退出教程」再做（真实数据 / 真实宿主 / 真实网络）；`demo` = 可在演示里继续演练；
+- 判定只走这张表，禁止在视图里散落 `if (state.tutorialMode)` 分支。
+
 ## 五、体积与分卷模型
 
 体积预测集中在 `src/core/size-model.js`，输入选中条目与导出选项，输出：
@@ -417,7 +476,7 @@ npm run docs:verify
 | `check:no-overflow` | `tooling/verify-no-overflow.cjs` | 视觉溢出守卫：元素不得超出父容器边框（曾漏掉二维码 svg 150px 顶出 116px 容器，脚本头 `:1-10`） |
 | `check:layout-geometry` / `check:layout-geometry:self` | `tooling/verify-layout-geometry.cjs`（`--self-check`） | 几何回归守卫：真能检测出布局缺陷（1434 测试全绿却漏三处真实缺陷后的产物，脚本头 `:1-10`） |
 | `check:login-state` | `tooling/login-state-guard.mjs` | 身份徽标守卫：顶部徽标必须显示当前用户名，禁「未登录 / 游客」态；不管 Git / 云盘 / S3 等服务侧认证（脚本头 `:1-9`） |
-| `check:docs-privacy` | `tooling/docs-privacy-guard.js` | docs 隐私守卫：公开站禁绝对日期 / 内部流程标记 / 本机绝对路径 / 环回地址 / 端口 / 邮箱 / 真实凭据形态，文件名内容都查（脚本头 `:1-9`） |
+| `check:docs-privacy` | `tooling/docs-privacy-guard.js` | docs 隐私守卫：公开站禁绝对日期 / 内部流程标记 / 本机绝对路径 / 环回地址 / 端口 / 邮箱 / 真实凭据形态，文件名内容都查（脚本头 `:1-9`）。**注意：`docs/public/**` 里连 `localhost` 与 `127.0.0.1` 字面量都算违规，讲回环地址时只能用「回环地址 / loopback」这类概念表述**（`docs-privacy-guard.js:90`） |
 | `check:ext-responsive` | `scripts/ui-verify-ext-responsive-cdp.cjs` | CDP 实测扩展管理列表行：桌面严格单行、移动至多两行，出现 ≥3 行即非零退出（脚本头 `:1-6`；用法见第四章） |
 
 **文档脚本**：
@@ -427,6 +486,9 @@ npm run docs:verify
 | `docs:verify` | `tooling/docs-sync.mjs --verify` | 文档站同步基线校验：中文源页 → 英文译文 → 教程截图 → 基线哈希，缺译文 / 源变译文没变 / 截图没重拍即失败（脚本头 `:1-10`） |
 | `docs:update` | `tooling/docs-sync.mjs --update` | 人工确认后刷新 `docs-sync.manifest.json`；CI 只跑 verify，绝不自动 update（脚本头 `:5-7`） |
 | `docs:shots` | `tooling/capture-docs-shots.cjs` | 文档站截图，只从教程演示模式采集、绝不加载真实包；用法 `npm run build && npm run docs:shots [-- --port 3040] [-- --only desktop|mobile]`（脚本头 `:1-9`） |
+| `docs:build` | `tooling/build-docs-site.mjs` + `check-docs-links.mjs` | 本地按 CI 同契约真构建 `docs/public` → `dist/docs`（`baseurl=/ST-pack-transfer` + `/docs` 前缀改写 + 自检 `.md` 链接已改写），随后校验站内链接。**本机需 `jekyll` 与 kramdown 系 pacman 包；缺 `jekyll-relative-links` gem 时由 `tooling/jekyll-plugins/jekyll-relative-links.rb` 顶替（`--plugins` 目录加载，`docs/public/_config.yml` 不改）**（脚本头 `:1-24`） |
+| `check:docs-render` | `tooling/check-docs-render.mjs` | 文档站渲染守卫：产物 `<article class="doc-body">` 正文禁止残留未解析 Markdown（标题井号 / 表格分隔行 / `[!NOTE]` 类 Callout / 未成对强调符 / 行首列表符 / Liquid 标签）。已双向证伪：注入 `[!NOTE]` 必红，正常产物必绿（脚本头 `:1-16`） |
+| `docs:shots-site` | `tooling/capture-docs-site-shots.cjs` | 文档站实机截图 + 排版体检：后台无头 Chromium 原生 CDP，桌面 1440×900 与手机 390×844 各 6 页，断言零横向溢出、正文元素溢出、侧栏骨架 / ☰ 开关 / 页内目录 / 搜索框、正文未解析 Markdown 与 `.md` 死链；产物落 `docs-screenshots/docs-site/`（不入公开圈，脚本头 `:1-25`） |
 | `qa:static` | `tooling/qa-static.mjs` | 一键静态守卫串跑（上述 10 条），任一非零即中止，按 `docs/TESTING-PROCESS.md` §1 顺序（脚本头 `:1-9`） |
 
 其余脚本（`build` / `build:offline` / `preview` / `dev` / `test` / `e2e:*` / `test:*` / `cloud:serve:*` / `shots:*` / `gen-fixtures`）见第四章与 `package.json:21-67`。

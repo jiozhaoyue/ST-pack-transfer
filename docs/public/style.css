@@ -35,6 +35,9 @@
   --brand-b: color-mix(in srgb, var(--SmartThemeQuoteColor, var(--warm-accent)) 62%, var(--SmartThemeBodyColor, var(--warm-ink)) 38%);
   --nav-app-hover: color-mix(in srgb, var(--SmartThemeQuoteColor, var(--warm-accent)) 82%, #000 18%);
   --focus: var(--SmartThemeQuoteColor, var(--warm-accent));
+  /* 顶栏是 sticky 的：页内锚点跳转必须让出它的真实高度，否则标题会被压在顶栏下面。
+     手机端顶栏会因导航换行长高，故按断点给真实高度，而不是全站共用一个写死值。 */
+  --header-offset: 84px;
 }
 
 /* 暗色：只在宿主没有提供主题变量时生效（宿主变量优先级更高）。 */
@@ -66,6 +69,9 @@
   --brand-b: color-mix(in srgb, var(--SmartThemeQuoteColor, var(--warm-accent)) 58%, var(--SmartThemeBodyColor, var(--warm-ink)) 42%);
   --nav-app-hover: color-mix(in srgb, var(--SmartThemeQuoteColor, var(--warm-accent)) 78%, #fff 22%);
   --focus: var(--SmartThemeQuoteColor, var(--warm-accent));
+  /* 顶栏是 sticky 的：页内锚点跳转必须让出它的真实高度，否则标题会被压在顶栏下面。
+     手机端顶栏会因导航换行长高，故按断点给真实高度，而不是全站共用一个写死值。 */
+  --header-offset: 84px;
 }
 
 * { box-sizing: border-box; }
@@ -175,7 +181,7 @@ a:hover { text-decoration: underline; }
 h1, h2, h3, h4 {
   line-height: 1.35;
   letter-spacing: .1px;
-  scroll-margin-top: 84px;
+  scroll-margin-top: var(--header-offset);
 }
 
 h1 {
@@ -224,6 +230,9 @@ code {
   border-radius: 5px;
   background: var(--code-bg);
   font-size: .9em;
+  /* 长端点/长类名必须能断行：行内 code 是不可收缩的 flex/grid 子项时，
+     整串不可断会把文档宽度顶宽（390 视口实测被顶到 459，出现横向滚动条）。 */
+  overflow-wrap: anywhere;
 }
 
 pre {
@@ -363,9 +372,26 @@ figcaption {
 @media (max-width: 720px) {
   .wrap { width: min(100% - 22px, 1080px); }
   .header-inner { min-height: 56px; gap: 8px; }
-  .header-tools { order: 2; margin-left: auto; }
-  .site-nav { order: 3; margin-left: 0; width: 100%; overflow-x: auto; flex-wrap: nowrap; padding-bottom: 6px; }
-  .site-nav a { font-size: 12px; }
+  /* 手机端工具行独占一行：搜索框必须能收缩。
+     旧写法 `.search-box{min-width:100%}` 在自动宽度的 flex 父级里形成循环约束，
+     搜索框撑到 270px 并把文档宽度顶到 459px（390 视口必然横向溢出条）。 */
+  .header-tools { order: 2; margin-left: 0; width: 100%; flex-wrap: nowrap; min-width: 0; }
+  .search-box { order: 0; flex: 1 1 auto; min-width: 0; }
+  /* 手机端导航入口独占一行并允许换行铺满：
+     旧写法 `overflow-x: auto` 把 10 个入口塞进一条不可见的横向滚动带，
+     390px 下「常见问题」右半字与「返回应用」整块落在可视区外（实测被裁切）。
+     换行是有序退让（铁律：换行 / 堆叠允许），保证每个入口完整可点且零横向溢出。 */
+  .site-nav {
+    order: 3;
+    margin-left: 0;
+    width: 100%;
+    flex-wrap: wrap;
+    overflow-x: visible;
+    row-gap: 2px;
+    padding-bottom: 4px;
+  }
+  .site-nav a { font-size: 12px; padding: 5px 8px; }
+  .site-nav .nav-app { margin-left: 0; }
   .page { margin: 18px auto 34px; padding: 22px 18px 28px; border-radius: 12px; }
   h1 { font-size: 25px; }
   h2 { font-size: 20px; }
@@ -407,6 +433,9 @@ figcaption {
 
 /* 正文最小宽度，避免被两栏挤压 */
 .doc-body { min-width: 0; }
+/* 正文链接常是长 URL，整串不可断会把文档顶宽（320 视口实测 334>320）。
+   只在放不下时断行，正常短链接排版不受影响。 */
+.doc-body a { overflow-wrap: anywhere; }
 
 /* 页内目录 */
 .toc-wrap { position: sticky; top: 84px; max-height: calc(100vh - 100px); overflow-y: auto; border-left: 1px solid var(--border); padding-left: 14px; }
@@ -523,8 +552,9 @@ dialog.lightbox .lb-close {
    全部令牌来自上方 SmartTheme 派生层，禁止新写死颜色。
    ============================================================ */
 
-/* Callout：GFM 语法 `> [!NOTE]` 由 kramdown 保留为 blockquote + 首行标记，
-   这里按 `p:first-child` 的首个标记字符着色。底色用 accent 12% 派生，自动跟随宿主主题。 */
+/* Callout：文档里用显式块书写 —— `<div class="callout callout-note" markdown="1">`。
+   为什么不用 GitHub 的 `> [!NOTE]` 语法：kramdown 不认它，会把 `[!NOTE]` 当普通引用原样输出，
+   线上曾因此把未解析的 Markdown 直接展示给读者。色带取 accent 派生，自动跟随宿主主题。 */
 .callout {
   margin: 18px 0;
   padding: 12px 16px 12px 16px;
@@ -537,6 +567,30 @@ dialog.lightbox .lb-close {
 .callout > p:last-child { margin-bottom: 0; }
 
 .callout-note { border-left-color: var(--accent); }
+/* 反馈渠道列表：由 `_includes/feedback-channels.html` 从 KB 渲染，地址不在文档里手写。 */
+.feedback-channel-list { margin: 12px 0; padding: 0; list-style: none; }
+.feedback-channel {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px 10px;
+  padding: 10px 12px;
+  margin: 8px 0;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--details-bg);
+}
+.feedback-channel.is-recommended { border-color: var(--accent); background: var(--accent-soft); }
+.feedback-channel-summary { color: var(--muted); font-size: 13px; }
+.feedback-channel-badge {
+  margin-left: auto;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 700;
+}
 .callout-tip { border-left-color: color-mix(in srgb, var(--accent) 60%, #3f9d6a 40%); }
 .callout-important { border-left-color: var(--accent); }
 .callout-warning { border-left-color: color-mix(in srgb, var(--accent) 45%, #b4652a 55%); }
@@ -745,8 +799,7 @@ blockquote p:last-child { margin-bottom: 0; }
 
 @media (max-width: 720px) {
   .site-nav { gap: 2px; }
-  .site-nav a { padding: 4px 7px; font-size: 12px; }
-  .search-box { min-width: 100%; order: 3; }
+  .site-nav a { padding: 5px 8px; font-size: 12px; }
   .diagram { padding: 8px; }
   th { position: static; }
 }

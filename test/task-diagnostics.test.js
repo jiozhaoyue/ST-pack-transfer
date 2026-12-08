@@ -36,13 +36,20 @@ describe('task-diagnostics · 导出契约', () => {
     ]));
   });
 
-  it('诊断对象始终带齐六个字段', () => {
+  it('诊断对象始终带齐全部字段（含三联引导与关联 id）', () => {
     const diag = classifyTaskError(new Error('boom'), TASK_STAGES.CONVERT);
-    expect(Object.keys(diag).sort()).toEqual(['code', 'detail', 'entryName', 'hint', 'reason', 'stage']);
+    expect(Object.keys(diag).sort()).toEqual([
+      'code', 'correlationId', 'detail', 'docSlug', 'entryName',
+      'helpTopic', 'hint', 'reason', 'stage', 'suggestLog',
+    ]);
     expect(typeof diag.reason).toBe('string');
     expect(typeof diag.hint).toBe('string');
     expect(typeof diag.detail).toBe('string');
     expect(typeof diag.entryName).toBe('string');
+    expect(typeof diag.correlationId).toBe('string');
+    expect(typeof diag.helpTopic).toBe('string');
+    expect(typeof diag.docSlug).toBe('string');
+    expect(typeof diag.suggestLog).toBe('boolean');
   });
 });
 

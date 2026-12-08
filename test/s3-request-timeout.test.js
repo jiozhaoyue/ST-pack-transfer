@@ -42,6 +42,9 @@ describe('S3 请求超时覆盖签名阶段（2026-12-08 缺陷回归）', () =>
     expect(cost).toBeLessThan(2000);
   });
 
+  /* 1000 页有界遍历是真实的耗时任务（全量并发跑时实测 3–5s），
+     默认 5s 死线在满载下会误报超时。显式放宽到 20s，断言语义不变：
+     仍然必须恰好 1000 页、truncated=true（证明有界而不是靠测试超时兜底）。 */
   it('listObjects 多页遍历有界完成（1000 页上限下不卡死）', async () => {
     const pageXml = (n) => '<?xml version="1.0"?><ListBucketResult>'
       + `<IsTruncated>${n < 1200}</IsTruncated>`
@@ -60,7 +63,7 @@ describe('S3 请求超时覆盖签名阶段（2026-12-08 缺陷回归）', () =>
     expect(out.ok).toBe(true);
     expect(out.pages).toBe(1000);
     expect(out.truncated).toBe(true);
-  });
+  }, 20_000);
 
   it('外部取消仍优先判为 aborted（不被超时归类污染）', async () => {
     const controller = new AbortController();

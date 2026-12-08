@@ -99,3 +99,28 @@ In the default **Browser only** mode, yes—a new browser or cleared cache requi
 - **LAN transfer and WebDAV**: the four taverns do not provide these natively; this plugin implements them in the front end so you can move data between devices.
 - **Storage inspector**: the browser-side inspector works everywhere; Luker additionally exposes native server-side storage data.
 - **Extension load order**: the UI shows the tavern's real current load index to help diagnose dependency order.
+
+## Errors and feedback
+
+**What does "this address is not a secure context" mean?**
+Browsers treat only `https://` and loopback addresses (an address reachable only from the machine itself) as secure contexts.
+Opening the tavern through `http://<LAN-IP>` makes the browser disable WebRTC direct links and camera capture.
+The four ways out (use a loopback address, put an HTTPS reverse proxy in front, allowlist the origin in the browser,
+or switch to cloud backup / album-image scanning) are in the last section of [Backup & transfer](transfer.en.md).
+
+**Something failed. What is the first step?**
+Read the message itself. Every failure or block offers three routes at once: **`?` help** explains the condition
+and correct usage, **Docs** gives the full procedure, and **Show log** pins the stage and error code.
+
+**How do I hand over a log when reporting?**
+Use **Export a redacted log** in the log view. It shares the redaction rules of the issue report and contains no
+credentials, absolute paths, character cards or chats, so whoever reads it sees what happened without your data.
+
+**Where do I report?**
+The **Settings → Issue report** flow is preferred: template, environment details, and a trackable thread.
+You can also post in the community thread; both entries are in the last section of [Issue report](issue-report.en.md).
+
+**I clicked a button in the tutorial and nothing happened. Did I do it wrong?**
+No. Demo mode only rehearses simulated data, so operations that would touch real data or send real requests are not
+executed. Prompts state what the step rehearses and whether you must exit first. Use **Exit tutorial** at the top or on
+the banner to return to the real workspace. See [Tutorial demo mode](tutorial.en.md).

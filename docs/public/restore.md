@@ -9,8 +9,11 @@ alt_lang: en
 
 将转换好的数据包写回当前酒馆。功能入口位于数据包「导出」区域的「上传 / 恢复」。
 
-> [!NOTE]
-> 一句话现状：只有 **Luker** 能整包恢复。**SillyTavern 没有整包端点，但支持按类目分项回灌**。TauriTavern 与 PureTavern 没有浏览器可达的写入端点，只能走宿主原生导入。
+<div class="callout callout-note" markdown="1">
+**现状一句话**
+
+只有 **Luker** 能整包恢复。**SillyTavern 没有整包端点，但支持按类目分项回灌**。TauriTavern 与 PureTavern 没有浏览器可达的写入端点，只能走宿主原生导入。
+</div>
 
 ## 两种恢复模式（先澄清一个常见误解）
 

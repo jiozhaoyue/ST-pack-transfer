@@ -283,6 +283,76 @@ describe('Logger Core System', () => {
       });
     });
 
+    /**
+     * AWS SigV4（#36 P1-3）。四条断言各自锁一个真实漏网点，且都做**真假双向**核验：
+     * 「秘密值不见了」+「键名/结构还在」。只断言前者会让「整段被无差别吞掉」也通过，
+     * 那是另一种缺陷（日志失去排障价值）。
+     */
+    describe('P1 脱敏加固：AWS SigV4 密钥', () => {
+      it('redact 覆盖预签名 URL 的 X-Amz-Signature / X-Amz-Security-Token', () => {
+        const presigned = 'https://bucket.s3.amazonaws.com/o.zip?X-Amz-Algorithm=AWS4-HMAC-SHA256'
+          + '&X-Amz-Signature=deadbeefcafe1234&X-Amz-Security-Token=FwoGZXIvYXdzEXAMPLE';
+        const out = redact(presigned);
+        expect(out).not.toContain('deadbeefcafe1234');
+        expect(out).not.toContain('FwoGZXIvYXdzEXAMPLE');
+        // 键名与其余查询参数保留：排障仍需知道是哪个字段、走的哪个算法。
+        expect(out).toContain('X-Amz-Signature=[REDACTED]');
+        expect(out).toContain('X-Amz-Security-Token=[REDACTED]');
+        expect(out).toContain('X-Amz-Algorithm=AWS4-HMAC-SHA256');
+      });
+
+      it('redact 覆盖 AWS 长期密钥（snake_case / camelCase / JSON / 冒号式）', () => {
+        const snake = redact('aws_secret_access_key=wJalrXUtnFEMI/K7MDENG');
+        expect(snake).not.toContain('wJalrXUtnFEMI');
+        expect(snake).toContain('aws_secret_access_key=[REDACTED]');
+
+        const camel = redact('secretAccessKey: wJalrXUtnFEMI');
+        expect(camel).not.toContain('wJalrXUtnFEMI');
+        expect(camel).toContain('secretAccessKey: [REDACTED]');
+
+        // JSON 形态必须保持可解析：引号成对、冒号原样、非秘密字段不受影响。
+        const json = redact('{"secretAccessKey":"wJalrXUtnFEMI","region":"us-east-1"}');
+        expect(json).not.toContain('wJalrXUtnFEMI');
+        expect(json).toContain('"secretAccessKey":"[REDACTED]"');
+        expect(JSON.parse(json).region).toBe('us-east-1');
+      });
+
+      it('redact 覆盖 JSON / 短横线形态的 xAmzSignature 与 x-amz-security-token', () => {
+        const camel = redact('{"xAmzSignature": "deadbeef"}');
+        expect(camel).not.toContain('deadbeef');
+        expect(JSON.parse(camel).xAmzSignature).toBe('[REDACTED]');
+
+        const kebab = redact('{"x-amz-security-token":"tok12345"}');
+        expect(kebab).not.toContain('tok12345');
+        expect(JSON.parse(kebab)['x-amz-security-token']).toBe('[REDACTED]');
+      });
+
+      it('AWS 规则不误伤：普通请求参数、包体积与错误类型逐字保留', () => {
+        const plain = 'GET /o.zip?partNumber=3&uploadId=abc package size 12.3 MB HTTP 403 TypeError';
+        expect(redact(plain)).toBe(plain);
+        // 已折叠的值不得被二次改写（否则 [REDACTED] 会被吃成空串）。
+        expect(redact('X-Amz-Signature=[REDACTED]')).toBe('X-Amz-Signature=[REDACTED]');
+      });
+
+      it('scrubDetailKeys 折叠 AWS 键名（含 camelCase 与短横线）', () => {
+        const out = scrubDetailKeys({
+          xAmzSignature: 'dead',
+          xAmzSecurityToken: 'tok',
+          'x-amz-credential': 'cred',
+          aws_secret_access_key: 'wJal',
+          secretAccessKey: 'wJal2',
+          region: 'us-east-1',
+        });
+        expect(out.xAmzSignature).toBe('[REDACTED]');
+        expect(out.xAmzSecurityToken).toBe('[REDACTED]');
+        expect(out['x-amz-credential']).toBe('[REDACTED]');
+        expect(out.aws_secret_access_key).toBe('[REDACTED]');
+        expect(out.secretAccessKey).toBe('[REDACTED]');
+        // 非秘密字段必须原样可见：否则「全部折叠」会伪装成脱敏成功。
+        expect(out.region).toBe('us-east-1');
+      });
+    });
+
     describe('P1 脱敏加固：scrubDetailKeys 键名黑名单', () => {
       it('折叠 6 类漏网键值（按敏感键名）', () => {
         const input = {
