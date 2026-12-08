@@ -83,7 +83,8 @@ export const TUTORIAL_READONLY_ACTIONS = Object.freeze(new Set([
   'activity', 'onProgress', 'queuePause', 'queueResume', 'queueMove', 'queueRemove',
   'pendingRemove', 'pendingClear', 'pendingDownload', 'pendingStash',
   'openExtensionManifest', 'gotoImportZone', 'inspectPackage', 'storageInspector',
-  'restoreEligibility', 'settingsRead', 'onActivePackage', 'onTargetChange',
+  'restoreEligibility', 'settings', 'settingsRead', 'openIssueReporter',
+  'onActivePackage', 'onTargetChange',
   'openHelp', 'openLog', 'reportDownload', 'exportAssetList',
 ]));
 

@@ -446,13 +446,15 @@ export function getWorkbenchHtml() {
           <div class="panel-head panel-head--switch">
             <div class="view-switch" data-view-switch></div>
             <div class="panel-actions">
-              <div class="segmented" id="extmgr-tabs">
-                <button class="seg-btn active" data-exttab="host" data-i18n="extmgr.tabHost"></button>
-                <button class="seg-btn" data-exttab="package" data-i18n="extmgr.tabPackage"></button>
-                <button class="seg-btn" data-exttab="cred" data-i18n="extmgr.tabCred"></button>
-              </div>
               <a class="help-btn" role="button" tabindex="0" data-help="extmgr" data-i18n-title="extmgr.help" aria-label="?" data-help-nav="1">?</a>
-
+            </div>
+          </div>
+          <!-- Secondary subbar slot: decoupled from primary nav so view switch never overflows on narrow screens -->
+          <div class="ext-subbar">
+            <div class="segmented" id="extmgr-tabs">
+              <button class="seg-btn active" data-exttab="host" data-i18n="extmgr.tabHost"></button>
+              <button class="seg-btn" data-exttab="package" data-i18n="extmgr.tabPackage"></button>
+              <button class="seg-btn" data-exttab="cred" data-i18n="extmgr.tabCred"></button>
             </div>
           </div>
           <div class="extension-body" id="extension-body"></div>

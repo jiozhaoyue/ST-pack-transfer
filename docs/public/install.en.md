@@ -94,6 +94,14 @@ The plugin does not guess host versions. It probes public endpoints: use what ex
 
 Mobile layout is checked at 390×844; desktop at 1440×900. Mobile browsers and tavern WebViews share the same responsive rules.
 
+### Runtime forms, native shells, and camera availability
+
+Because the plugin is built entirely from front-end assets, it **natively works inside non-browser shells and static Pages deployments**:
+
+- **Tavern native shells (Luker desktop Tauri / mobile APK shell)**: whether running a mobile front-end shell pointed at a remote backend URL or a desktop wrapper, the plugin runs directly inside the shell WebView. Live camera scanning works once the shell grants camera permission; otherwise the plugin automatically detects the limit and keeps photo / album QR scanning available.
+- **Standalone Web (including PureTavern Pages over `https://`)**: runs in a full secure context, so both live camera scanning and album decoding work on desktop and mobile browsers.
+- **Single-file offline HTML (`file://`)**: runs offline with full local conversion and album QR decoding. Note that accessing a server via `http://192.168.x.x` in a browser hard-disables live camera access — see [Transfer & backup](transfer.en.md).
+
 ### Resolution behavior at a glance
 
 The layout has a single dividing line: **860px**. Wider than 860px is the desktop layout; 860px or narrower is the phone layout. On a phone, conversion and host features still work — only the arrangement changes, nothing is removed.

@@ -310,6 +310,21 @@ describe('模块图完整性护栏 (check-dom-refs · module graph)', () => {
     expect(resolveModuleFile('src/ui/a.js', 'vue', root)).toBeNull();
     expect(resolveModuleFile('src/ui/a.js', './no-such-module.js', root)).toBe('');
   });
+
+  it('剥离 import/export 花括号内的行注释与块注释，不误报 missing-export', () => {
+    const violations = checkModuleGraph(new Map([
+      ['src/a.js', `
+        import /* outer */ {
+          alpha,
+          /* 多行注释含逗号, 花括号 { } 与别名 */
+          beta, // 行注释含逗号,
+          gamma as g,
+        } from './b.js';
+      `],
+      ['src/b.js', `export const alpha = 1; export const beta = 2; export const gamma = 3;`],
+    ]), { rootDir: REPO_ROOT });
+    expect(violations).toEqual([]);
+  });
 });
 
 /**

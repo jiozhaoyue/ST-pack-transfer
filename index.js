@@ -51,7 +51,7 @@ import {
 } from './src/ui/host-bridge.js';
 import { packPrivateContainer } from './src/core/private-container.js';
 import { prunePackageExtensions } from './src/core/ext-prune.js';
-import { parseRepoUrl } from './src/core/git-url.js';
+import { parseRepoUrl, scrubUrlCredentials } from './src/core/git-url.js';
 import { compareVersions } from './src/core/git-site.js';
 import { createGitRemote } from './src/ui/git-remote.js';
 import { downloadRepoFiles } from './src/core/repo-files.js';
@@ -98,6 +98,11 @@ import { APP_VERSION } from './src/core/app-version.js';
 import {
   fetchCloudCommits, fullChangelog, markSeenVersion, paginateChangelog, readSeenVersion, recentChangelog, shouldShowChangelog,
 } from './src/core/changelog.js';
+/* 更新中心纯逻辑（移植自 Luker update-center.js / semver.js，来源见 THIRD-PARTY-NOTICES.md）。 */
+import {
+  UPDATE_RINGS, compareCommits, describeUpdateStatus, footerLinkMeta,
+  formatCompareSummary, headerDescriptor, normalizeRing, secondaryActionLabel,
+} from './src/core/update-check.js';
 import { reportToHuman } from './src/core/report.js';
 import { TaskManager, memoryAdapter } from './src/core/task-manager.js';
 import { getHostLabel } from './src/core/host-capabilities.js';
@@ -3223,6 +3228,15 @@ async function main(root) {
     let currentOffset = 0;
     const PAGE_SIZE = 15;
 
+    /* ── 更新中心状态（2026-12-09：changelog 面板全面改为更新面板） ──
+       三档通道 / 状态机 / 领先落后口径移植自 Luker public/scripts/update-center.js。
+       更新的执行**一律**走 updateInstalledExtension()（插件内统一更新通道），
+       本面板不直接调用宿主 /api/extensions/update。 */
+    let ring = normalizeRing(settings?.updateRing) || 'release';
+    let updateState = { status: 'checking', transition: '', branches: [], target: null, branch: '' };
+    let compareState = null;
+    let updateBusy = false;
+
     /**
      * 渲染更新日志行。
      *
@@ -3258,6 +3272,23 @@ async function main(root) {
     }
 
     function buildHeaderHtml() {
+      /* 版本通道选择器（三档，对齐 Luker update-center 的 ring 下拉）。
+         切通道只影响「检查口径」，不触发任何更新动作。 */
+      const ringOptions = UPDATE_RINGS.map((r) => {
+        const labelKey = r === 'release'
+          ? 'updCenter.ringRelease'
+          : (r === 'prerelease' ? 'updCenter.ringPrerelease' : 'updCenter.ringDev');
+        return '<option value="' + r + '"' + (r === ring ? ' selected' : '') + '>'
+          + escapeText(t(labelKey)) + '</option>';
+      }).join('');
+
+      const ringBar = '<div class="upd-ring-bar">'
+        + '<label class="upd-ring-label" for="upd-ring">'
+        + escapeText(t('updCenter.channel')) + '</label>'
+        + '<select id="upd-ring" class="upd-ring-select">' + ringOptions + '</select>'
+        + '<span class="upd-ring-hint">' + escapeText(t('updCenter.ringHint')) + '</span>'
+        + '</div>';
+
       return '<div class="changelog-toolbar">'
         + '<div class="segmented" id="changelog-source-tabs">'
           + '<button type="button" class="seg-btn' + (source === 'local' ? ' active' : '') + '" data-cl-source="local">' + escapeText(t('changelog.sourceLocal')) + '</button>'
@@ -3270,6 +3301,67 @@ async function main(root) {
           + '<input type="checkbox" id="changelog-release-only"' + (releaseOnly ? ' checked' : '') + '> '
           + escapeText(t('changelog.releaseOnly'))
         + '</label>'
+      + '</div>'
+      + ringBar;
+    }
+
+    /**
+     * 更新状态区块（顶栏之下）。
+     *
+     * 信息层级严格按 Luker update-center 的顺序：
+     * 页头状态（标题 + 语义色）→ 当前/目标对比 → 领先落后对比 → 主/次按钮 → 跳转链接。
+     */
+    function buildUpdateBlockHtml() {
+      const head = headerDescriptor(updateState.status);
+      const toneClass = head.tone ? ' is-' + head.tone : '';
+      const compareLine = compareState
+        ? escapeText(formatCompareSummary(compareState, t))
+        : '';
+      const secondary = secondaryActionLabel(updateState.status);
+      const link = footerLinkMeta({
+        ring,
+        target: updateState.target || {},
+      });
+
+      /* 状态说明：历史丢失 / 远端缺失都要如实告知，不得留空让人误判为已最新。 */
+      let reasonLine = '';
+      if (updateState.status === 'revision_unknown') {
+        reasonLine = updateState.reason === 'history-lost'
+          ? t('updCenter.historyLost')
+          : t('updCenter.noRemote');
+      }
+
+      const actions = [];
+      if (secondary.isActionable) {
+        actions.push('<button type="button" class="btn" id="upd-later">'
+          + escapeText(t(secondary.labelKey)) + '</button>');
+        actions.push('<button type="button" class="btn primary" id="upd-update-now"'
+          + (updateBusy ? ' disabled' : '') + '>'
+          + escapeText(t(updateBusy ? 'updCenter.running' : 'updCenter.updateNow')) + '</button>');
+      } else {
+        actions.push('<button type="button" class="btn" id="upd-recheck">'
+          + escapeText(t('updCenter.recheck')) + '</button>');
+      }
+      if (link) {
+        actions.push('<a class="upd-foot-link" href="' + escapeText(link.url) + '"'
+          + ' target="_blank" rel="noopener noreferrer">'
+          + escapeText(t(link.labelKey)) + ' ↗</a>');
+      }
+
+      return '<div class="upd-block' + toneClass + '">'
+        + '<div class="upd-head">'
+          + '<span class="upd-head-title">' + escapeText(t(head.titleKey)) + '</span>'
+          + (updateState.transition
+            ? '<code class="upd-transition">' + escapeText(updateState.transition) + '</code>'
+            : '')
+          + (updateState.branch
+            ? '<span class="upd-branch">' + escapeText(t('updCenter.branch')) + ' · ' + escapeText(updateState.branch) + '</span>'
+            : '')
+        + '</div>'
+        + (compareLine ? '<div class="upd-compare">' + compareLine + '</div>' : '')
+        + (reasonLine ? '<div class="upd-reason">' + escapeText(reasonLine) + '</div>' : '')
+        + '<div class="upd-actions">' + actions.join('') + '</div>'
+        + '<div class="upd-hint">' + escapeText(t('updCenter.updateHint')) + '</div>'
       + '</div>';
     }
 
@@ -3287,12 +3379,13 @@ async function main(root) {
       + '</button>'
       + '</div>';
     const body = '<div class="changelog-modal-wrap">'
+      + '<div id="upd-block-host">' + buildUpdateBlockHtml() + '</div>'
       + buildHeaderHtml()
       + listHtml
       + moreBtnHtml
       + '</div>';
 
-    markSeenVersion(APP_VERSION);
+    if (!view.isTutorialMode?.()) markSeenVersion(APP_VERSION);
     const actionList = [];
     if (auto) {
       const neverLabel = document.createElement('label');
@@ -3369,7 +3462,16 @@ async function main(root) {
       } else {
         activeCommits = localCommits;
       }
+      /* 切源必须重置分页游标与滚动位置（2026-12-09 用户实测缺陷）：
+         此前切换后 currentOffset 沿用旧值、列表容器仍停在旧滚动位置，
+         表现为「最新的提交划上去了、拉不回来，只剩老的」。
+         两个数据源的条数与排序都不同，必须整体回到顶部重新分页。 */
+      currentOffset = 0;
+      if (listEl) listEl.scrollTop = 0;
       updateListDisplay();
+      if (listEl) listEl.scrollTop = 0;
+      recomputeCompare();
+      repaintUpdateBlock();
     }
 
     document.getElementById('changelog-source-tabs')?.addEventListener('click', (e) => {
@@ -3400,6 +3502,144 @@ async function main(root) {
       const moreArea = document.getElementById('changelog-more-area');
       if (moreArea) moreArea.style.display = paged.hasMore ? '' : 'none';
     });
+
+    /* ── 更新中心行为（2026-12-09） ──
+       检查走 actions.hostExtensionGit（宿主原生 /api/extensions/version + /branches），
+       更新走 updateInstalledExtension（插件内统一通道：有远端地址→安装并覆盖，
+       无远端地址→宿主原生 update 端点）。本面板不自己实现 git。 */
+    const selfExtName = 'ST-pack-transfer';
+
+    function repaintUpdateBlock() {
+      const host = document.getElementById('upd-block-host');
+      if (!host) return;
+      // dom-injection-guard:allow (buildUpdateBlockHtml 内所有插值已 escapeText)
+      host.innerHTML = buildUpdateBlockHtml();
+      bindUpdateActions();
+    }
+
+    /** 领先/落后：本地快照 vs 云端提交，两侧集合差分开算（对齐 GitHub compare）。 */
+    function recomputeCompare() {
+      if (!Array.isArray(cloudCommits) || !Array.isArray(localCommits)) {
+        compareState = null;
+        return;
+      }
+      compareState = compareCommits(localCommits, cloudCommits, { limit: 100 });
+    }
+
+    async function runUpdateCheck() {
+      if (view.isTutorialMode?.()) {
+        updateState = {
+          status: 'revision_unknown',
+          transition: '',
+          branches: [],
+          target: null,
+          branch: '',
+          reason: 'no-remote',
+        };
+        repaintUpdateBlock();
+        return;
+      }
+      updateState = { ...updateState, status: 'checking' };
+      repaintUpdateBlock();
+      try {
+        const git = await actions.hostExtensionGit?.(selfExtName, { global: false });
+        const described = describeUpdateStatus({
+          version: git?.version || null,
+          branches: git?.branches || [],
+          localVersion: APP_VERSION,
+          ring,
+        });
+        updateState = { ...described, reason: described.reason };
+      } catch (err) {
+        updateState = {
+          status: 'error',
+          transition: '',
+          branches: [],
+          target: null,
+          branch: '',
+          reason: scrubUrlCredentials(err?.message || String(err)) || 'error',
+        };
+      }
+      repaintUpdateBlock();
+    }
+
+    async function ensureCloudForCompare() {
+      if (Array.isArray(cloudCommits)) return;
+      try {
+        cloudCommits = await fetchCloudCommits({ proxyUrl: settings?.netProxyUrl || '' });
+      } catch {
+        cloudCommits = null;
+      }
+      recomputeCompare();
+    }
+
+    function bindUpdateActions() {
+      const laterBtn = document.getElementById('upd-later');
+      if (laterBtn) {
+        laterBtn.onclick = () => {
+          persistUpdateRing(ring);
+          view.closeModal();
+        };
+      }
+
+      const recheckBtn = document.getElementById('upd-recheck');
+      if (recheckBtn) recheckBtn.onclick = () => { void runUpdateCheck(); };
+
+      const updateBtn = document.getElementById('upd-update-now');
+      if (updateBtn) {
+        updateBtn.onclick = () => {
+          if (view.isTutorialMode?.()) {
+            view.toast(t('tutorial.guard.blockedMsg', { action: t('tutorial.act.updateExtension') }) + ' · ' + t('tutorial.guard.blockedHint'));
+            return;
+          }
+          if (updateBusy) return;
+          updateBusy = true;
+          updateState = { ...updateState, status: 'running' };
+          repaintUpdateBlock();
+          /* 走插件内统一更新通道；成功后提示刷新，不自动 reload（用户可能还有未保存操作）。 */
+          void (async () => {
+            let ok = false;
+            try {
+              /* 统一更新通道（actions.updateSelf）：有远端地址走安装并覆盖，
+                 无远端地址走宿主原生 update 端点。面板不自己实现 git。 */
+              const res = await actions.updateSelf?.();
+              ok = !!(res && res.ok);
+            } catch {
+              ok = false;
+            }
+            updateBusy = false;
+            updateState = { ...updateState, status: ok ? 'completed' : 'error' };
+            repaintUpdateBlock();
+            if (ok) view.toast(t('updCenter.updated'));
+            else view.toast(t('updCenter.updateFailed'));
+          })();
+        };
+      }
+
+      const ringSelect = document.getElementById('upd-ring');
+      if (ringSelect) {
+        ringSelect.onchange = (e) => {
+          const next = normalizeRing(e.target.value);
+          if (!next) return;
+          ring = next;
+          persistUpdateRing(ring);
+          void runUpdateCheck();
+        };
+      }
+    }
+
+    /** 记住通道选择（不是更新动作，仅偏好）。 */
+    function persistUpdateRing(value) {
+      if (view.isTutorialMode?.()) return;
+      try {
+        settings.updateRing = normalizeRing(value) || 'release';
+        saveSettings(settings);
+      } catch { /* 存储不可用则只用本次会话 */ }
+    }
+
+    bindUpdateActions();
+    void runUpdateCheck();
+    void ensureCloudForCompare().then(() => repaintUpdateBlock());
 
     if (source === 'cloud') {
       void switchSource('cloud');
@@ -3580,6 +3820,11 @@ async function main(root) {
   function openSettingsAt(group) {
     view.openSettingsView(buildSettingsHtml(settings), {
       onSave: (body) => {
+        if (view.isTutorialMode?.()) {
+          view.toast(t('tutorial.guard.blockedMsg', { action: t('tutorial.act.settingsSave') }) + ' · ' + t('tutorial.guard.blockedHint'));
+          view.backToWorkbench();
+          return;
+        }
         /* base 传入当前设置：只覆盖对话框里存在的控件，Git 账号 / 安装登记等原样保留。 */
         Object.assign(settings, readSettings(body, settings));
         /* token 铁律：PAT 只写专用 localStorage，绝不进入 settings / settings.json。
@@ -3593,8 +3838,19 @@ async function main(root) {
       onAction: async (name, el) => {
         if (name === 'changelog') { openChangelog({ auto: false }); return; }
         if (name === 'issue-preview') { await previewIssueReport(el?.closest?.('#settings-body') || document); return; }
-        if (name === 'issue-submit') { await submitIssueReport(el?.closest?.('#settings-body') || document); return; }
+        if (name === 'issue-submit') {
+          if (view.isTutorialMode?.()) {
+            view.toast(t('tutorial.guard.blockedMsg', { action: t('tutorial.act.issueSubmit') }) + ' · ' + t('tutorial.guard.blockedHint'));
+            return;
+          }
+          await submitIssueReport(el?.closest?.('#settings-body') || document);
+          return;
+        }
         if (name === 'plugin-export') {
+          if (view.isTutorialMode?.()) {
+            view.toast(t('tutorial.guard.blockedMsg', { action: t('tutorial.act.pluginExport') }) + ' · ' + t('tutorial.guard.blockedHint'));
+            return;
+          }
           const includeCredentials = !!document.querySelector('#set-include-creds')?.checked;
           const includeOAuth = includeCredentials && !!document.querySelector('#set-include-oauth')?.checked;
           const data = buildPluginData({ includeCredentials, includeOAuth });
@@ -3628,6 +3884,10 @@ async function main(root) {
           ]);
         }
         if (name === 'plugin-git-clean') {
+          if (view.isTutorialMode?.()) {
+            view.toast(t('tutorial.guard.blockedMsg', { action: t('tutorial.act.deleteExtension') }) + ' · ' + t('tutorial.guard.blockedHint'));
+            return;
+          }
           const ok = await confirmDialog(t('extmgr.gitCleanTitle') + '？\n' + t('extmgr.gitCleanSettingsDesc'));
           if (!ok) return;
           const cur = loadSettings();
@@ -3791,6 +4051,32 @@ async function main(root) {
           onEntry: (entry) => view.extEntryUpdate(entry),
           onLog: (line) => view.extLogAppend(line),
         })),
+      /* 本插件自身更新（更新中心用）。
+         走与「已装扩展逐条更新」**同一条统一通道**：
+         有远端地址 → installExtensions 的安装并覆盖（可保留分支）；
+         无远端地址 → 宿主原生 updateExtension 端点。
+         刻意不在此处另写 git 逻辑，避免出现第二条更新路径。 */
+      updateSelf: async () => {
+        const name = 'ST-pack-transfer';
+        let git = null;
+        try { git = await readHostExtensionGit(name, { global: false }); } catch { git = null; }
+        const remoteUrl = String(git?.version?.remoteUrl || '').trim();
+        const branch = String(git?.version?.currentBranchName || '').trim();
+        if (remoteUrl) {
+          const items = await (host.platform === 'standalone'
+            ? installExtensionsIntoPackage([{ url: remoteUrl, branch, ref: branch, replace: true }], {
+              onEntry: (entry) => view.extEntryUpdate(entry),
+              onLog: (line) => view.extLogAppend(line),
+            })
+            : installExtensionBatch([{ url: remoteUrl, branch, ref: branch, replace: true }], {
+              onEntry: (entry) => view.extEntryUpdate(entry),
+              onLog: (line) => view.extLogAppend(line),
+            })) || [];
+          const failed = items.find((r) => r && r.status !== 'ok');
+          return { ok: !failed, error: failed?.error || '' };
+        }
+        return updateExtensionViaHost(name, false);
+      },
       listHostExtensions: () => listHostExtensions(host.platform),
       hostIdentity: () => (!host.isPlugin ? Promise.resolve({ ok: false, reason: 'standalone' }) : readHostIdentity()),
       listServerPlugins: () => (!host.isPlugin ? Promise.resolve({ ok: false, plugins: [], reason: 'standalone' }) : listServerPlugins()),

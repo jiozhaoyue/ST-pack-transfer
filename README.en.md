@@ -12,11 +12,11 @@ Pure front end: inside a tavern it is a feature panel, and it also runs as a sta
 
 | Desktop workbench | Mobile |
 | :---: | :---: |
-| ![Desktop workbench: charts, pack list and quota](docs/assets/shots/desktop-03-workbench-demo.png) | ![Mobile workbench and drawer](docs/assets/shots/mobile-03-workbench-demo.png) |
+| ![Desktop workbench: charts, pack list and quota](docs/public/assets/shots/desktop-03-workbench-demo.png) | ![Mobile workbench and drawer](docs/public/assets/shots/mobile-03-workbench-demo.png) |
 
 | Extension manager | Transfer and backup |
 | :---: | :---: |
-| ![Extension manager: host and in-pack extension lists](docs/assets/shots/desktop-05-extension-manager.png) | ![LAN and cloud transfer panel](docs/assets/shots/desktop-08-transfer-cloud.png) |
+| ![Extension manager: host and in-pack extension lists](docs/public/assets/shots/desktop-05-extension-manager.png) | ![LAN and cloud transfer panel](docs/public/assets/shots/desktop-08-transfer-cloud.png) |
 
 All screenshots come from the tutorial demo mode and contain no real data.
 
@@ -113,7 +113,7 @@ npm run check:docs-render   # docs render guard (no unparsed Markdown in the bod
 
 ### Reliability & UI architecture highlights
 
-- **Dual-engine QR & photo fallback**: Native `BarcodeDetector` first with `jsQR` fallback; on non-HTTPS LAN URLs or camera-restricted environments, stays open and offers offline photo/album QR decoding.
+- **Dual-engine QR & photo fallback**: Native `BarcodeDetector` first with `jsQR` fallback; over `http://192.168.x.x` LAN IPs browsers hard-disable live camera (`getUserMedia`) and WebRTC, so the scanner keeps photo / album offline decoding active, or works with live camera via `https://`, loopback, mobile APK / Tauri native shells, or PureTavern Pages (see [Transfer & backup](docs/public/transfer.en.md)).
 - **Split pre-flight & structured failure diagnostics**: Detects missing split parts before conversion when total/index metadata indicates missing volumes; surfaces stage, entry name, reason, and hint directly in the task queue.
 - **Decoupled mobile navigation & micro-strip bars**: Primary view switch and secondary transfer subbar use separate slots; queue rows resist flex clipping; bar charts shrink down to a `12px` color-preserving strip instead of vanishing.
 - **Shared contracts, one implementation**: every usage bar is modelled by one pure function, `buildUsageBarModel()` (minimum visible width for tiny slices, Top-N folding, ok/warn/danger grading); byte and time formatting live only in `format-model.js` / `logger.js`; whether a tutorial action is rehearsable or requires leaving demo mode is decided by a single declarative `TUTORIAL_GUARD_POLICY` table instead of scattered branches in the views.
@@ -130,3 +130,23 @@ Architecture and change guidance: [docs/dev/DEVELOPER-GUIDE.md](docs/dev/DEVELOP
 ## License
 
 [AGPL-3.0-or-later](LICENSE)
+
+## Third-party notices
+
+Every third-party source used, ported, or vendored by this repository — **down to
+individual files** — is listed in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md),
+together with license terms and the exact porting locations.
+
+Key points:
+
+- The update center's three release rings, state machine, and ahead/behind comparison
+  are ported from `public/scripts/update-center.js` (`buildTransitionPill` /
+  `getHeaderDescriptor` / `getFooterLinkMeta` / `VALID_RINGS` / `ACTIONABLE_STATUSES`) in
+  [Luker](https://github.com/funnycups/Luker)
+  (AGPL-3.0-or-later, Copyright (C) 2026 FunnyCups). Landing point:
+  `src/core/update-check.js`. Desktop/APK/Docker installers are **not** ported; see
+  [Developer guide](docs/dev/DEVELOPER-GUIDE.md) for the full module breakdown.
+- **Vendored libraries**: zip.js (BSD-3-Clause), fzstd (MIT), jsQR (Apache-2.0),
+  qrcode-generator (MIT), SQLite WASM (MIT), Font Awesome (CC BY 4.0 / MIT / OFL 1.1),
+  all under `src/vendor/` with zero runtime CDN.
+

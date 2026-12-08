@@ -417,7 +417,20 @@ export function extractModuleEdges(source) {
   };
   const skipSpace = (at) => {
     let j = at;
-    while (j < n && /\s/.test(source[j])) j += 1;
+    while (j < n) {
+      if (/\s/.test(source[j])) { j += 1; continue; }
+      if (source[j] === '/' && source[j + 1] === '/') {
+        while (j < n && source[j] !== '\n') j += 1;
+        continue;
+      }
+      if (source[j] === '/' && source[j + 1] === '*') {
+        j += 2;
+        while (j < n && !(source[j] === '*' && source[j + 1] === '/')) j += 1;
+        j = Math.min(j + 2, n);
+        continue;
+      }
+      break;
+    }
     return j;
   };
   /** 读取一个标识符；返回 [词, 结束位置] */
@@ -433,17 +446,38 @@ export function extractModuleEdges(source) {
     return { value: source.slice(at + 1, end - 1), end };
   };
 
-  /** 解析 `{ a, b as c }`；返回 { named, end } */
+  /** 解析 `{ a, b as c }`；返回 { named, end }（剥离花括号内行/块注释） */
   const readNamedBraces = (at) => {
     let j = at + 1;
     let depth = 1;
+    let inner = '';
     while (j < n && depth > 0) {
+      if (source[j] === '/' && source[j + 1] === '/') {
+        while (j < n && source[j] !== '\n') j += 1;
+        inner += ' ';
+        continue;
+      }
+      if (source[j] === '/' && source[j + 1] === '*') {
+        j += 2;
+        while (j < n && !(source[j] === '*' && source[j + 1] === '/')) j += 1;
+        j = Math.min(j + 2, n);
+        inner += ' ';
+        continue;
+      }
+      if (source[j] === "'" || source[j] === '"' || source[j] === '`') {
+        const end = skipString(j);
+        inner += source.slice(j, end);
+        j = end;
+        continue;
+      }
       if (source[j] === '{') depth += 1;
-      else if (source[j] === '}') depth -= 1;
-      else if (source[j] === "'" || source[j] === '"' || source[j] === '`') { j = skipString(j); continue; }
+      else if (source[j] === '}') {
+        depth -= 1;
+        if (depth === 0) { j += 1; break; }
+      }
+      inner += source[j];
       j += 1;
     }
-    const inner = source.slice(at + 1, j - 1);
     const named = [];
     for (const piece of inner.split(',')) {
       const part = piece.trim();

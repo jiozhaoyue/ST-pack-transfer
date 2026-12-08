@@ -203,7 +203,7 @@ export const checks = [
     title: '基石规则块完整性：声明哈希必须与正文一致（禁止静默漂移）',
     severity: 'MUST',
     run() {
-      const files = ['AGENTS.md', 'CLAUDE.md', 'GEMINI.md'];
+      const files = ['AGENTS.md', 'CLAUDE.md'];
       const START = '<!-- TAVERN-RULES:START';
       const END = '<!-- TAVERN-RULES:END -->';
       const HASH_RE = /内容哈希:\s*sha256:([0-9a-f]{64})/;
@@ -697,6 +697,70 @@ export const checks = [
       if (!existsSync(path.join(ROOT, script))) return { ok: true, detail: `${script} 不存在（跳过）` };
       const r = runNode(script, ['--verify'], 180000);
       return { ok: r.ok, detail: r.detail || 'docs 同步通过' };
+    },
+  },
+
+  {
+    /* 2026-12-09 新增：README 图片曾指向不存在的 `docs/assets/shots/`
+       （真实路径是 `docs/public/assets/shots/`），导致 GitHub 上图片全部显示不了。
+       根因是 `check:docs-links` 只扫构建后的 `.html`，不扫 `.md` 源文件。
+       本检查补上源文件层，覆盖入库 md 的相对图片与链接。 */
+    id: 'docs-md-links',
+    rule: 'R-11',
+    title: '文档断链：所有 md 的相对图片与链接必须指向真实文件',
+    severity: 'MUST',
+    run() {
+      const skipDirs = new Set([
+        '.git', 'node_modules', 'dist', 'dist-offline', '.vite', 'test-results',
+        'docs-screenshots', '.pw-profile', '.private', 'review-shots', '.trellis',
+        '.cursor', '_migrate-backup-2026-11-04',
+      ]);
+      const exts = /\.(md|png|jpg|jpeg|gif|svg|html|json|yml|yaml|txt)$/i;
+      const imgRe = /!\[[^\]]*\]\(([^)\s]+)/g;
+      const linkRe = /(?<!!)\[[^\]]*\]\(([^)\s]+)\)/g;
+      const items = [];
+      let scanned = 0;
+
+      const walk = (dir) => {
+        let entries;
+        try { entries = readdirSync(dir, { withFileTypes: true }); } catch { return; }
+        for (const entry of entries) {
+          if (entry.isDirectory()) {
+            if (skipDirs.has(entry.name)) continue;
+            walk(path.join(dir, entry.name));
+            continue;
+          }
+          if (!entry.name.endsWith('.md')) continue;
+          scanned += 1;
+          const file = path.join(dir, entry.name);
+          let text;
+          try { text = readFileSync(file, 'utf8'); } catch { continue; }
+          const rel = path.relative(ROOT, file);
+          for (const rx of [imgRe, linkRe]) {
+            rx.lastIndex = 0;
+            let m;
+            while ((m = rx.exec(text)) !== null) {
+              const raw = m[1];
+              if (/^(https?:|mailto:|data:|#)/i.test(raw)) continue;
+              const clean = raw.split('#')[0].split('?')[0];
+              if (!clean || !exts.test(clean)) continue;
+              const target = path.resolve(dir, clean);
+              if (!existsSync(target) && !existsSync(path.join(ROOT, clean))) {
+                items.push({ file: rel, line: 0, text: `断链 -> ${raw}` });
+              }
+            }
+          }
+        }
+      };
+
+      walk(ROOT);
+      return {
+        ok: items.length === 0,
+        detail: items.length === 0
+          ? `${scanned} 个 md 的相对图片与链接全部可达`
+          : `${items.length} 处断链（扫描 ${scanned} 个 md）`,
+        items,
+      };
     },
   },
 

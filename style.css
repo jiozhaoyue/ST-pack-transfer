@@ -489,6 +489,8 @@
     padding:4px 6px 4px calc(6px + var(--depth, 0) * 15px)}
   /* 身份簇：开关 / 勾选 / 色点 / 图标 / 名称必须始终同一行；换行只发生在徽标与操作按钮。 */
   #app.app-container .tree-main{display:flex;align-items:center;gap:5px;flex:1 1 auto;min-width:0}
+  #app.app-container .tree-subrow{display:contents}
+  #app.app-container .tree-status{display:contents}
   #app.app-container .tree-extra{display:contents}
   /* 图表每一项必须有清晰分界（用户 2026-11-17 裁定）。 */
   #app.app-container .vol-card .chart-tree .tree-row{border-bottom:1px solid var(--border);border-radius:0}
@@ -759,24 +761,6 @@
     max-width:min(96px,100%);max-height:100%;min-width:0;min-height:0;transform:rotate(-90deg)}
   #app.app-container .vc-arc{stroke:var(--vc,var(--accent))}
   #app.app-container .tree-dot{width:9px;height:9px;border-radius:50%;flex:0 0 auto;background:var(--vc,var(--accent))}
-  /* ── 图表内嵌最小图例（2026-12-06 P1） ──
-     此前颜色只靠下方树行的 `.tree-dot` 解释；树一折叠，`.vol-chart` 就退化成
-     「一条没有说明的彩色带」，触屏又没有 hover 可看 title。这里固定渲染
-     「前三类 + 其他 N 类」，与图表同源（`volChartData().items`），折叠与否都有解释。
-     `min-width:0` + `overflow:hidden` 保证窄卡单行省略，不撑破边贴边的卡片网格。 */
-  #app.app-container .vc-legend{display:flex;flex-wrap:wrap;align-items:center;gap:2px 10px;
-    padding:4px 14px 0;font-size:10px;line-height:1.5;color:var(--muted);min-width:0}
-  #app.app-container .vc-legend-item{display:inline-flex;align-items:center;gap:4px;min-width:0;max-width:100%}
-  #app.app-container .vc-legend-dot{width:7px;height:7px;border-radius:2px;flex:0 0 auto;
-    background:var(--vc,var(--accent))}
-  #app.app-container .vc-legend-dot.is-others{background:color-mix(in srgb,var(--muted) 55%,transparent)}
-  #app.app-container .vc-legend-label{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:11em}
-  #app.app-container .vc-legend-pct{color:var(--muted-2);font-variant-numeric:tabular-nums;flex:0 0 auto}
-  /* 色带档（卡片被压到极限）不再额外留白：图例本身已是 10px 小字，压 padding 即可，
-     绝不 display:none——那等于又回到「折叠后无解释」。 */
-  #app.app-container .vol-card.is-band .vc-legend{padding-top:2px}
-  /* 圆环卡：图例与圆环并排会挤扁圆环，故圆环下方整行排布（默认 flex-wrap 已保证）。 */
-  #app.app-container .vol-chart.is-donut + .vc-legend{padding-top:2px}
 
   /* 树行尾部占用条：宽度 = 该行字节 / 本卡总字节 */
   #app.app-container .tree-occ{flex:0 0 46px;height:4px;border-radius:2px;overflow:hidden;
@@ -900,13 +884,14 @@
     color:var(--muted);font-size:12px;background:var(--panel-3);cursor:pointer}
   #app.app-container .dropzone:hover{border-color:var(--accent);color:var(--text)}
   #app.app-container .dropzone .big{display:block;font-size:13px;color:var(--text);margin-bottom:2px}
-  #app.app-container .zone-toolbar{display:flex;align-items:center;gap:6px;flex-wrap:nowrap;font-size:11px;color:var(--muted);width:100%;min-width:0}
+  #app.app-container .zone-toolbar{display:flex;align-items:center;gap:5px 6px;flex-wrap:wrap;font-size:11px;color:var(--muted);width:100%;min-width:0}
   #app.app-container .zone-toolbar select{background:var(--panel-3);border:1px solid var(--border);border-radius:6px;
     padding:2px 4px 2px 6px;font-size:11px;color:var(--text);height:var(--ctl-h);box-sizing:border-box}
   #app.app-container .zone-toolbar #host-filter{max-width:96px;width:auto}
+  #app.app-container .zone-sort-label{display:inline-flex;align-items:center;gap:4px;flex:0 0 auto;white-space:nowrap}
   #app.app-container .zone-top-hint-bar{display:flex;align-items:center;padding:4px 8px;margin-bottom:6px;border-radius:6px;
     background:color-mix(in srgb,var(--panel-3) 60%,transparent);border:1px solid var(--border);font-size:11px;color:var(--muted)}
-  #app.app-container .zone-toolbar .spacer{flex:1 1 auto}
+  #app.app-container .zone-toolbar .spacer{flex:1 1 0;min-width:0}
   #app.app-container .zone-sel-group{display:inline-flex;align-items:center;gap:3px;flex:0 0 auto}
   #app.app-container .zone-sel-diff-hint{display:inline-flex;align-items:center;gap:4px;font-size:10.5px;color:var(--muted);padding:2px 6px;border-radius:4px;background:color-mix(in srgb,var(--panel) 70%,transparent);border:1px solid var(--border);line-height:1.4;cursor:help;white-space:nowrap;user-select:none;flex:0 0 auto}
   #app.app-container .zone-sel-diff-hint:hover{border-color:var(--border-strong);color:var(--text)}
@@ -1716,6 +1701,31 @@
      - 工具栏固定在顶部 flex: 0 0 auto，右侧绝不出现滚动条；
      - 只有列表 changelog-list 内部承担 overflow-y: auto。 */
   #app.app-container .changelog-modal-wrap{display:flex;flex-direction:column;flex:1 1 auto;min-height:0;overflow:hidden}
+  /* 更新区块宿主：必须 flex:0 0 auto 且不许收缩。
+     踩过（2026-12-09 用户实测）：不给约束时它作为弹性子项会被压缩，
+     切「云 Git ↔ 本地 Git」触发列表重绘后，上方内容被挤掉且拉不回来。 */
+  #app.app-container #upd-block-host{flex:0 0 auto;min-height:0;overflow:visible}
+  /* 更新中心区块（2026-12-09）：三档通道 + 状态 + 领先落后 + 动作。
+     配色全部继承宿主主题变量，语义态用色差块区分，不画边框线条。 */
+  #app.app-container .upd-ring-bar{flex:0 0 auto;display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:0 0 8px 0}
+  #app.app-container .upd-ring-label{font-size:12px;opacity:.85}
+  #app.app-container .upd-ring-select{font-size:12px;padding:2px 6px;background:var(--panel-3,transparent);color:inherit;border:0;border-radius:6px}
+  #app.app-container .upd-ring-hint{font-size:11px;opacity:.65}
+  #app.app-container .upd-block{flex:0 0 auto;display:flex;flex-direction:column;gap:6px;padding:8px 10px;margin-bottom:8px;border-radius:8px;background:var(--panel-3,transparent)}
+  #app.app-container .upd-block.is-info{background:var(--accent-soft,var(--panel-3,transparent))}
+  #app.app-container .upd-block.is-warn{background:var(--warn-soft,var(--panel-3,transparent))}
+  #app.app-container .upd-block.is-danger{background:var(--danger-soft,var(--panel-3,transparent))}
+  #app.app-container .upd-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+  #app.app-container .upd-head-title{font-size:13px;font-weight:600}
+  #app.app-container .upd-transition{font-size:12px;padding:1px 6px;border-radius:5px;background:var(--panel-2,transparent)}
+  #app.app-container .upd-branch{font-size:11px;opacity:.7}
+  #app.app-container .upd-compare{font-size:12px;opacity:.9}
+  #app.app-container .upd-reason{font-size:11px;opacity:.75}
+  #app.app-container .upd-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:2px}
+  #app.app-container .upd-actions .btn{font-size:12px;padding:3px 10px}
+  #app.app-container .upd-foot-link{font-size:11px;opacity:.8;text-decoration:none}
+  #app.app-container .upd-foot-link:hover{text-decoration:underline}
+  #app.app-container .upd-hint{font-size:11px;opacity:.6}
   #app.app-container .changelog-toolbar{flex:0 0 auto;display:flex;align-items:center;gap:8px;flex-wrap:wrap;overflow:hidden;padding:2px 0 8px 0;margin-bottom:8px;border-bottom:1px solid var(--border)}
   #app.app-container .changelog-toolbar #changelog-sort-toggle{font-size:11px;padding:2px 8px}
   #app.app-container .changelog-filter{margin-left:auto;font-size:11px;display:inline-flex;align-items:center;gap:5px;cursor:pointer;user-select:none}
@@ -1968,12 +1978,16 @@
      宽度用 100%（不是 100vw）：100vw 含滚动条宽度，离线 file:// 无滚动条时会多出 8px
      导致整页横向滚动（2026-12-08 实机 P1）。 */
   #app.app-container[data-view="mobile"]{width:100%;max-width:none;height:100vh;height:100dvh;max-height:none;
-    min-height:0;margin:0;border-radius:0;box-sizing:border-box}
+    min-height:0;margin:0;border:0;border-radius:0;box-shadow:none;box-sizing:border-box}
   #app.app-container[data-view="mobile"] .splitter-v{display:none}
   /* 手机端视图切换走页头 .view-switch（is-icon-only 降级防折行，2026-11-15 裁定）；
      旧 .mobile-switch 页签样式已无任何 JS/模板引用，2026-11-21 清理。
      唯一滚动容器仍是 .app-main —— 不做第二个滚动条 */
-  #app.app-container[data-view="mobile"] .app-main{display:flex;flex-direction:column;gap:10px;overflow:auto}
+  #app.app-container[data-view="mobile"] .app-main{display:flex;flex-direction:column;gap:8px;padding:6px;overflow:auto}
+  /* 手机端消除多层卡片套卡片与右侧三道竖线（UI-03）：内层卡片只用上下分割线，释放横向空间。 */
+  #app.app-container[data-view="mobile"] .chart-card .vol-card{border-left:0;border-right:0;border-radius:0}
+  #app.app-container[data-view="mobile"] .extension-view .ext-settings-card,
+  #app.app-container[data-view="mobile"] .extension-view .ext-accounts{border-left:0;border-right:0;border-radius:6px}
   /* 竖排时子块一律不被压缩，否则 flex-shrink 会把下面的面板压成 2px 并被上方内容盖住。
      注意 `.col-side{display:contents}` 只改变布局树、不改变 DOM 树，
      选择器仍要按 DOM 写 `.col-side > *`，不能用 `.app-main > *` 一并覆盖。 */
@@ -2082,11 +2096,12 @@
   #app.app-container[data-view="mobile"] .vc-stack{height:100%;max-height:24px;min-height:12px}
   #app.app-container[data-view="mobile"] .vol-fmt{display:inline-flex}
   #app.app-container[data-view="mobile"] .tree-occ{display:none !important}
-  /* 树行换行：名称完整换行；徽标/模式/批量/体积另起一行，不被裁切。 */
-  /* 手机树行：名称/体积/行内动作同一行；动作不再独占第二行，避免 9 行撑到 970px。 */
-  #app.app-container[data-view="mobile"] .tree-row{display:grid;grid-template-columns:minmax(0,1fr) auto auto;
-    grid-template-areas:"main size extra";align-items:center;column-gap:5px;row-gap:0;
-    min-height:46px;padding:4px 6px 4px calc(6px + var(--depth, 0) * 9px)}
+  /* 手机树行清晰两行（UI-02）：第 1 行「箭头+复选框+色点+图标+宽敞类目名 | 体积」，
+     第 2 行 .tree-subrow 跨满全行（左：清晰短文字状态胶囊 | 右：扩展模式与子树 ✓✕⇄），
+     第 2 行不与第 1 行共用列宽，确保 320px 下类目名绝不被挤折；无第 2 行内容时不占高度。 */
+  #app.app-container[data-view="mobile"] .tree-row{display:grid;grid-template-columns:minmax(0,1fr) auto;
+    grid-template-areas:"main size" "sub sub";align-items:center;column-gap:6px;row-gap:0;
+    min-height:40px;padding:6px 8px 6px calc(8px + var(--depth, 0) * 9px)}
   #app.app-container[data-view="mobile"] .tree-check{width:20px;height:20px}
   /* 包卡复选框热区与树内一致抬到 20px（2026-11-17 视觉审计 UI-10）。 */
   #app.app-container[data-view="mobile"] .pkg-check{width:20px;height:20px}
@@ -2145,23 +2160,30 @@
   #app.app-container[data-view="mobile"] .ext-ext-row{min-height:46px}
   #app.app-container[data-view="mobile"] .ext-copy-btn{width:32px;height:32px;font-size:12px}
   #app.app-container[data-view="mobile"] .ext-gitopen-target{min-height:30px;display:inline-flex;align-items:center;padding:2px 6px}
-  #app.app-container[data-view="mobile"] .tree-main{grid-area:main;flex:1 1 auto;align-items:flex-start;flex-wrap:nowrap}
-  #app.app-container[data-view="mobile"] .tree-extra{grid-area:extra;display:flex;flex-wrap:nowrap;gap:3px;
-    align-items:center;justify-content:flex-end;min-width:0}
+  #app.app-container[data-view="mobile"] .tree-main{grid-area:main;flex:1 1 auto;align-items:center;flex-wrap:nowrap;min-width:0}
+  #app.app-container[data-view="mobile"] .tree-subrow{grid-area:sub;display:flex;align-items:center;
+    justify-content:space-between;flex-wrap:wrap;gap:4px 8px;min-width:0;
+    padding-left:calc(28px + 20px + 10px);margin-top:4px}
+  #app.app-container[data-view="mobile"] .tree-subrow:has(> .tree-status:empty):has(> .tree-extra:empty){display:none}
+  #app.app-container[data-view="mobile"] .tree-status{display:inline-flex;flex-wrap:wrap;gap:4px;
+    align-items:center;min-width:0}
+  #app.app-container[data-view="mobile"] .tree-status:empty{display:none}
+  #app.app-container[data-view="mobile"] .tree-extra{display:inline-flex;flex-wrap:nowrap;gap:4px;
+    align-items:center;justify-content:flex-end;min-width:0;margin-left:auto}
   #app.app-container[data-view="mobile"] .tree-extra:empty{display:none}
   #app.app-container[data-view="mobile"] .tree-row .tree-main{align-items:center}
   #app.app-container[data-view="mobile"] .tree-row .tree-label{line-height:1.3}
   #app.app-container[data-view="mobile"] .tree-label{flex:1 1 0;min-width:0;white-space:normal;overflow:visible;
     text-overflow:clip;line-height:1.35;overflow-wrap:anywhere}
   #app.app-container[data-view="mobile"] .tree-label .sub{margin-left:4px;white-space:normal}
-  #app.app-container[data-view="mobile"] .tree-size{margin-left:auto;flex:0 0 auto;padding-top:1px}
+  #app.app-container[data-view="mobile"] .tree-size{grid-area:size;margin-left:auto;flex:0 0 auto;padding-top:1px}
   #app.app-container[data-view="mobile"] .tree-children{padding-left:8px;margin-left:4px}
-  #app.app-container[data-view="mobile"] .tree-pill{font-size:10px;padding:1px 5px}
-  #app.app-container[data-view="mobile"] .tree-pill .pill-sym{display:inline}
-  #app.app-container[data-view="mobile"] .tree-pill .pill-txt{display:none}
-  #app.app-container[data-view="mobile"] .ext-suggest{padding:1px 5px;margin-left:2px;font-size:10px}
-  #app.app-container[data-view="mobile"] .ext-suggest .sug-sym{display:inline}
-  #app.app-container[data-view="mobile"] .ext-suggest .sug-txt{display:none}
+  #app.app-container[data-view="mobile"] .tree-pill{font-size:10px;padding:1px 6px}
+  #app.app-container[data-view="mobile"] .tree-pill .pill-sym{display:none}
+  #app.app-container[data-view="mobile"] .tree-pill .pill-txt{display:inline}
+  #app.app-container[data-view="mobile"] .ext-suggest{padding:1px 6px;margin-left:0;font-size:10px}
+  #app.app-container[data-view="mobile"] .ext-suggest .sug-sym{display:none}
+  #app.app-container[data-view="mobile"] .ext-suggest .sug-txt{display:inline}
   #app.app-container[data-view="mobile"] .extmode-btn{padding:0 6px;font-size:10.5px;line-height:20px;min-height:26px}
   #app.app-container[data-view="mobile"] .extmode-btn .em-sym{display:inline}
   #app.app-container[data-view="mobile"] .extmode-btn .em-txt{display:none}
@@ -2303,6 +2325,16 @@
   #app.app-container[data-view="mobile"] .ext-ext-row .ext-priv-tag,
   #app.app-container[data-view="mobile"] .ext-ext-row .ext-flag:not(.ext-order){order:3}
   #app.app-container[data-view="mobile"] .ext-ext-row .ext-auto{flex:0 0 auto;margin-left:auto;order:3;flex-wrap:wrap}
+  /* 开发者页设置开关与账号列表（UI-05）：窄屏允许说明文字换行落到第二行，消除右边界裁切；
+     账号内列表取消 min-height:80px 与内部 overflow，避免空洞与多滚动条。 */
+  #app.app-container .ext-accounts .ext-list{min-height:0;overflow:visible}
+  #app.app-container[data-view="mobile"] .ext-ref-switch{flex-wrap:wrap;align-items:flex-start;row-gap:3px;padding:4px 0}
+  #app.app-container[data-view="mobile"] .ext-ref-switch input{margin-top:2px}
+  #app.app-container[data-view="mobile"] .ext-ref-switch .esr-name{white-space:normal}
+  #app.app-container[data-view="mobile"] .ext-ref-switch .esr-hint{
+    flex:1 0 100%;max-width:100%;padding-left:23px;margin-left:0;box-sizing:border-box;
+    text-align:left;white-space:normal;overflow-wrap:anywhere;line-height:1.4
+  }
 
   /* 窄屏不再用 @media 重复一套布局：JS 按容器宽度写 data-view="mobile"，
      上一段 [data-view="mobile"] 规则即唯一布局来源（2026-11-11 统一）。 */
@@ -2425,7 +2457,8 @@
 /* 二级分段独立槽位条（2026-12-06 用户裁定：主/副导航物理分离）。
    二级分段不再待在 .panel-head--switch 的 .panel-actions 里，避免挤压裁掉一级主按钮；
    独占一行、左对齐、自带分隔，窄屏允许自身横向滚动而不撑破页面。 */
-#app.app-container .transfer-subbar{flex:0 0 auto;display:flex;align-items:center;gap:8px;
+#app.app-container .transfer-subbar,
+#app.app-container .ext-subbar{flex:0 0 auto;display:flex;align-items:center;gap:8px;
   min-width:0;padding:6px 10px;border-bottom:1px solid var(--border);
   background:var(--panel-3);
   background:color-mix(in srgb,var(--panel-3) 55%,transparent);
@@ -2433,6 +2466,7 @@
 /* 分段条不得被 `max-width:100%` 压回容器宽度：子栏自身横向滚动就是为了让整条分段
    保持固有宽度、按钮文字不被压扁/裁掉。这里只固定 flex 收缩，不设宽度上限。 */
 #app.app-container .transfer-subbar .segmented{flex:0 0 auto}
+#app.app-container .ext-subbar .segmented{flex:0 0 auto}
 #app.app-container .transfer-subtabs{flex:0 0 auto;padding:6px 12px 0;display:flex;align-items:center;gap:8px}
 #app.app-container .transfer-subpane{flex:1 1 auto;min-height:0;display:flex;flex-direction:column}
 #app.app-container .transfer-subpane[hidden]{display:none}

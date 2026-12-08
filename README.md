@@ -12,11 +12,11 @@
 
 | 桌面工作台 | 移动端 |
 | :---: | :---: |
-| ![桌面工作台：图表、数据包列表与配额](docs/assets/shots/desktop-03-workbench-demo.png) | ![移动端工作台与抽屉](docs/assets/shots/mobile-03-workbench-demo.png) |
+| ![桌面工作台：图表、数据包列表与配额](docs/public/assets/shots/desktop-03-workbench-demo.png) | ![移动端工作台与抽屉](docs/public/assets/shots/mobile-03-workbench-demo.png) |
 
 | 扩展管理 | 迁移与备份 |
 | :---: | :---: |
-| ![扩展管理：宿主与包内扩展清单](docs/assets/shots/desktop-05-extension-manager.png) | ![局域网与云端迁移面板](docs/assets/shots/desktop-08-transfer-cloud.png) |
+| ![扩展管理：宿主与包内扩展清单](docs/public/assets/shots/desktop-05-extension-manager.png) | ![局域网与云端迁移面板](docs/public/assets/shots/desktop-08-transfer-cloud.png) |
 
 截图全部来自教程演示模式，不含真实数据。
 
@@ -113,7 +113,7 @@ npm run check:docs-render   # 文档站渲染守卫（正文零未解析 Markdow
 
 ### 近期体验与稳定性架构特性
 
-- **双引擎扫码与拍照兜底**：`BarcodeDetector` 原生硬件解码优先 + `jsQR` 通用回退；在非 HTTPS 局域网地址或无摄像头设备上自动切至拍照/相册选图离线解码，不静默关层。
+- **双引擎扫码与拍照兜底**：`BarcodeDetector` 原生硬件解码优先 + `jsQR` 通用回退；`http://192.168.x.x` 局域网 IP 下浏览器会硬禁用实时摄像头与 WebRTC，此时自动引导使用拍照 / 相册离线解码，或改用 `https://`、回环地址、APK / Tauri 原生壳与 PureTavern Pages 访问（详见 [传输与备份](docs/public/transfer.md)）。
 - **转换前分卷预检与结构化失败诊断**：入队前检测已知多卷包缺卷并给出选择；转换失败在任务队列内联展示阶段、出错条目、原因与修复建议。
 - **响应式槽位解耦与极简色带**：移动端主副导航物理分层不裁切；任务队列行禁止垂直压缩裁字；条形占用图可平滑缩至 `12px` 单条色带并保留颜色比例。
 - **同构复用、单一实现**：占用条统一由 `buildUsageBarModel()` 一个纯函数出模型（极小切片有最小可视宽度、支持 Top-N 归并与 ok/warn/danger 分级）；体积与时间格式化只留 `format-model.js` / `logger.js` 两处导出；教程演示模式的「可演练 / 必须退出教程」由声明式策略表 `TUTORIAL_GUARD_POLICY` 统一判定，视图里不再散落判断分支。
@@ -130,3 +130,20 @@ npm run check:docs-render   # 文档站渲染守卫（正文零未解析 Markdow
 ## 许可
 
 [AGPL-3.0-or-later](LICENSE)
+
+## 第三方来源
+
+本仓使用、移植或内联的全部第三方代码与设计来源，**逐项到文件级**列于
+[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)，包含许可条款与移植落点。
+
+要点：
+
+- **更新中心**的三档版本通道、状态机与领先/落后对比移植自
+  [Luker](https://github.com/funnycups/Luker)（AGPL-3.0-or-later，Copyright (C) 2026 FunnyCups）的
+  `public/scripts/update-center.js`（`buildTransitionPill` / `getHeaderDescriptor` / `getFooterLinkMeta` /
+  `VALID_RINGS` / `ACTIONABLE_STATUSES`），落点为 `src/core/update-check.js`，不含上游的桌面端/APK/Docker 安装能力；
+  详细模块对照见 [开发者指南 · 更新中心模块](docs/dev/DEVELOPER-GUIDE.md)。
+- **内联库**：zip.js（BSD-3-Clause）、fzstd（MIT）、jsQR（Apache-2.0）、
+  qrcode-generator（MIT）、SQLite WASM（MIT）、Font Awesome（CC BY 4.0 / MIT / OFL 1.1），
+  均存于 `src/vendor/`，运行时零 CDN。
+

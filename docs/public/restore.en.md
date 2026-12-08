@@ -131,4 +131,4 @@ On hosts that support chunked restore (**Luker only**), the plugin splits very l
 
 - On success, the notice bar offers a "Refresh page" button; refresh to see the restored content;
 - If the package carries an extension list, the plugin walks you through installing those extensions;
-- See [Extension manager and packaging](extensions.en.html) for details.
+- See [Extension manager and packaging](extensions.en.md) for details.

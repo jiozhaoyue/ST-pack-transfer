@@ -81,7 +81,7 @@ disabled 的 `title` 与点击 toast 共用同一词条，需补 zh / en-US 对�
 
 - 分辨率只有**一个产品断点 860px**：`style.css:2344` 的 `@media (max-width:860px)` 与 `src/ui/workbench-view.js:788` 的 `MOBILE_MAX_WIDTH = 860` 同源，860 以下数据包区改为切页按钮而非侧栏。
 - 390 / 439 / 768 / 1200 是**守卫仿真视口**（`DEVELOPER-GUIDE.md:221` 的 `npm run check:ext-responsive`），用于测量列表行是否折裂，不是产品断点。
-- 各分辨率下的面板显示与用户视角说明见 [安装与部署](install.md) 的「分辨率行为对照」节。
+- 各分辨率下的面板显示与用户视角说明见 [安装与部署](../public/install.md) 的「分辨率行为对照」节。
 
 ## 五、真源与复核
 

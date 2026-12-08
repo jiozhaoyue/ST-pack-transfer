@@ -6,7 +6,7 @@ translation: pending
 
 # 开发者指南
 
-本页面向想阅读源码、构建或参与改进的开发者。普通用户请从 [安装与部署](install.md) 开始。
+本页面向想阅读源码、构建或参与改进的开发者。普通用户请从 [安装与部署](../public/install.md) 开始。
 
 ## 一、运行形态
 
@@ -189,6 +189,10 @@ npm run qa:static        # 静态守卫串跑
 - **面板帮助入口契约**：每个切换视图面板头须有 `.help-btn[data-help="<key>"]` 节点（`src/ui/workbench-template.js`），`key` 对应 `workbench-view.js` 的 `HELP` 字典；点击由 `document.querySelectorAll('[data-help]')` 统一委托到 `openHelp(key)`。缺失模板节点会导致「帮助」与「教程」截图同 MD5（历史事故：transfer 视图漏节点）。帮助节点用 `<a role="button">` 承载以避开控件消费点守卫。
 - **空态大屏居中**：空态时 `.chart-stack:has(> .chart-empty-guide)` 切 `display:flex` + `justify-content:center`，消除 1600×950 下半部留白；不得依赖 `align-content` 对 block 容器生效。
 - **底部状态条对比度**：进度条次级文字（`.progress-hint` / `.app-version`）用 `var(--muted)`，禁止再叠 `opacity` 压低对比。
+- **物理槽位分离与响应式收敛（2026-12-09 审计修复）**：
+  - 扩展管理页签 `#extmgr-tabs` 与 `#transfer-tabs` 同构物理迁出 `.panel-head--switch`，独立落入 `.ext-subbar` 槽位，避免窄屏顶栏碰撞遮挡主视图按钮；
+  - 手机端 `.tree-row` 采用两行布局（第一行 `.tree-main` + `.tree-size`，第二行跨列 `.tree-subrow` 左承状态短文 `.tree-status`、右承 `.tree-extra` 操作），取消手机端 `(✓)` 符号缩写，避免「一行三个对勾」与极窄屏（320px）类目名折行；
+  - 数据包卡片 `.vol-chart` 移除重复 `.vc-legend` 图例（颜色由紧邻 `.chart-tree` 的 `.tree-dot` 解释），`#si-bar` / `#si-legend` 经 `siEntryById` 还原 `categoryKey` 类目配色；`.zone-toolbar` 与手机端 `.ext-ref-switch .esr-hint` 允许合理折行，消除右侧按钮与说明裁切。
 - 回归守卫：`node scripts/single-template-source.js`（模板源）、`node scripts/control-consumer-guard.js`（控件消费点）、`npm test -- header-badge.test.js changelog.test.js ui-viewport-guard.test.js`。
 
 ### 本地云与实例自动化
@@ -442,6 +446,39 @@ npm run docs:verify
 - **单选与分卷组例外**：同 `splitId` 的 part 视为一组、整组算一个包。分组键 `splitGroupKeyOf()`（`index.js:1206-1208`）按 `isSplitPart && splitId` 归组。分卷元数据缺 `splitId` 时异步读包内 `_convert/split-manifest.json` 兜底（`readSplitManifest()`，`index.js:576`），读取失败退化为单包处理、不假成功（`:1233-1250`）。
 - **分卷元数据字段**：`isSplitPart` / `splitId` / `partIndex` / `partTotal`。两处 split 循环把字段随产物带出（`index.js:1805-1810`、`:2177-2181`）；`deliverCreated()` 仅在 `isSplitPart && splitId` 同时成立时写入 metadata，取不到不写（`:1845-1852`）。分卷清单由 `splitter.js:193` 写 `target`（st|l|tt|pt），`detect.js:98-112` 据此识别布局，无 `target` 旧包走回退，不假装识别成功。
 - **文案**：三条 i18n key 双语齐备——`restore.incompatible.needConvert` / `unknownLayout` / `multiSelect`（`src/i18n/locales/zh-CN.js:1753-1755`、`en-US.js:1746-1748`）。
+
+### 更新中心：参考了 Luker 的哪些模块（显式来源声明）
+
+> 本节按用户 2026-12-09 明令：**不只是「引用库」要说，参考了 Luker 的对应模块也必须写清楚**。逐项到上游文件与函数。
+
+原「更新日志面板」（设置页点版本号打开）已全面改为**更新中心**，判定逻辑与交互形态参考 Luker。上游：https://github.com/funnycups/Luker ，AGPL-3.0-or-later，Copyright (C) 2026 FunnyCups。
+
+**一、直接移植的代码（`src/core/update-check.js`）**
+
+| 本仓函数 | 上游文件与函数 |
+|---|---|
+| `parseSemverLikeVersion()` | `public/scripts/semver.js` · `parseSemverLikeVersion` |
+| `compareSemver()` | `public/scripts/semver.js` · `compareSemver` |
+| `UPDATE_RINGS` / `ACTIONABLE_STATUSES` / `normalizeRing()` | `public/scripts/update-center.js` · `VALID_RINGS` / `ACTIONABLE_STATUSES` / `normalizeRing` |
+| `buildTransition()` | `public/scripts/update-center.js` · `buildTransitionPill` |
+| `headerDescriptor()` | `public/scripts/update-center.js` · `getHeaderDescriptor` |
+| `secondaryActionLabel()`（「稍后」/「关闭」） | `public/scripts/update-center.js` · `renderFooter` 的 `isActionable ? 'Later' : 'Close'` |
+| `footerLinkMeta()`（「查看提交对比」/「查看提交」/「查看发布页」） | `public/scripts/update-center.js` · `getFooterLinkMeta` |
+
+**二、参考了机制但未复制代码**
+
+| 本仓实现 | 参考的上游机制 |
+|---|---|
+| 三档通道（正式 / 预览 / 开发） | `src/updater.js` · `fetchLatestRelease({ includePrerelease })`：预发布是否参与版本比较 |
+| 「有更新就提示」的聚合交互 | `public/scripts/extensions.js` · `checkForExtensionUpdates()` |
+| 「一个分支分版本」 | `src/updater.js` · 长驻分支仅 `release`，版本由 tag 表达；用 `git rev-list --left-right --count HEAD...@{u}` 得 ahead/behind |
+| 领先 / 落后分开计算 | 同上 ahead/behind 语义（本仓改用提交集合差，公式非硬编码） |
+
+**三、刻意未移植**
+
+上游更新中心还含桌面安装器下载、Android APK 分发、Docker 拉取指令、启动自动弹窗。本仓是纯前端插件，无宿主安装器执行权，故只保留判定与展示；**更新动作一律走宿主原生扩展管理器**（`/api/extensions/*`），并在插件内统一汇进 `updateInstalledExtension()` 一条通道。
+
+完整第三方清单见仓库根 `THIRD-PARTY-NOTICES.md`。
 
 ### 测试期 i18n 语言锁定（`test/helpers/i18n-setup.js`）
 

@@ -39,6 +39,24 @@ Open **Migration & backup** from the view switch at the top of the panel. Select
 - **Same L2 subnet only (no external STUN)**: the plugin never contacts a public STUN / TURN server, so both devices must sit behind **the same router or the same Wi-Fi**. When a connection fails, the plugin asks you to check two things: whether both devices are on the same network, and whether the router has **AP isolation** enabled — that feature makes devices on the same Wi-Fi invisible to each other. In that case use cloud transfer or a USB drive instead.
 - **Integrity-check limit**: the transfer digest is a whole-file SHA-256, but a single file over **512 MB** cannot be digested by the browser; it falls back to a byte-level check and the UI honestly marks "digest not checked".
 
+## How QR scanning works and camera availability
+
+The QR scanner uses two fully offline decoding paths with no external servers:
+
+1. **Live camera viewfinder**: uses native `BarcodeDetector` when supported and automatically falls back to local `jsQR` frame decoding.
+2. **Photo / album image fallback**: opens the system camera capture or picks an existing QR image from the album and decodes it locally in memory — **requiring neither a secure context nor a live video stream permission**.
+
+**Key rule**: opening a tavern over **`http://192.168.x.x` (LAN IP)** in a mobile or desktop browser hard-disables `getUserMedia` (live camera) and WebRTC; use **photo / album scanning** or switch to a secure access route. Standalone shells and `https://` deployments are not blocked by browser LAN restrictions:
+
+| Access route | Secure context | Live camera | Photo / album fallback | Notes |
+| --- | --- | --- | --- | --- |
+| Any `https://` domain | ✅ | ✅ | ✅ | Fully supported |
+| Loopback address | ✅ | ✅ | ✅ | Fully supported |
+| `http://192.168.x.x` (LAN IP) | ❌ | ❌ (hard-disabled by browser) | ✅ | Use photo / album scan or put HTTPS in front |
+| Mobile APK / native WebView shell (custom backend URL) | Shell-dependent | ✅ if camera permission granted | ✅ | Bypasses browser LAN block; falls back to album if ungranted |
+| Luker desktop (Tauri local shell) | ✅ | ✅ | ✅ | Local desktop window provides a secure context |
+| PureTavern Pages front-end (`https://`) | ✅ | ✅ | ✅ | Fully supported |
+
 ## Cloud backup: S3-compatible object storage
 
 Back up packages directly to S3-compatible storage such as Alibaba Cloud OSS, Tencent Cloud COS, Cloudflare R2, or MinIO:

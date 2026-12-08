@@ -1545,40 +1545,49 @@ function renderStorageInspector(){
     }
   }
   /* 存储审查占用条：条目 + 配额一律交给 buildUsageBarModel() 统一分段。
-     旧实现用 stackSegments() 自己算百分比，与配额条/图表卡各算一套（三套漂移）。 */
+     buildUsageBarModel 只产出标准 seg 字段，这里用 Map 按 id 回查原始 entry，
+     保证 #si-bar 与 #si-legend 都能准确读到 categoryKey/key 类目配色，不退化成单一色。 */
+  const siEntryById = new Map();
   const siItems = showBody
-    ? (Array.isArray(entries) ? entries : []).map((e) => ({
-      id: String(e.key ?? ''),
-      label: siEntryLabel(e),
-      bytes: Number(e.sizeBytes) || 0,
-      categoryKey: e.categoryKey,
-      key: e.key,
-      entry: e,
-    }))
+    ? (Array.isArray(entries) ? entries : []).map((e) => {
+      const id = String(e.key ?? '');
+      siEntryById.set(id, e);
+      return {
+        id,
+        label: siEntryLabel(e),
+        bytes: Number(e.sizeBytes) || 0,
+      };
+    })
     : [];
   const siQuotaBytes = showBody && Number.isFinite(Number(data?.quota?.quotaBytes))
     ? Number(data.quota.quotaBytes)
     : 0;
   const siModel = usageBarModel(siItems, { totalBytes: siQuotaBytes, minSegmentPct: 0.6 });
+  const siColorOf = (seg) => {
+    if (seg.kind === 'remainder') return 'is-remainder';
+    const entry = siEntryById.get(seg.id);
+    return categoryColorClass(entry?.categoryKey || entry?.key || seg.id);
+  };
+  const siLabelOf = (seg) => siEntryLabel(siEntryById.get(seg.id) || seg);
   const bar=document.getElementById('si-bar');
   if(bar){
     if(usageBarIsEmpty(siModel)) bar.innerHTML='';
     else{
       bar.innerHTML=usageStackHtml(siModel, {
         bare:true,
-        labelOf:(seg)=>siEntryLabel(seg.entry || seg),
+        labelOf:siLabelOf,
         sizeOf:(bytes)=>formatSize(bytes),
         /* 存储审查按类目配色（categoryColorClass），与树行图标同色，不按序号轮色。 */
-        colorOf:(seg)=>(seg.kind==='remainder' ? 'is-remainder' : categoryColorClass(seg.categoryKey||seg.key)),
+        colorOf:siColorOf,
       });
     }
   }
   const legend=document.getElementById('si-legend');
   if(legend){
     legend.innerHTML=usageLegendHtml(siModel, {
-      labelOf:(seg)=>siEntryLabel(seg.entry || seg),
+      labelOf:siLabelOf,
       sizeOf:(bytes)=>formatSize(bytes),
-      colorOf:(seg)=>categoryColorClass(seg.categoryKey||seg.key),
+      colorOf:siColorOf,
       className:'si-legend-list',
     });
   }
@@ -1729,6 +1738,8 @@ function renderTreeRows(nodes,depth,scope,readonly,tools,totalMb,drill,colorMap,
         : '<button class="tree-toggle" data-node="'+idE+'" aria-label="'+labE+' '+t('chart.expand')+'">'
           +'<svg class="chev" viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 5l7 7-7 7"/></svg></button>')
       : '<button class="tree-toggle empty" aria-hidden="true"></button>';
+    const statusHtml = extSuggestHtml
+      + (showGenericPill ? '<span class="tree-pill '+pillCls+'" title="'+pillText+'"><span class="pill-sym" aria-hidden="true">'+pillSym+'</span><span class="pill-txt">'+pillText+'</span></span>' : '');
     out+='<div class="tree-row'+(expanded?' expanded':'')+'" data-id="'+idE+'" style="--depth:'+depth+'">'
       +'<span class="tree-main">'
       +toggleHtml
@@ -1738,20 +1749,21 @@ function renderTreeRows(nodes,depth,scope,readonly,tools,totalMb,drill,colorMap,
       +(depth===0 && colorCls ? '<span class="tree-dot '+colorCls+'" aria-hidden="true"></span>' : '')
       +svg(n.icon,'tree-ico')
       +'<span class="tree-label'+(inMax&&hasKids?' is-drill':'')+'"'+(inMax&&hasKids?' data-voldrill="'+idE+'"':'')+' title="'+labE+'">'+labE+(n.badge?'<span class="sub">'+badgeE+'</span>':'')+(n.note?'<span class="sub">'+noteE+'</span>':'')+(nodePrivateIncompatible(n)?'<span class="sub is-incompat" title="'+t('private.incompatibleHint')+'">'+t('private.incompatible')+'</span>':'')+'</span>'
-      +extSuggestHtml
-      +(showGenericPill?'<span class="tree-pill '+pillCls+'" title="'+pillText+'"><span class="pill-sym" aria-hidden="true">'+pillSym+'</span><span class="pill-txt">'+pillText+'</span></span>':'')
       +keepIncompatHtml
       +'</span>'
       +'<span class="tree-occ" aria-hidden="true"><i class="'+colorCls+'" style="width:'+pct+'%"></i></span>'
       +'<span class="tree-size">'+fmtMB(n.mb)+'</span>'
-      +'<span class="tree-extra">'
-        +extModeControlOf(n)
-        +(hasKids && !readonly ? '<span class="row-bulk">'
-          +'<button data-suball="all" data-subnode="'+idE+'" title="'+t('chart.selectAll')+'">✓</button>'
-          +'<button data-suball="none" data-subnode="'+idE+'" title="'+t('chart.selectNone')+'">✕</button>'
-          +'<button data-suball="invert" data-subnode="'+idE+'" title="'+t('chart.invert')+'">⇄</button>'
-        +'</span>' : '')
-        +(drill && hasKids ? '<button class="tree-mini vol-drill" data-voldrill="'+idE+'" title="'+t('chart.drill')+'">›</button>' : '')
+      +'<span class="tree-subrow">'
+        +'<span class="tree-status">'+statusHtml+'</span>'
+        +'<span class="tree-extra">'
+          +extModeControlOf(n)
+          +(hasKids && !readonly ? '<span class="row-bulk">'
+            +'<button data-suball="all" data-subnode="'+idE+'" title="'+t('chart.selectAll')+'">✓</button>'
+            +'<button data-suball="none" data-subnode="'+idE+'" title="'+t('chart.selectNone')+'">✕</button>'
+            +'<button data-suball="invert" data-subnode="'+idE+'" title="'+t('chart.invert')+'">⇄</button>'
+          +'</span>' : '')
+          +(drill && hasKids ? '<button class="tree-mini vol-drill" data-voldrill="'+idE+'" title="'+t('chart.drill')+'">›</button>' : '')
+        +'</span>'
       +'</span>'
       +'</div>';
     if(hasKids && expanded && !inMax){
@@ -1799,24 +1811,6 @@ function selectedMbMap(nodes, scope){
   (nodes||[]).forEach(visit);
   return map;
 }
-/* 图表内嵌最小图例（2026-12-06 P1）：颜色此前只靠下方树行的 `.tree-dot` 解释，
-   树一折叠 `.vol-chart` 就退化成「一条没有说明的彩色带」。这里在图表本体下方
-   固定渲染「前三类 + 其他 N 类」，折叠与否都有解释，且不依赖 hover（触屏可用）。 */
-function volLegendHtml(items, total){
-  if(!items || !items.length) return '';
-  /* 2026-12-08：改为消费 buildUsageBarModel() 的段（与配额条/存储审查同一真源），
-     避免图例百分比与色带 flex-grow 各算一套。 */
-  const TOP = 3;
-  const model = usageBarModel(items, { totalBytes: total, topN: TOP, minSegmentPct: 0 });
-  return usageLegendHtml(model, {
-    labelOf:(seg)=>(seg.kind === 'others'
-      ? t('chart.others') + ' ' + (seg.count || 0)
-      : seg.label),
-    sizeOf:(bytes)=>Math.round(Number(bytes) / (1024 * 1024) * 10) / 10 + ' MB',
-    colorOf:(seg)=>(seg.kind === 'others' ? 'is-others' : volColorClass(seg.colorIndex)),
-    className:'vc-legend',
-  });
-}
 function volChartHtml(nodes, fmt, mbMap, height){
   const { items, total } = volChartData(nodes, mbMap);
   if(!items.length) return '<div class="vol-chart is-empty" data-volchart="1"></div>';
@@ -1833,8 +1827,7 @@ function volChartHtml(nodes, fmt, mbMap, height){
       offset -= seg.pct;
       return arc;
     }).join('');
-    return '<div class="vol-chart is-donut"'+heightStyle+' data-volchart="1"><svg class="vc-donut" viewBox="0 0 42 42" role="img">'+arcs+'</svg></div>'
-      + volLegendHtml(items, total);
+    return '<div class="vol-chart is-donut"'+heightStyle+' data-volchart="1"><svg class="vc-donut" viewBox="0 0 42 42" role="img">'+arcs+'</svg></div>';
   }
   const segs = usageStackHtml(barModel, {
     bare:true,
@@ -1843,9 +1836,8 @@ function volChartHtml(nodes, fmt, mbMap, height){
     labelOf:(seg)=>seg.label,
   });
   /* .vc-stack 是图表自己的容器（占满可用高度），段直接放进去；
-     段样式由 .usage-seg 提供，与 #si-bar 完全同源，不另写第二套。 */
-  return '<div class="vol-chart is-bar"'+heightStyle+' data-volchart="1"><div class="vc-stack">'+segs+'</div></div>'
-    + volLegendHtml(items, total);
+     段样式由 .usage-seg 提供，与 #si-bar 完全同源，颜色由下方 .chart-tree 的 .tree-dot 唯一解释。 */
+  return '<div class="vol-chart is-bar"'+heightStyle+' data-volchart="1"><div class="vc-stack">'+segs+'</div></div>';
 }
 function volColorMap(nodes, mbMap){
   const map = {};

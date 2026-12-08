@@ -251,3 +251,39 @@ describe('390px 三联按钮单行不折行 + 教程叠压互斥', () => {
     expect(view).toContain('const label = hasKey(key) ? t(key) : tt(fallbackKey||key, key);');
   });
 });
+
+describe('2026-12-09 全域实机 UI 审计修复回归守卫（UI-01 ~ UI-07）', () => {
+  it('UI-01：volChartHtml 不再输出重复颜色图例 volLegendHtml / .vc-legend（颜色由下方树行 .tree-dot 解释）', () => {
+    expect(view).not.toContain('function volLegendHtml');
+    expect(view).not.toContain('vc-legend');
+  });
+
+  it('UI-02：树行拆分出 .tree-status 与 .tree-subrow，手机端取消 (✓) 圆形对勾与防 320px 挤折', () => {
+    expect(view).toContain('class="tree-subrow"');
+    expect(view).toContain('class="tree-status"');
+    expect(css).toContain('#app.app-container .tree-subrow{display:contents}');
+    expect(css).toMatch(/#app\.app-container\[data-view="mobile"\] \.tree-pill \.pill-sym\{display:none\}/);
+    expect(css).toMatch(/#app\.app-container\[data-view="mobile"\] \.tree-pill \.pill-txt\{display:inline\}/);
+  });
+
+  it('UI-04：#extmgr-tabs 物理分离到 .ext-subbar，不再挤在顶栏 .panel-actions 内', () => {
+    const extHeadStart = tpl.indexOf('id="extension-view"');
+    const extSubbarIdx = tpl.indexOf('class="ext-subbar"', extHeadStart);
+    const extTabsIdx = tpl.indexOf('id="extmgr-tabs"', extHeadStart);
+    const panelActionsEnd = tpl.indexOf('</div>', tpl.indexOf('class="panel-actions"', extHeadStart));
+    expect(extSubbarIdx).toBeGreaterThan(panelActionsEnd);
+    expect(extTabsIdx).toBeGreaterThan(extSubbarIdx);
+    expect(css).toContain('#app.app-container .ext-subbar');
+  });
+
+  it('UI-05/06：手机端 .esr-hint 与 .zone-toolbar 允许换行且不右溢', () => {
+    expect(css).toMatch(/#app\.app-container \.zone-toolbar\{[^}]*flex-wrap:wrap/);
+    expect(css).toMatch(/#app\.app-container\[data-view="mobile"\] \.ext-ref-switch\{[^}]*flex-wrap:wrap/);
+    expect(css).toMatch(/#app\.app-container\[data-view="mobile"\] \.ext-ref-switch \.esr-hint\{[^}]*white-space:normal/);
+  });
+
+  it('UI-07：存储审查 #si-bar / #si-legend 按 siEntryById 还原类目配色，不因模型裁剪丢失 categoryKey', () => {
+    expect(view).toContain('const siEntryById = new Map();');
+    expect(view).toContain('categoryColorClass(entry?.categoryKey || entry?.key || seg.id)');
+  });
+});

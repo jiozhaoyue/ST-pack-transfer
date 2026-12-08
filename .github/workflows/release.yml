@@ -79,6 +79,12 @@ jobs:
           test "$size" -gt 1024 || { echo "产物过小（$size bytes），疑似构建失败"; exit 1; }
 
       # Release 已存在时用 upload --clobber 覆盖，保证重复触发幂等。
+      #
+      # 预览版 / 正式版分档（2026-12-09 用户明令）：
+      # tag 带 pre-release 标识（-beta / -rc / -alpha / -dev …）时必须用
+      # `--prerelease` 且**不能**加 `--latest`。否则 `gh release create --latest`
+      # 会把预览版标成最新正式版，正式版通道就会拿到预览版 —— 这正是分档失效的根因。
+      # 版本通道的完整约定见 THIRD-PARTY-NOTICES.md 与 README「版本通道」。
       - name: Create or update release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -86,9 +92,30 @@ jobs:
         run: |
           set -euo pipefail
           asset="dist-offline/ST-pack-transfer-offline.html"
+
+          # 与 updater 侧 belongsToRing 同一判据：版本核心之后有 `-标识` 即预发布。
+          core="${TAG#v}"
+          if [[ "$core" =~ ^[0-9]+(\.[0-9]+)*(-[0-9A-Za-z.-]+)?$ ]] && [[ "$core" == *-* ]]; then
+            is_prerelease=true
+            echo "检测到预发布标识：$TAG 将标记为 prerelease（不置 latest）"
+          else
+            is_prerelease=false
+            echo "检测到正式版：$TAG 将标记为 latest"
+          fi
+
           if gh release view "$TAG" >/dev/null 2>&1; then
             echo "Release $TAG 已存在，覆盖 asset"
             gh release upload "$TAG" "$asset" --clobber
+            if [ "$is_prerelease" = "true" ]; then
+              gh release edit "$TAG" --prerelease
+            else
+              gh release edit "$TAG" --latest
+            fi
+          elif [ "$is_prerelease" = "true" ]; then
+            gh release create "$TAG" "$asset" \
+              --title "$TAG" \
+              --generate-notes \
+              --prerelease
           else
             gh release create "$TAG" "$asset" \
               --title "$TAG" \
