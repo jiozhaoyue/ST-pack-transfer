@@ -12,6 +12,7 @@ permissions:
   pages: write
   id-token: write
   deployments: write   # 每次推送留 deployment 记录；release(tag) 时清历史置 active
+  statuses: write      # Publish two active deployments 写入受控 context docs-deployment-gate
 
 concurrency:
   group: "pages"
