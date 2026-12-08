@@ -884,17 +884,24 @@ export const checks = [
       }
       const r = runNode(verify, [], 240000);
 
-      /* 站点侧副本同步（Jekyll 只能读 docs/public/_data）。 */
+      /* 站点侧副本同步（Jekyll 只能读 docs/public/_data 与 search.json）。 */
       const kbSync = 'tooling/docs-kb-sync.mjs';
       const syncOk = !existsSync(path.join(ROOT, kbSync)) ? { ok: true } : runNode(kbSync, ['--check'], 60000);
+      const searchSync = 'tooling/docs-search-index.mjs';
+      const searchOk = !existsSync(path.join(ROOT, searchSync)) ? { ok: true } : runNode(searchSync, ['--check'], 60000);
 
-      const ok = r.ok && syncOk.ok;
+      const ok = r.ok && syncOk.ok && searchOk.ok;
+      const fails = [
+        r.ok ? '' : 'KB 校验失败',
+        syncOk.ok ? '' : '站点 KB 副本漂移',
+        searchOk.ok ? '' : '站点搜索索引 search.json 漂移',
+      ].filter(Boolean);
       return {
         ok,
         detail: ok
-          ? 'KB 真源与代码 / 生成产物 / docs 站点数据全部一致'
-          : `${r.ok ? '' : 'KB 校验失败'}${syncOk.ok ? '' : '；站点副本漂移'}`.trim(),
-        items: ok ? [] : [{ file: verify, line: 0, text: (r.detail || '').slice(0, 300) }],
+          ? 'KB 真源与代码 / 生成产物 / docs 站点数据及 search.json 全部一致'
+          : fails.join('；'),
+        items: ok ? [] : [{ file: verify, line: 0, text: [r.detail, syncOk.detail, searchOk.detail].filter(Boolean).join(' | ').slice(0, 300) }],
       };
     },
   },
