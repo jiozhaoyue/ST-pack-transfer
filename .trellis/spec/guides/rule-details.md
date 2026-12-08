@@ -3,7 +3,7 @@
 配套 `rule-catalog.md` 使用。**规则是判据，细则是判据的具体参数**。
 
 - 来源：`<HOME>\.claude\projects\D--Repo-Tavern-repo-My-repo-ST-pack-transfer\` 35 个会话、45744 行、8718 条 user 行 → 132 条真人输入 → 去重 96 条（<DATE> ~ <DATE>）。
-- 每条细则都有原文证据（日期 + session 前缀），可在 `.private/rules-audit/claude-user-messages.md` 复核。
+- 每条细则都有原文证据（日期 + session 前缀），均来自本地私有审计归档（不入库）。
 - **细则必须挂到 `rule-catalog.md` 中存在的规则**：`npm run verify:rules` 的 `details-coverage` 会校验，出现悬空规则 ID 即失败。
 - 新增细则只能追加，不得改写既有条目；细则作废时标 `[已废弃]` 并注明日期，不删除。
 
@@ -166,3 +166,4 @@
 | D-98 | R-04 | **完成声明必须内嵌证据**：正文出现「已通过 / 已实测 / 已修复 / 已验证 / 全部通过」时，同一段落 12 行内必须有围栏代码块、Markdown 图片、或含 `passed` / `PASS` / `exit code` 的原始输出；禁止只给结论、禁止旧图冒充、禁止把证据藏进折叠块。判据：`npm run verify:rules --only=evidence-in-report` 通过 | 机器守卫 `evidence-in-report`（扫描 `.trellis/audit/handoff/**`） |
 | D-99 | R-11 | **知识库单一真源**：`src/shared/kb/*.json` 是唯一事实源；运行时 `?` 帮助、Docs 站点数据、错误码文案、能力矩阵、体积阈值必须全部从它派生。禁止在文档或代码里手写第二份表格。判据：`npm run verify:rules --only=kb-single-source` 通过（内含 `tooling/kb-verify.mjs` 与 `tooling/docs-kb-sync.mjs --check` 双重比对） | 机器守卫 `kb-single-source` |
 | D-100 | R-08 | **公开文档物理边界**：`docs/` 根只允许 `public/` 与 `dev/` 两个目录；`docs/public/**` 禁止出现日期、内部规则编号（`D-xx` / `R-xx` / `G-xx`）、源码行号锚点（`x.js:123`）、本机绝对路径、实例目录、环回地址、本机端口、邮箱、凭据；`docs/dev/**` 允许源码锚点但仍禁凭据。判据：`npm run verify:rules --only=docs-public-boundary` 与 `npm run check:docs-privacy` 均通过 | 机器守卫 `docs-public-boundary` + `docs-privacy-guard.js` |
+| D-101 | R-04 | **发版实证交接门禁**：推送 `v*` tag 后必须运行 `npm run verify:release -- --tag vX.Y.Z --wait` 取得远端 `checks` / `release` / `deploy` 全绿、Release 资产字节数有效、双 GitHub Pages 在线 HTTP 200 一手实证并落盘验证报告；未拿到退出码 0 实证前禁止交接或宣布已发版（日常普通 push 被动汇总保持不变） | 机器校验 `tooling/verify-github-release.mjs` |

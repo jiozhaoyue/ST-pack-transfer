@@ -32,6 +32,63 @@ function trackedFiles() {
   return gitSafe(['ls-files']).split('\n').map((s) => s.trim()).filter(Boolean);
 }
 
+function toRepoRel(absPath, rootDir = ROOT) {
+  return path.relative(rootDir, absPath).split(path.sep).join('/');
+}
+
+/**
+ * 批量校验一组相对路径是否被 .gitignore 忽略。
+ * git check-ignore 在没有任何路径命中时返回 exit 1，需捕获 stderr/stdout 并吞掉非零退出码。
+ */
+export function batchCheckGitIgnored(relPaths, rootDir = ROOT) {
+  const unique = [...new Set(relPaths.filter((r) => r && !r.startsWith('../') && r !== '..'))];
+  if (!unique.length) return new Set();
+  try {
+    const out = execFileSync('git', ['check-ignore', '--stdin'], {
+      cwd: rootDir,
+      input: unique.join('\n') + '\n',
+      encoding: 'utf8',
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    return new Set(out.split(/\r?\n/).map((s) => s.trim()).filter(Boolean));
+  } catch (err) {
+    const out = err.stdout || '';
+    return new Set(out.split(/\r?\n/).map((s) => s.trim()).filter(Boolean));
+  }
+}
+
+/** 创建带单次运行缓存的 .gitignore 检查器，避免多个守卫重复拼装缓存逻辑。 */
+function createIgnoreChecker(rootDir = ROOT) {
+  const ignoreCache = new Map();
+  return (rels) => {
+    const missing = rels.filter((r) => !ignoreCache.has(r));
+    if (missing.length) {
+      const hit = batchCheckGitIgnored(missing, rootDir);
+      for (const r of missing) ignoreCache.set(r, hit.has(r));
+    }
+    return new Set(rels.filter((r) => ignoreCache.get(r)));
+  };
+}
+
+/**
+ * 判定一组候选绝对路径在干净仓库检出（如 CI）中是否真实可达。
+ * 规则：候选路径必须存在于磁盘，且「已入库跟踪」或「未被 .gitignore 忽略」才算可达；
+ * 仅存在于本地磁盘但被 .gitignore 忽略的文件会在 CI 干净检出中缺失（本地假绿）。
+ */
+export function evaluateCandidatesReachability(candidates, { trackedSet, checkIgnored, rootDir = ROOT }) {
+  const existing = candidates.filter((p) => existsSync(p));
+  if (!existing.length) return { reachable: false, reason: 'missing' };
+  const rels = existing.map((p) => toRepoRel(p, rootDir));
+  for (const rel of rels) {
+    if (trackedSet.has(rel)) return { reachable: true, reason: 'tracked' };
+  }
+  const ignoredSet = checkIgnored(rels);
+  if (rels.some((rel) => !rel.startsWith('../') && rel !== '..' && !ignoredSet.has(rel))) {
+    return { reachable: true, reason: 'unignored' };
+  }
+  return { reachable: false, reason: 'gitignored', ignoredPaths: rels.filter((r) => ignoredSet.has(r)) };
+}
+
 function readText(rel) {
   const abs = path.join(ROOT, rel);
   if (!existsSync(abs)) return null;
@@ -313,6 +370,8 @@ export const checks = [
       // 仅校验「规则真源自身」的指针可达性：harness 指针块与规则四件套。
       // 其余 spec 文档里的示例路径属说明性引用，不在本检查的强制面内。
       const strictFiles = new Set([...HARNESS_FILES, RULES_FILE, DETAILS_FILE, IRON_FILE, TRIGGERS_FILE]);
+      const trackedSet = new Set(trackedFiles());
+      const checkIgnored = createIgnoreChecker();
       let checked = 0;
 
       const items = [];
@@ -355,9 +414,11 @@ export const checks = [
             path.resolve(path.dirname(absFile), token),
             path.join(ROOT, '.trellis/spec', token),
           ];
-          if (!candidates.some((p) => existsSync(p))) {
+          const verdict = evaluateCandidatesReachability(candidates, { trackedSet, checkIgnored });
+          if (!verdict.reachable) {
             const line = text.slice(0, m.index).split(/\r?\n/).length;
-            items.push({ file: rel, line, text: `路径断联：${token}` });
+            const suffix = verdict.reason === 'gitignored' ? '（仅本地存在且被 .gitignore 忽略，CI 不可达）' : '';
+            items.push({ file: rel, line, text: `路径断联：${token}${suffix}` });
           }
         }
       }
@@ -719,6 +780,8 @@ export const checks = [
       const imgRe = /!\[[^\]]*\]\(([^)\s]+)/g;
       const linkRe = /(?<!!)\[[^\]]*\]\(([^)\s]+)\)/g;
       const items = [];
+      const trackedSet = new Set(trackedFiles());
+      const checkIgnored = createIgnoreChecker();
       let scanned = 0;
 
       const walk = (dir) => {
@@ -744,9 +807,11 @@ export const checks = [
               if (/^(https?:|mailto:|data:|#)/i.test(raw)) continue;
               const clean = raw.split('#')[0].split('?')[0];
               if (!clean || !exts.test(clean)) continue;
-              const target = path.resolve(dir, clean);
-              if (!existsSync(target) && !existsSync(path.join(ROOT, clean))) {
-                items.push({ file: rel, line: 0, text: `断链 -> ${raw}` });
+              const candidates = [path.resolve(dir, clean), path.join(ROOT, clean)];
+              const verdict = evaluateCandidatesReachability(candidates, { trackedSet, checkIgnored });
+              if (!verdict.reachable) {
+                const suffix = verdict.reason === 'gitignored' ? '（仅本地存在且被 .gitignore 忽略，CI 不可达）' : '';
+                items.push({ file: rel, line: 0, text: `断链 -> ${raw}${suffix}` });
               }
             }
           }

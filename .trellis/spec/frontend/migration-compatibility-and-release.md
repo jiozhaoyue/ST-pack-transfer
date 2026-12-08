@@ -198,6 +198,18 @@ TaskManager.start(id, label, { resumable, totalBytes }) -> control
     npm run e2e:web
 
 运行 e2e 前先核实运行器参数和 Dev 身份，不因列表写了命令就直接连接实例。
+
+## 7. GitHub 发版实证与交接硬门禁（强制流程）
+
+1. 本地全部校验（`npm run verify:rules`、`npm run qa:static`、`npm run docs:verify`、`npm run docs:build`、`npm run check:docs-render`、`npm run build`、`npm run build:offline`、`npm test`）全部通过后再提交与推送。
+2. 推送 `main` 与 `vX.Y.Z` tag 后，**严禁立即写交接或宣布发版完成**，必须运行：
+   `npm run verify:release -- --tag vX.Y.Z --wait`
+3. 门禁必须依次取得并落盘五项一手远端证据（任一失败或超时即返回非 0 退出码，阻止交接）：
+   - `checks.yml` 在目标 tag 提交上 `conclusion === 'success'`；
+   - `release.yml` 成功，`gh release view vX.Y.Z` 非草稿、预发布标志与 tag 一致、资产 `ST-pack-transfer-offline.html` 存在且大小 `> 1024` 字节；
+   - `deploy.yml` 成功，`github-pages` 与 `github-pages-docs` 两个环境各有且仅有 1 条 `success` 状态 deployment；
+   - 线上根页与 `/docs/` 在线 HTTP `200` 可达，Release 离线 HTML 下载链 HTTP `200`/`302` 可达；
+   - 拉取 CI 被动回传提交（`.github/run-report/log.md`）并写入最终实证交接报告。
 本仓 package.json 未定义 lint/typecheck 命令，不虚构 npm run lint 或 typecheck 的通过结果。
 
 **2026-10-13 实测读数**：`npm test` 718 passed / 2 skipped / 71 文件（基线 669，零回退）；

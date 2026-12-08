@@ -37,7 +37,15 @@
    两个 URL 都 200。
 8. 本地服务（3040 等）不属于“两个 page”，不得混用该词汇报。
 
-## 三、验证命令
+## 三、验证命令与发版交接门禁（MUST）
+
+推送版本提交与 `v*` tag 后，**必须**执行统一发版验真脚本有界等待并校验远端一手结果（未返回退出码 `0` 前严禁交接或宣布上线）：
+
+```bash
+npm run verify:release -- --tag vX.Y.Z --wait
+```
+
+手查补充命令：
 
 ```bash
 gh workflow run "Deploy to GitHub Pages" --ref main

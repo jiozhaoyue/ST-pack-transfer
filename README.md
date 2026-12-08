@@ -102,6 +102,7 @@ npm test               # 单元测试
 ```bash
 npm test                    # 单元测试
 npm run verify:rules        # 规则校验
+npm run verify:release      # 远端 GitHub 发版实证校验（tag/workflows/Release/双 Pages HTTP 200）
 npm run check:css-scope     # CSS 作用域守卫
 npm run check:dom-injection # DOM 注入守卫
 npm run check:dom-refs      # 双向 DOM 契约守卫

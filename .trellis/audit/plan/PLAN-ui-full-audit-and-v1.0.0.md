@@ -70,3 +70,13 @@
 - [x] **REL-03 运行全部静态/规则守卫：`npm run qa:static`、`npm run verify:rules`、`npm run check:kb`、`npm run check:download-html`、`npm run check:login-state`、`npm run check:offline`**
 - [x] **REL-04 运行双 locale 全量单测（`zh-CN` 与 `en-US`）及业务/离线/更新面板 CDP 探针全部全绿**
 - [x] **REL-05 补留 `mini-trellis` 交接记录，按显式 pathspec 提交全部更改、更新 `v1.0.0` tag 并推送至 `origin`**
+
+## 四、CI 发布阻断修复（待下一会话执行）
+
+> 2026-12-09 推送 `85ea23c` 与 `v1.0.0` 后，`checks.yml`（Run ID `48124314245`）因以下两项本地假绿问题失败，导致 `release.yml` 与 `deploy.yml` 门禁拦截发布：
+
+- [x] **CI-01 修复 `.trellis/spec/guides/rule-details.md:6` 指向被忽略目录 `.private/rules-audit/claude-user-messages.md` 的 `rule-paths-resolve` 断联报错**
+- [x] **CI-02 修复 `README.en.md:49` 指向被忽略目录 `test-results/network-functions-list.md` 的 `docs-md-links` 断链报错**
+- [x] **CI-03 加固 `tooling/rules/checks.mjs`（`rule-paths-resolve` 与 `docs-md-links`）拦截指向 `.gitignore` 忽略路径的本地假绿**
+- [x] **CI-04-FLOW 固化「验证 GitHub 发版成功才能交接」全域铁律 115 + Stop Hook + `tavern-harness` + `npm run verify:release` 流程化门禁**
+- [ ] **CI-04 重跑全量校验与测试并提交推送 `main` 与 `v1.0.0` tag，确认 GitHub Release 与双 GitHub Pages 实际发布成功**

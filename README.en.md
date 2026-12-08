@@ -46,7 +46,7 @@ Pure conversion, analysis, splitting, manifesting and LAN transfer (peer-to-peer
 - **Automatic network access by default**: opening the issue-report panel calls the GitHub API to trace upstream coordinates and fetch issue templates (only when missing locally); failures degrade silently without affecting the main UI.
 - **User-triggered only**: checking updates, per-extension auto update (rules required first), cloud commit log, issue submission, tutorial sample list sync, S3 / WebDAV cloud repos and OAuth authorization — each needs a manual action or configured credentials.
 
-The full list with endpoints, triggers and fallback behavior: [network functions list](test-results/network-functions-list.md).
+The full list with endpoints, triggers and fallback behavior is documented in the local network functions list (local test artifact, not tracked in Git or published to the docs site).
 
 ## Installation
 
@@ -102,6 +102,7 @@ Credentials are only needed for external services; every other feature works wit
 ```bash
 npm test                    # unit tests
 npm run verify:rules        # rule verification
+npm run verify:release      # verify GitHub release, workflows, offline asset & Pages live HTTP 200
 npm run check:css-scope     # CSS scope guard
 npm run check:dom-injection # DOM injection guard
 npm run check:dom-refs      # bidirectional DOM ref guard
