@@ -23,7 +23,7 @@ describe('GitHub 发版实证校验器纯判定逻辑', () => {
     expect(isPrereleaseTag('v1.0.0-rc.2')).toBe(true);
   });
 
-  it('evaluateWorkflowRuns 精确区分 pending / fail / pass', () => {
+  it('evaluateWorkflowRuns 精确区分 pending / fail / pass，并优先匹配目标 branch/tag', () => {
     expect(evaluateWorkflowRuns({ workflow: 'checks.yml', sha: 'abc', runs: [] }).state).toBe('pending');
     expect(evaluateWorkflowRuns({
       workflow: 'checks.yml',
@@ -38,10 +38,14 @@ describe('GitHub 发版实证校验器纯判定逻辑', () => {
     const pass = evaluateWorkflowRuns({
       workflow: 'checks.yml',
       sha: 'abc',
-      runs: [{ headSha: 'abc', status: 'completed', conclusion: 'success', databaseId: 3, url: 'https://example.test/3' }],
+      branch: 'v1.0.0',
+      runs: [
+        { headSha: 'abc', headBranch: 'main', status: 'completed', conclusion: 'success', databaseId: 3, url: 'https://example.test/3' },
+        { headSha: 'abc', headBranch: 'v1.0.0', status: 'in_progress', conclusion: '', databaseId: 4, url: 'https://example.test/4' },
+      ],
     });
-    expect(pass.state).toBe('pass');
-    expect(pass.runId).toBe(3);
+    expect(pass.state).toBe('pending');
+    expect(pass.runId).toBe(4);
   });
 
   it('evaluateReleasePayload 拦截草稿、预发布错配、缺资产或空资产', () => {
@@ -107,10 +111,11 @@ describe('GitHub 发版实证校验器纯判定逻辑', () => {
     });
     expect(badHtml.ok).toBe(false);
 
-    const cli = parseCliArgs(['--tag', 'v1.0.0', '--wait', '--timeout-sec=600', '--json']);
+    const cli = parseCliArgs(['--tag', 'v1.0.0', '--wait', '--timeout-sec=600', '--log-dir', '/tmp/ci-logs', '--json']);
     expect(cli.tag).toBe('v1.0.0');
     expect(cli.wait).toBe(true);
     expect(cli.timeoutSec).toBe(600);
+    expect(cli.logDir).toBe('/tmp/ci-logs');
     expect(cli.json).toBe(true);
   });
 });

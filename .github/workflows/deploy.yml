@@ -59,6 +59,7 @@ jobs:
           for env_name in github-pages github-pages-docs; do
             ids=$(gh api "repos/${GITHUB_REPOSITORY}/deployments?environment=${env_name}&per_page=100" --jq '.[].id' || true)
             for id in $ids; do
+              gh api -X POST "repos/${GITHUB_REPOSITORY}/deployments/${id}/statuses" -f state=inactive > /dev/null || true
               gh api -X DELETE "repos/${GITHUB_REPOSITORY}/deployments/${id}" --silent
             done
           done

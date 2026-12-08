@@ -12,13 +12,14 @@
  * 用法：
  *   node tooling/verify-github-release.mjs [--tag v1.0.0] [--wait] [--timeout-sec 900] [--poll-sec 20] [--out path] [--json]
  */
-import { execFileSync } from 'node:child_process';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawn } from 'node:child_process';
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 export const DEFAULT_ASSET_NAME = 'ST-pack-transfer-offline.html';
+export const DEFAULT_LOG_DIR = path.join(ROOT, 'test-results', 'ci-logs');
 export const MIN_ASSET_BYTES = 1024;
 const HTTP_TIMEOUT_SEC = 15;
 
@@ -37,9 +38,12 @@ export function isPrereleaseTag(tag) {
   return /^[0-9]+(\.[0-9]+)*(-[0-9A-Za-z.-]+)?$/.test(core) && core.includes('-');
 }
 
-export function evaluateWorkflowRuns({ workflow, sha, runs }) {
+export function evaluateWorkflowRuns({ workflow, sha, branch = '', runs }) {
   const list = Array.isArray(runs) ? runs : [];
-  const matching = list.filter((r) => !sha || r.headSha === sha);
+  const bySha = list.filter((r) => !sha || r.headSha === sha);
+  const matching = branch
+    ? (bySha.filter((r) => r.headBranch === branch).length ? bySha.filter((r) => r.headBranch === branch) : bySha)
+    : bySha;
   if (!matching.length) {
     return { workflow, state: 'pending', status: 'missing', conclusion: 'no-run', runId: null, url: '' };
   }
@@ -52,6 +56,7 @@ export function evaluateWorkflowRuns({ workflow, sha, runs }) {
     conclusion: conclusion || status,
     runId: latest.databaseId ?? latest.id ?? null,
     url: latest.url || latest.html_url || '',
+    headBranch: latest.headBranch || '',
   };
   if (status !== 'completed') return { ...base, state: 'pending' };
   if (conclusion === 'success') return { ...base, state: 'pass' };
@@ -132,8 +137,9 @@ export function parseCliArgs(argv) {
     asset: DEFAULT_ASSET_NAME,
     wait: false,
     timeoutSec: 900,
-    pollSec: 20,
+    pollSec: 3,
     out: '',
+    logDir: DEFAULT_LOG_DIR,
     json: false,
   };
   for (let i = 0; i < argv.length; i += 1) {
@@ -146,12 +152,14 @@ export function parseCliArgs(argv) {
     else if (a === '--timeout-sec' && argv[i + 1]) opts.timeoutSec = Number(argv[++i]);
     else if (a === '--poll-sec' && argv[i + 1]) opts.pollSec = Number(argv[++i]);
     else if (a === '--out' && argv[i + 1]) opts.out = argv[++i];
+    else if (a === '--log-dir' && argv[i + 1]) opts.logDir = path.resolve(argv[++i]);
     else if (a.startsWith('--tag=')) opts.tag = a.slice(6);
     else if (a.startsWith('--repo=')) opts.repo = a.slice(7);
     else if (a.startsWith('--asset=')) opts.asset = a.slice(8);
     else if (a.startsWith('--timeout-sec=')) opts.timeoutSec = Number(a.slice(14));
     else if (a.startsWith('--poll-sec=')) opts.pollSec = Number(a.slice(11));
     else if (a.startsWith('--out=')) opts.out = a.slice(6);
+    else if (a.startsWith('--log-dir=')) opts.logDir = path.resolve(a.slice(10));
   }
   return opts;
 }
@@ -185,36 +193,103 @@ function resolveRemoteSha(tag) {
   return { localSha, remoteSha };
 }
 
-function fetchWorkflowStatus(repo, workflow, sha) {
+function fetchWorkflowStatus(repo, workflow, sha, branch = '') {
   const runs = runGhJson([
     'run', 'list',
     '--repo', repo,
     '--workflow', workflow,
     '--commit', sha,
-    '--limit', '5',
-    '--json', 'databaseId,headSha,status,conclusion,url,createdAt',
+    '--limit', '10',
+    '--json', 'databaseId,headSha,headBranch,status,conclusion,url,createdAt',
   ]);
-  return evaluateWorkflowRuns({ workflow, sha, runs });
+  return evaluateWorkflowRuns({ workflow, sha, branch, runs });
 }
 
-function sleepMs(ms) {
-  const buf = new Int32Array(new SharedArrayBuffer(4));
-  Atomics.wait(buf, 0, 0, ms);
+/**
+ * 直接使用官方 `gh run watch --compact --exit-status` 实时流式监听远端 run，
+ * 边输出到终端边实时写入本地固定日志文件，禁止手写 sleep 轮询循环。
+ */
+function watchRunLive(repo, runId, workflow, liveLogPath, { intervalSec = 3, timeoutMs = 900000, quiet = false } = {}) {
+  return new Promise((resolve) => {
+    appendFileSync(liveLogPath, `\n=== [${new Date().toISOString()}] gh run watch ${workflow} (${runId}) ===\n`, 'utf8');
+    const child = spawn('gh', [
+      'run', 'watch', String(runId),
+      '--repo', repo,
+      '--compact',
+      '--exit-status',
+      '-i', String(Math.max(1, intervalSec)),
+    ], { cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'] });
+
+    const timer = setTimeout(() => {
+      try { child.kill('SIGTERM'); } catch {}
+    }, Math.max(5000, timeoutMs));
+
+    const forward = (chunk, isErr) => {
+      const text = chunk.toString('utf8');
+      appendFileSync(liveLogPath, text, 'utf8');
+      if (!quiet) (isErr ? process.stderr : process.stdout).write(text);
+    };
+    child.stdout.on('data', (c) => forward(c, false));
+    child.stderr.on('data', (c) => forward(c, true));
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      resolve({ code: code ?? 1 });
+    });
+  });
 }
 
-function waitForWorkflows(repo, sha, { wait, timeoutSec, pollSec }) {
-  const workflows = ['checks.yml', 'release.yml', 'deploy.yml'];
-  const deadline = Date.now() + Math.max(1, timeoutSec) * 1000;
-  while (true) {
-    const statuses = workflows.map((wf) => fetchWorkflowStatus(repo, wf, sha));
-    const failed = statuses.filter((s) => s.state === 'fail');
-    if (failed.length) return { ok: false, statuses };
-    if (statuses.every((s) => s.state === 'pass')) return { ok: true, statuses };
-    if (!wait || Date.now() >= deadline) return { ok: false, statuses, timedOut: wait };
-    const summary = statuses.map((s) => `${s.workflow}=${s.status}:${s.conclusion}`).join(', ');
-    process.stderr.write(`[verify:release] 等待远端工作流收敛（${summary}），${pollSec}s 后复核...\n`);
-    sleepMs(Math.max(1, pollSec) * 1000);
+/**
+ * 官方 `gh run view --log` / `--log-failed` 将云端完整作业日志回传落盘到本地固定路径。
+ */
+function saveCloudRunLog(repo, runId, tag, workflow, logDir, failed) {
+  if (!runId) return '';
+  mkdirSync(logDir, { recursive: true });
+  const safeWf = workflow.replace(/[^a-zA-Z0-9._-]+/g, '-');
+  const dest = path.join(logDir, `${tag}-${safeWf}-${runId}.log`);
+  const args = ['run', 'view', String(runId), '--repo', repo, failed ? '--log-failed' : '--log'];
+  try {
+    const out = execFileSync('gh', args, { cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 20 * 1024 * 1024, timeout: 60000 });
+    writeFileSync(dest, out, 'utf8');
+    return path.relative(ROOT, dest);
+  } catch (err) {
+    const fallback = ((err.stdout || '') + (err.stderr || '')).trim();
+    if (fallback) writeFileSync(dest, fallback + '\n', 'utf8');
+    return path.relative(ROOT, dest);
   }
+}
+
+async function waitForWorkflows(repo, sha, tag, opts) {
+  const workflows = ['checks.yml', 'release.yml', 'deploy.yml'];
+  const liveLogPath = path.join(opts.logDir, `live-${tag}.log`);
+  mkdirSync(opts.logDir, { recursive: true });
+  writeFileSync(liveLogPath, `[verify:release] repo=${repo} tag=${tag} sha=${sha} started=${new Date().toISOString()}\n`, 'utf8');
+
+  let statuses = workflows.map((wf) => fetchWorkflowStatus(repo, wf, sha, tag));
+  if (opts.wait) {
+    // 若某条刚推送还没创建 runId，借短等待重取一次（最多 3 次 × 2s 用 gh run list 取到 ID 后交由 gh run watch）
+    for (let attempt = 0; attempt < 5 && statuses.some((s) => !s.runId); attempt += 1) {
+      await new Promise((r) => setTimeout(r, 2000));
+      statuses = workflows.map((wf) => fetchWorkflowStatus(repo, wf, sha, tag));
+    }
+    const pendingRuns = statuses.filter((s) => s.runId && s.state === 'pending');
+    if (pendingRuns.length) {
+      await Promise.all(pendingRuns.map((s) => watchRunLive(repo, s.runId, s.workflow, liveLogPath, {
+        intervalSec: opts.pollSec,
+        timeoutSec: opts.timeoutSec,
+        timeoutMs: Math.max(5, opts.timeoutSec) * 1000,
+        quiet: opts.json,
+      })));
+      statuses = workflows.map((wf) => fetchWorkflowStatus(repo, wf, sha, tag));
+    }
+  }
+
+  for (const s of statuses) {
+    if (s.runId) {
+      s.cloudLog = saveCloudRunLog(repo, s.runId, tag, s.workflow, opts.logDir, s.state === 'fail');
+    }
+  }
+  const ok = statuses.every((s) => s.state === 'pass');
+  return { ok, statuses, liveLog: path.relative(ROOT, liveLogPath) };
 }
 
 function probeDeploymentEnv(repo, envName) {
@@ -274,7 +349,7 @@ function curlProbe(name, url, { follow = true, expectPattern = null, allowedCode
   }
 }
 
-function main() {
+async function main() {
   const opts = parseCliArgs(process.argv.slice(2));
   const tag = opts.tag || resolveDefaultTag();
   const repo = opts.repo || parseGithubRepoFromRemote(runCmd('git', ['remote', 'get-url', 'origin']));
@@ -307,8 +382,9 @@ function main() {
     }
 
     if (report.remoteTagMatch) {
-      const wfResult = waitForWorkflows(repo, localSha, opts);
+      const wfResult = await waitForWorkflows(repo, localSha, tag, opts);
       report.workflows = wfResult.statuses;
+      report.liveLog = wfResult.liveLog;
       if (!wfResult.ok) {
         for (const s of wfResult.statuses) {
           if (s.state !== 'pass') {
@@ -378,8 +454,10 @@ function main() {
     console.log(`GitHub 发版实证校验 [${repo} @ ${tag}]`);
     console.log(`- Commit SHA: ${report.sha || '未知'} (远端匹配: ${report.remoteTagMatch})`);
     for (const w of report.workflows) {
-      console.log(`- Workflow ${w.workflow}: ${w.status} / ${w.conclusion} (run_id=${w.runId ?? 'none'}) ${w.url}`);
+      const logPart = w.cloudLog ? ` [日志: ${w.cloudLog}]` : '';
+      console.log(`- Workflow ${w.workflow}: ${w.status} / ${w.conclusion} (run_id=${w.runId ?? 'none'}) ${w.url}${logPart}`);
     }
+    if (report.liveLog) console.log(`- 实时流日志: ${report.liveLog}`);
     if (report.release) {
       console.log(`- Release ${tag}: ok=${report.release.ok}, asset=${report.release.asset?.name || '无'} (${report.release.asset?.size || 0} B) ${report.release.url || ''}`);
     }

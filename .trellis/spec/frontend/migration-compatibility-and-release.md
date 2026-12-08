@@ -202,8 +202,9 @@ TaskManager.start(id, label, { resumable, totalBytes }) -> control
 ## 7. GitHub 发版实证与交接硬门禁（强制流程）
 
 1. 本地全部校验（`npm run verify:rules`、`npm run qa:static`、`npm run docs:verify`、`npm run docs:build`、`npm run check:docs-render`、`npm run build`、`npm run build:offline`、`npm test`）全部通过后再提交与推送。
-2. 推送 `main` 与 `vX.Y.Z` tag 后，**严禁立即写交接或宣布发版完成**，必须运行：
+2. 推送 `main` 与 `vX.Y.Z` tag 后，**严禁立即写交接或宣布发版完成**，严禁手写 `sleep` 轮询轮子，必须运行：
    `npm run verify:release -- --tag vX.Y.Z --wait`
+   脚本直接调用官方 `gh run watch --compact --exit-status` 与 `gh run view --log`，实时流式输出云端步进并把完整云端作业日志自动回传落盘至 `test-results/ci-logs/`。
 3. 门禁必须依次取得并落盘五项一手远端证据（任一失败或超时即返回非 0 退出码，阻止交接）：
    - `checks.yml` 在目标 tag 提交上 `conclusion === 'success'`；
    - `release.yml` 成功，`gh release view vX.Y.Z` 非草稿、预发布标志与 tag 一致、资产 `ST-pack-transfer-offline.html` 存在且大小 `> 1024` 字节；

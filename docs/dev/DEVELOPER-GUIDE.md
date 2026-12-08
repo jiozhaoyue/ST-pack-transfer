@@ -515,7 +515,7 @@ npm run docs:verify
 | 命令 | 脚本 | 用途（真源） |
 | --- | --- | --- |
 | `verify:rules` | `tooling/rules/run.mjs` | 规则校验总入口：全跑 / `--list` / `--only=id` / `--json` / `--fast`（MUST 失败 exit 1，SHOULD 失败 exit 0，脚本头 `:1-13`） |
-| `verify:release` | `tooling/verify-github-release.mjs` | GitHub 发版远端实证门禁：校验远端 tag SHA、`checks.yml`/`release.yml`/`deploy.yml` 成功、Release 资产非空、双 Pages 活跃部署及线上 HTTP 200（未通过退出码 1，禁止交接） |
+| `verify:release` | `tooling/verify-github-release.mjs` | GitHub 发版远端实证与实时云端日志回传门禁：直接调用官方 `gh run watch --compact --exit-status` 与 `gh run view --log` 将三路云端日志实时回传落盘至 `test-results/ci-logs/`，校验远端 tag SHA、`checks.yml`/`release.yml`/`deploy.yml` 成功、Release 资产非空、双 Pages 活跃部署及线上 HTTP 200（未通过退出码 1，禁止交接） |
 | `check:frontend-first` | `tooling/rules/run.mjs --only=frontend-first` | 只跑 `frontend-first` 单条规则 |
 | `check:tavern-block` | `tooling/rules/run.mjs --only=tavern-block-integrity` | 只跑 `tavern-block-integrity`（注入块完整性）单条规则 |
 | `check:rule-paths` | `tooling/rules/run.mjs --only=rule-paths-resolve` | 只跑 `rule-paths-resolve`（规范路径可解析）单条规则 |
@@ -583,5 +583,5 @@ npm run docs:verify
 1. 发版门槛全绿：`npm test`、`npm run build`、`npm run qa:static`、`npm run docs:verify`（第六章）。
 2. 文档中文源页 → 英文译文 → 教程截图 → 基线哈希必须同步：`docs:update` 人工刷新基线后，`docs:verify` 才能过；截图用 `npm run docs:shots`（仅教程演示模式、禁真实包）。
 3. 打 `v*` tag 并推送：`git tag vX.Y.Z && git push origin vX.Y.Z`。`release.yml` 构建并发布 offline HTML asset，`deploy.yml` 部署两个 Page。
-4. 运行发版远端实证门禁并等待收敛：`npm run verify:release -- --tag vX.Y.Z --wait`（自动核验 `checks.yml`/`release.yml`/`deploy.yml` 绿灯、`ST-pack-transfer-offline.html` 资产非空、双 GitHub Pages 唯一活跃 deployment 及线上两个 URL + Release 下载链 HTTP 可达，实证落盘至 `.trellis/audit/release-verify-vX.Y.Z.json`；未返回退出码 0 严禁交接或宣布已发版）。
+4. 运行发版远端实证与云端日志实时回传门禁：`npm run verify:release -- --tag vX.Y.Z --wait`（复用官方 `gh run watch --compact --exit-status` 与 `gh run view --log` 实时回传云端步进和完整作业日志落盘至 `test-results/ci-logs/`，自动核验 `checks.yml`/`release.yml`/`deploy.yml` 绿灯、`ST-pack-transfer-offline.html` 资产非空、双 GitHub Pages 唯一活跃 deployment 及线上两个 URL + Release 下载链 HTTP 可达，实证落盘至 `.trellis/audit/release-verify-vX.Y.Z.json`；未返回退出码 0 严禁交接或宣布已发版）。
 5. 拉取被动汇总报告并补全交接：`git pull --rebase origin main` 接收 `.github/run-report/log.md` 记录，全部一手证据写入交接档案。手动补部署命令：`gh workflow run "Deploy to GitHub Pages" --ref main`（第四章）。tag 与 Release 必须同时发（用户裁定，`deploy.yml:5`）。

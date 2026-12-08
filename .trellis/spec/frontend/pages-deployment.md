@@ -39,7 +39,7 @@
 
 ## 三、验证命令与发版交接门禁（MUST）
 
-推送版本提交与 `v*` tag 后，**必须**执行统一发版验真脚本有界等待并校验远端一手结果（未返回退出码 `0` 前严禁交接或宣布上线）：
+推送版本提交与 `v*` tag 后，**必须**执行统一发版验真脚本（直接调用官方 `gh run watch --compact --exit-status` 与 `gh run view --log` 将云端进度与完整作业日志实时回传落盘至 `test-results/ci-logs/`；未返回退出码 `0` 前严禁交接或宣布上线）：
 
 ```bash
 npm run verify:release -- --tag vX.Y.Z --wait
