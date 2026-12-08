@@ -1,0 +1,96 @@
+{
+  "checkedAt": "2026-12-08T18:41:11.578Z",
+  "repo": "jiozhaoyue/ST-pack-transfer",
+  "tag": "v1.0.0",
+  "sha": "58e41119cb4641fa4b33342d7f94ba9a8fabbf24",
+  "remoteTagMatch": true,
+  "workflows": [
+    {
+      "workflow": "checks.yml",
+      "status": "completed",
+      "conclusion": "success",
+      "runId": 48132800990,
+      "url": "https://github.com/jiozhaoyue/ST-pack-transfer/actions/runs/48132800990",
+      "headBranch": "v1.0.0",
+      "state": "pass",
+      "cloudLog": "test-results/ci-logs/v1.0.0-checks.yml-48132800990.log"
+    },
+    {
+      "workflow": "release.yml",
+      "status": "completed",
+      "conclusion": "success",
+      "runId": 48132801045,
+      "url": "https://github.com/jiozhaoyue/ST-pack-transfer/actions/runs/48132801045",
+      "headBranch": "v1.0.0",
+      "state": "pass",
+      "cloudLog": "test-results/ci-logs/v1.0.0-release.yml-48132801045.log"
+    },
+    {
+      "workflow": "deploy.yml",
+      "status": "completed",
+      "conclusion": "success",
+      "runId": 48132800578,
+      "url": "https://github.com/jiozhaoyue/ST-pack-transfer/actions/runs/48132800578",
+      "headBranch": "v1.0.0",
+      "state": "pass",
+      "cloudLog": "test-results/ci-logs/v1.0.0-deploy.yml-48132800578.log"
+    }
+  ],
+  "release": {
+    "ok": true,
+    "errors": [],
+    "url": "https://github.com/jiozhaoyue/ST-pack-transfer/releases/tag/v1.0.0",
+    "isPrerelease": false,
+    "asset": {
+      "name": "ST-pack-transfer-offline.html",
+      "size": 4320818,
+      "url": "https://github.com/jiozhaoyue/ST-pack-transfer/releases/download/v1.0.0/ST-pack-transfer-offline.html"
+    }
+  },
+  "deployments": {
+    "ok": true,
+    "errors": [],
+    "app": {
+      "id": 8387927548,
+      "sha": "58e41119cb4641fa4b33342d7f94ba9a8fabbf24",
+      "latestState": "success",
+      "environmentUrl": "https://jiozhaoyue.github.io/ST-pack-transfer/"
+    },
+    "docs": {
+      "id": 8387933039,
+      "sha": "58e41119cb4641fa4b33342d7f94ba9a8fabbf24",
+      "latestState": "success",
+      "environmentUrl": "https://jiozhaoyue.github.io/ST-pack-transfer/docs/"
+    }
+  },
+  "httpProbes": [
+    {
+      "ok": true,
+      "name": "Pages 应用根页",
+      "url": "https://jiozhaoyue.github.io/ST-pack-transfer/",
+      "code": 200,
+      "bytes": 2879,
+      "errors": []
+    },
+    {
+      "ok": true,
+      "name": "Pages 文档站",
+      "url": "https://jiozhaoyue.github.io/ST-pack-transfer/docs/",
+      "code": 200,
+      "bytes": 13352,
+      "errors": []
+    },
+    {
+      "ok": true,
+      "name": "Release 离线 HTML 资产",
+      "url": "https://github.com/jiozhaoyue/ST-pack-transfer/releases/download/v1.0.0/ST-pack-transfer-offline.html",
+      "code": 302,
+      "bytes": 0,
+      "errors": []
+    }
+  ],
+  "ok": true,
+  "errors": [],
+  "remoteSha": "58e41119cb4641fa4b33342d7f94ba9a8fabbf24",
+  "liveLog": "test-results/ci-logs/live-v1.0.0.log"
+}

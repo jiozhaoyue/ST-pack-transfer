@@ -79,4 +79,9 @@
 - [x] **CI-02 修复 `README.en.md:49` 指向被忽略目录 `test-results/network-functions-list.md` 的 `docs-md-links` 断链报错**
 - [x] **CI-03 加固 `tooling/rules/checks.mjs`（`rule-paths-resolve` 与 `docs-md-links`）拦截指向 `.gitignore` 忽略路径的本地假绿**
 - [x] **CI-04-FLOW 固化「验证 GitHub 发版成功才能交接」全域铁律 115 + Stop Hook + `tavern-harness` + `npm run verify:release` 流程化门禁**
-- [ ] **CI-04 重跑全量校验与测试并提交推送 `main` 与 `v1.0.0` tag，确认 GitHub Release 与双 GitHub Pages 实际发布成功**
+- [x] **CI-04 重跑全量校验与测试并提交推送 `main` 与 `v1.0.0` tag，确认 GitHub Release 与双 GitHub Pages 实际发布成功**
+  - 远端发版实证（`npm run verify:release -- --tag v1.0.0 --wait`，退出码 0，报告 `.trellis/audit/release-verify-v1.0.0.json`）：
+    - `58e4111` 上 `checks.yml`（`48132800990`）、`release.yml`（`48132801045`）、`deploy.yml`（`48132800578`）全部 `completed / success`；
+    - GitHub Release `v1.0.0` 非草稿正式发布，离线资产 `ST-pack-transfer-offline.html` 实测 `4320818` 字节（下载链 HTTP 302）；
+    - 双 Pages environment `github-pages`（`#8387927548`）与 `github-pages-docs`（`#8387933039`）各恰有 1 条 `success` deployment，线上根页与 `/docs/` 均返回 HTTP 200（`2879` / `13352` 字节）。
+  - 本机收尾校验：`npm run verify:rules` 29 项全绿 PASS，`npm test` 203 passed | 2 skipped（2543 passed | 23 skipped），退出码 0。
