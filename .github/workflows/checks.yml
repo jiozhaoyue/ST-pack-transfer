@@ -9,6 +9,7 @@ on:
 
 permissions:
   contents: read
+  pages: read
 
 jobs:
   guard:
@@ -67,12 +68,25 @@ jobs:
       - name: Docs search index in sync
         run: node tooling/docs-search-index.mjs --check
 
-      # 渲染守卫（2026-12-08 红队）：构建产物里不得残留未解析 Markdown。
-      # 线上事故：kramdown 不认 GitHub 的 `> [!NOTE]`，曾把 `[!NOTE]` 原样展示给读者。
-      # 只判 `<article class="doc-body">` 正文、且先剥掉代码块，正常 HTML 不会误报。
-      - name: Docs render guard
+      # 渲染与死链守卫（2026-12-08 红队）：使用与 deploy.yml 同源的官方 Jekyll 容器构建，
+      # 产物改写 /docs/ 前缀后同时跑站内链接校验与渲染守卫（正文不得残留未解析 Markdown）。
+      - name: Build docs (Jekyll)
+        uses: actions/jekyll-build-pages@v1
+        with:
+          source: ./docs/public
+          destination: ./_site_docs
+
+      - name: Docs render & link guard
         run: |
-          npm run docs:build
+          mkdir -p dist/docs
+          cp -r _site_docs/. dist/docs/
+          find dist/docs -name '*.html' -type f -exec sed -i \
+            -e 's|href="/ST-pack-transfer/|href="/ST-pack-transfer/docs/|g' \
+            -e 's|href="/ST-pack-transfer"|href="/ST-pack-transfer/docs/"|g' \
+            -e "s|href='/ST-pack-transfer/|href='/ST-pack-transfer/docs/|g" \
+            -e "s|href='/ST-pack-transfer'|href='/ST-pack-transfer/docs/'|g" \
+            {} +
+          node tooling/check-docs-links.mjs dist/docs
           node tooling/check-docs-render.mjs dist/docs
 
       - name: UI token guard
