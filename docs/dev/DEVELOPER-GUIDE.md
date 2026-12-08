@@ -443,6 +443,16 @@ npm run docs:verify
 - **分卷元数据字段**：`isSplitPart` / `splitId` / `partIndex` / `partTotal`。两处 split 循环把字段随产物带出（`index.js:1805-1810`、`:2177-2181`）；`deliverCreated()` 仅在 `isSplitPart && splitId` 同时成立时写入 metadata，取不到不写（`:1845-1852`）。分卷清单由 `splitter.js:193` 写 `target`（st|l|tt|pt），`detect.js:98-112` 据此识别布局，无 `target` 旧包走回退，不假装识别成功。
 - **文案**：三条 i18n key 双语齐备——`restore.incompatible.needConvert` / `unknownLayout` / `multiSelect`（`src/i18n/locales/zh-CN.js:1753-1755`、`en-US.js:1746-1748`）。
 
+### 测试期 i18n 语言锁定（`test/helpers/i18n-setup.js`）
+
+`vite.config.js` 的 `test.setupFiles` 注册了 `test/helpers/i18n-setup.js`，在所有测试文件执行前把 locale 钉死为 `zh-CN`。
+
+**为什么必须有**：`src/i18n/index.js` 的解析优先级是 `?lang=` > localStorage > `navigator.language` > `zh-CN`；而 Node 的 `navigator.language` 跟随宿主 `LANG`。本地 zh_CN 得到 `zh-CN`，GitHub Actions 的 Ubuntu runner 得到 `en-US`。大量测试按契约断言具体文案（如 `resumedNote()` 必须含「沿用断点」、`cloud.demoNoSave` 必须是「演示模式不保存配置」），于是同一提交会出现「本地全绿、CI 全红」。2026-12-08 的 v1.0.0 就因此被 `release.yml` 的 checks 门禁拒绝发布。
+
+**为什么必须钉三层**：只在 setup 里调 `setLocale()` 不够。`test/cloud-config-persist.test.js` 等文件用 `vi.resetModules()` + 动态 `import()` 模拟「刷新页面」，这会重新求值 `src/i18n`，模块级 `current` 归 null，`resolveLocale()` 又走回 `navigator.language`。setup 因此同时钉：① `Object.defineProperty` 覆盖 `navigator.language`/`languages`（环境源头，`resetModules` 无法影响）；② `localStorage` 写入（`resolveLocale` 第二优先级）；③ `setLocale()`（当前实例）。
+
+**修法边界**：不改断言（断言是真实契约，放宽等于放弃对文案接线的保护）；不改产品代码（语言跟随宿主是正确行为）；只锁测试环境——与「固定时区 / 固定随机种子」同类，属测试基础设施。
+
 ### 守卫工具链全表（`package.json` 的 check / verify / docs / qa 脚本）
 
 `package.json:21-67` 共 45 个脚本，其中 20+ 个守卫 / 校验 / 文档脚本用途如下。用途取自各脚本头部注释与 `tooling/qa-static.mjs` 的 `GUARDS` 清单（`qa-static.mjs:12-23`）。

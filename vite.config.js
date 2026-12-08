@@ -47,6 +47,14 @@ export default defineConfig({
   worker: {
     format: 'es',
   },
+  test: {
+    // 测试期统一锁定 i18n 基准语言为 zh-CN。
+    // 原因：Node 的 navigator.language 跟随宿主 LANG，GitHub Actions runner 是
+    // en-US，而大量测试按契约断言具体文案。不锁会出现「本地全绿、CI 全红」，
+    // 2026-12-08 v1.0.0 即因此被 release gate 拒绝发布。
+    // 详见 test/helpers/i18n-setup.js 的完整说明。
+    setupFiles: ['./test/helpers/i18n-setup.js'],
+  },
   // 端口显式声明 + strictPort（L0-16：禁止占用出厂/通用默认端口）。
   // dev 与 preview 共用 LOCAL_PORT：同一时间只跑一个本地服务，绝不再开第二端口。
   server: {

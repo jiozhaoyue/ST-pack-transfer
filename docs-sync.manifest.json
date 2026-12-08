@@ -1,7 +1,7 @@
 {
   "version": 1,
   "files": {
-    "docs/dev/DEVELOPER-GUIDE.md": "65748d8589adf056dcbe8d5e9be5a34a12dac51ec89fd59e6e782800375457f5",
+    "docs/dev/DEVELOPER-GUIDE.md": "1f76dcde290deeb560d8a497ab77e2d3521d071e5d6c1e6830d7b2f8bef842eb",
     "docs/dev/form-factor-matrix.md": "1b1475937dece517f4e14f79e894b8ce3b5c5168befa3a7df3e0977ff4bed42c",
     "docs/public/_config.yml": "baa279cab0c0e7d36cd0a0f405253743ee6d4eb6673b0a8a3cdcf8d5ead099fc",
     "docs/public/_data/kb/channels.json": "50569c73e4fa9423d5d7066b122dcd3b82b38d2b493d1d62b7a0b599ecc253a5",
@@ -166,7 +166,7 @@
       "zh": "docs/dev/DEVELOPER-GUIDE.md",
       "en": null,
       "translation": "pending",
-      "sourceHash": "65748d8589adf056dcbe8d5e9be5a34a12dac51ec89fd59e6e782800375457f5",
+      "sourceHash": "1f76dcde290deeb560d8a497ab77e2d3521d071e5d6c1e6830d7b2f8bef842eb",
       "translationHash": null
     },
     {
