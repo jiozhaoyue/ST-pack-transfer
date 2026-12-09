@@ -2,22 +2,29 @@ import { defineConfig } from 'vite';
 import vue from '@vitejs/plugin-vue';
 import { execSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
+import { readBaseVersion, resolveBuildVersion } from './scripts/version.mjs';
 
 const pkg = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8'));
+const ROOT = new URL('.', import.meta.url);
 let commit = 'dev';
 let changelog = [];
 let tagMap = {};
+/* 版本三档（正式 / 预览 / 开发）由 scripts/version.mjs 从 git tag 现场推导，
+   不再硬编码某个版本号。见 src/core/app-version.js 的说明。 */
+let buildVersion = { version: pkg.version, commit, tags: [], kind: 'dev' };
 try {
-  const cwd = new URL('.', import.meta.url);
-  commit = execSync('git rev-parse --short HEAD', { cwd }).toString().trim() || commit;
+  buildVersion = resolveBuildVersion({ cwd: ROOT, baseVersion: readBaseVersion(ROOT) });
+  commit = buildVersion.commit;
+} catch { /* 版本推导失败时保留 package.json 基线 */ }
+try {
   // 完整提交日志（最早 → 最新）；构建期注入，standalone 不依赖网络。
-  changelog = execSync('git log --reverse --pretty=format:"%h|%ad|%s" --date=short', { cwd })
+  changelog = execSync('git log --reverse --pretty=format:"%h|%ad|%s" --date=short', { cwd: ROOT })
     .toString()
     .split(/\r?\n/)
     .map((line) => line.trim())
     .filter(Boolean);
   // 发布 tag → 提交映射：更新日志高亮发版提交（轻量 / 附注 tag 都兼容）。
-  const tags = execSync('git for-each-ref --format="%(objectname) %(*objectname) %(refname:short)" refs/tags', { cwd })
+  const tags = execSync('git for-each-ref --format="%(objectname) %(*objectname) %(refname:short)" refs/tags', { cwd: ROOT })
     .toString()
     .split(/\r?\n/)
     .map((line) => line.trim())
@@ -39,8 +46,11 @@ export default defineConfig({
   base: './',
   plugins: [vue()],
   define: {
-    __APP_VERSION__: JSON.stringify(pkg.version),
-    __APP_COMMIT__: JSON.stringify(commit),
+    /* 版本三档由 scripts/version.mjs 从 git tag 现场推导：
+       正式 1.0.1 / 预览 1.0.1-rc.1 / 开发 1.0.1-dev.<sha>。禁止硬编码。 */
+    __APP_VERSION__: JSON.stringify(buildVersion.version),
+    __APP_COMMIT__: JSON.stringify(buildVersion.commit),
+    __APP_VERSION_KIND__: JSON.stringify(buildVersion.kind),
     __APP_CHANGELOG__: JSON.stringify(changelog),
     __APP_TAGS__: JSON.stringify(tagMap),
   },

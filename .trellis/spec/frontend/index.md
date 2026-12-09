@@ -43,6 +43,7 @@
 | [存储审查面板](./storage-inspector.md) | **浏览器 / 宿主同一个面板**：初始来源 = 点击的那一行，面板内可切换；占满 `.app-main` 内容区；只读；provider 响应契约；浏览器 L0 五类与下钻；宿主能力显式声明表；`?` 不伪造；验收脚本 `ui-verify-storage-inspector.cjs` | ✅ 就位（2026-11-11；UI 取证 26/26，桌面 1280 + 手机 380） |
 | [四宿主备份入口事实表](./host-backup-entries.md) | DOM 锚点、导出端点、各宿主文档清单、插件行为边界、硬规则、Luker 2.9 窗口、实测阻塞与对应实现 | ✅ 就位（2026-11-10 从 `host-capabilities.md` 拆出） |
 | [扩展管理与 Git 账号](./extension-git-manager.md) | **宿主安装契约**（URL 最后一段=目录名 ⇒ `/tree/<ref>` 必须解析成「根+ref」；`branch` 不收 commit）· URL 归一规则 · 多站点多账号与**凭据存放位置**（设置→隐私三档开关，默认全部仅浏览器，按档剥除服务端副本）· **管理员专属 UI 对非管理员完全不渲染** · 私有仓凭据注入的风险 · 站点 API 端点/鉴权 · 更新检查只读判据 | ✅ 就位（2026-11-11 P2；2026-11-16 补隐私区与管理员规则；单测 29 例 + UI 取证脚本 + Dev Luker 实测） |
+| [扩展管理列表行布局：合理折行与空白约束](./ext-row-layout.md) | **用户明令：不散开换行、不省略号，但必须合理折行**。判据：行内子元素 top 极差 ≤8px、行高 ≤56px、无 `text-overflow:ellipsis`、长文本自身 `overflow-wrap:anywhere`。含正确/错误 ASCII 对照与实现片段 | ✅ 就位（2026-12-09；`test/ui-ext-row-layout-contract.test.js` 5 例 + 无头 CDP 几何实测 38px/4px/零省略号） |
 | [目标平台统一 UI](./target-platform-ui.md) | **平台元数据唯一真源** `src/data/target-platforms.js` / **配色唯一真源** `src/data/target-ui.js`；统一鲜艳色 + 目标平台文字永远白色；禁止 per-target `--accent` 覆盖与本地 `TARGETS` 数组；桌面/手机同一顺序 | ✅ 就位（2026-11-17；`test/target-ui.test.js` 4/4） |
 | [手机扩展包内单选与数据包收起](./mobile-extension-package.md) | **包内页签只能选一个包**：`extSelectedPackageId` 单一真源，下拉/复选框/点卡片/批量全部走 `selectPackageForExtension()`；确定性自动选第一个，不再靠安装报告重渲染“偶发修复”；手机数据包列表头常驻收起按钮 | 🟡 代码就位，待运行时验收（2026-11-17） |
 | [任务队列三态](./task-queue-log-panel.md) | **任务队列不是独立页**：点日志半展开到队列 → 再点全展开日志/队列双页签 → 再点收起；禁止独立队列视图与双滚动条 | ⏳ 待实现（用户 2026-11-17 裁定） |

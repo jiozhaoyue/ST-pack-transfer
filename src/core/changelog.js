@@ -13,6 +13,17 @@
 
 const FALLBACK_RELEASES = [
   {
+    version: '1.0.1',
+    date: '2026-12-09',
+    title: '1.0.1：扫码不再闪退、扩展列表单行收口、更新中心领先落后回归真实、CI 全量历史构建',
+    notes: [
+      '扫码摄像头闪退修复：取流改为显式分辨率与帧率约束，取帧按 640 边长等比缩放并复用同一画布，检测循环由满速 rAF 节流到约 12fps，移动端不再因每帧数十 MB 的读回而 OOM 崩溃。',
+      '扩展管理换行修复：列表行与仓库 URL 列恢复单行不换行与省略号截断，桌面态不再每个扩展占三四行；手机态仍保持既定的最多两行布局。',
+      '更新中心「落后 100 个提交」修复：三个 workflow 的 checkout 补 fetch-depth 0，构建期注入完整提交历史；同时新增本地快照不完整判定，浅克隆产物不再报虚假落后数字，改为如实提示无法比对。',
+      '构建期更新日志回退表补全 1.0.1 与 1.0.0 条目，宿主直装无构建步骤时也有完整说明。',
+    ],
+  },
+  {
     version: '1.0.0',
     date: '2026-12-08',
     title: '1.0 正式版：同构去重收口、LAN 接收契约真接线、凭据脱敏补齐、弱 ETag 续传修复、教程浮层互斥',
@@ -102,35 +113,78 @@ import { applyProxy } from './net-proxy.js';
 export const CHANGELOG_PAGE_SIZE = 15;
 export const CHANGELOG_SEEN_KEY = 'st-pack-transfer:seen-changelog-version';
 
-/** 从 GitHub API 拉取云端真实提交列表（从新到旧）。 */
+/** 单页条数（GitHub 上限 100）与最多翻页数（防止异常仓库无限翻页）。 */
+export const CLOUD_PAGE_SIZE = 100;
+export const CLOUD_MAX_PAGES = 10;
+
+/**
+ * 从 GitHub API 拉取云端真实提交列表（从新到旧）。
+ *
+ * ## 为什么必须分页拉全量（2026-12-09 用户实测缺陷）
+ *
+ * 旧实现只请求一页 `per_page=100`。当本地快照有 303 条、云端窗口只有 100 条时，
+ * 两侧取差集会把「本地在前 100 条之外」的 203 条全部算成「领先」，
+ * 界面出现**「领先 303 个提交」这种虚假数字**——实际本地并没有领先，
+ * 只是云端窗口没覆盖到它们。
+ *
+ * 同理，本地只有 1 条（浅克隆产物）时，云端 100 条会全被算成「落后」。
+ * 两个方向的误判根因相同：**比对基准不完整**。
+ *
+ * 修法：按 GitHub 的 `page` 参数翻页，直到某一页不足 `CLOUD_PAGE_SIZE`
+ * 或达到 `CLOUD_MAX_PAGES` 上限。这样两侧提交集合都接近全量，差集才有意义。
+ * 若仍触及上限，返回值带 `truncated` 标记，UI 据此如实说明。
+ */
 export async function fetchCloudCommits({ proxyUrl = '', token = '', signal } = {}) {
-  const targetUrl = 'https://api.github.com/repos/jiozhaoyue/ST-pack-transfer/commits?per_page=100';
-  const finalUrl = applyProxy(targetUrl, proxyUrl);
   const headers = {
     Accept: 'application/vnd.github.v3+json',
     ...(token ? { Authorization: `token ${token}` } : {}),
   };
-  const res = await fetch(finalUrl, { headers, signal });
-  if (!res.ok) {
-    throw new Error(`GitHub API HTTP ${res.status}: ${res.statusText}`);
+
+  const rows = [];
+  let truncated = false;
+
+  for (let page = 1; page <= CLOUD_MAX_PAGES; page += 1) {
+    const targetUrl = 'https://api.github.com/repos/jiozhaoyue/ST-pack-transfer/commits'
+      + `?per_page=${CLOUD_PAGE_SIZE}&page=${page}`;
+    const finalUrl = applyProxy(targetUrl, proxyUrl);
+    const res = await fetch(finalUrl, { headers, signal });
+    if (!res.ok) {
+      /* 第一页就失败必须抛错（用户以为在拉取，实则没有基准）；
+         后续页失败保留已取到的部分并标记截断，不让整体作废。 */
+      if (page === 1) throw new Error(`GitHub API HTTP ${res.status}: ${res.statusText}`);
+      truncated = true;
+      break;
+    }
+    const data = await res.json();
+    if (!Array.isArray(data) || data.length === 0) break;
+
+    for (const item of data) {
+      const sha = String(item?.sha || '').slice(0, 7);
+      const date = String(item?.commit?.committer?.date || item?.commit?.author?.date || '').slice(0, 10);
+      const message = String(item?.commit?.message || '').split(/\r?\n/)[0];
+      const tagMatch = message.match(/\b(v?\d+\.\d+\.\d+)\b/);
+      const releaseTag = tagMatch ? tagMatch[1] : undefined;
+      const isRel = releaseTag || tagsOf(sha).length > 0;
+      rows.push({
+        sha,
+        date,
+        subject: message,
+        release: isRel ? (releaseTag || tagsOf(sha)[0]) : undefined,
+        tags: tagsOf(sha).length ? tagsOf(sha) : (releaseTag ? [releaseTag] : []),
+      });
+    }
+
+    if (data.length < CLOUD_PAGE_SIZE) break;
+    if (page === CLOUD_MAX_PAGES) truncated = true;
   }
-  const data = await res.json();
-  if (!Array.isArray(data)) return [];
-  return data.map((item) => {
-    const sha = String(item?.sha || '').slice(0, 7);
-    const date = String(item?.commit?.committer?.date || item?.commit?.author?.date || '').slice(0, 10);
-    const message = String(item?.commit?.message || '').split(/\r?\n/)[0];
-    const tagMatch = message.match(/\b(v?\d+\.\d+\.\d+)\b/);
-    const releaseTag = tagMatch ? tagMatch[1] : undefined;
-    const isRel = releaseTag || tagsOf(sha).length > 0;
-    return {
-      sha,
-      date,
-      subject: message,
-      release: isRel ? (releaseTag || tagsOf(sha)[0]) : undefined,
-      tags: tagsOf(sha).length ? tagsOf(sha) : (releaseTag ? [releaseTag] : []),
-    };
-  });
+
+  if (truncated) {
+    /* 非枚举属性：不破坏既有数组消费方（paginateChangelog / renderRows）。 */
+    try {
+      Object.defineProperty(rows, 'truncated', { value: true, enumerable: false });
+    } catch { /* 冻结环境忽略 */ }
+  }
+  return rows;
 }
 
 /**

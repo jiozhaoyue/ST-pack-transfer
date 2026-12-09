@@ -100,7 +100,7 @@ import {
 } from './src/core/changelog.js';
 /* 更新中心纯逻辑（移植自 Luker update-center.js / semver.js，来源见 THIRD-PARTY-NOTICES.md）。 */
 import {
-  UPDATE_RINGS, compareCommits, describeUpdateStatus, footerLinkMeta,
+  UPDATE_RINGS, CLOUD_COMPARE_LIMIT, compareCommits, describeUpdateStatus, footerLinkMeta,
   formatCompareSummary, headerDescriptor, normalizeRing, secondaryActionLabel,
 } from './src/core/update-check.js';
 import { reportToHuman } from './src/core/report.js';
@@ -3323,12 +3323,14 @@ async function main(root) {
         target: updateState.target || {},
       });
 
-      /* 状态说明：历史丢失 / 远端缺失都要如实告知，不得留空让人误判为已最新。 */
+      /* 状态说明：历史丢失 / 远端缺失 / 无宿主端点都要如实告知，不得留空让人误判为已最新。 */
       let reasonLine = '';
       if (updateState.status === 'revision_unknown') {
-        reasonLine = updateState.reason === 'history-lost'
-          ? t('updCenter.historyLost')
-          : t('updCenter.noRemote');
+        if (updateState.reason === 'history-lost') reasonLine = t('updCenter.historyLost');
+        else if (updateState.reason === 'no-host-endpoint') reasonLine = t('updCenter.noHostEndpoint');
+        else if (updateState.reason === 'local-shallow-clone') reasonLine = t('updCenter.localShallowClone');
+        else if (updateState.reason === 'cloud-truncated') reasonLine = t('updCenter.cloudTruncated');
+        else reasonLine = t('updCenter.noRemote');
       }
 
       const actions = [];
@@ -3517,13 +3519,54 @@ async function main(root) {
       bindUpdateActions();
     }
 
-    /** 领先/落后：本地快照 vs 云端提交，两侧集合差分开算（对齐 GitHub compare）。 */
+    /**
+     * 领先/落后：本地快照 vs 云端提交，两侧集合差分开算（对齐 GitHub compare）。
+     *
+     * ## 为什么两侧都必须判定「基准是否完整」（2026-12-09 用户实测两处反面现象）
+     *
+     * 本地快照来自构建期 `git log`（`vite.config.js`），云端来自 GitHub API。
+     * 两个方向都会因为「一侧窗口更短」而产生虚假数字，且根因相同：
+     *
+     * 1. **本地过短**：历史包用 `actions/checkout@v4` 默认浅克隆（fetch-depth 1），
+     *    本地只有 1 条；云端 100 条 ⇒ 云端 99 条全被算成「落后」。
+     * 2. **本地过长**：本地 303 条、云端窗口 100 条 ⇒ 本地前 100 条之外的 203 条
+     *    全被算成「领先」，界面出现**「领先 303 个提交」**这种虚假数字。
+     *
+     * 判定为「基准不完整」时必须如实降级说明，绝不显示假数字。
+     * 云端一侧已改为分页拉全量（见 `fetchCloudCommits`），因此云端通常不再截断；
+     * 若仍截断（超过翻页上限），同样按不完整处理。
+     */
     function recomputeCompare() {
       if (!Array.isArray(cloudCommits) || !Array.isArray(localCommits)) {
         compareState = null;
         return;
       }
-      compareState = compareCommits(localCommits, cloudCommits, { limit: 100 });
+
+      const incomplete = (reason) => {
+        compareState = {
+          ahead: 0,
+          behind: 0,
+          common: 0,
+          aheadCommits: [],
+          behindCommits: [],
+          truncated: true,
+          limit: CLOUD_COMPARE_LIMIT,
+          incompleteLocal: true,
+          incompleteReason: reason,
+        };
+      };
+
+      /* 本地 ≤ 1 条：浅克隆产物，任何 behind 都是假的。 */
+      if (localCommits.length <= 1) { incomplete('local-shallow-clone'); return; }
+      /* 云端为空：没有可比基准，不能把本地全部算成领先。 */
+      if (cloudCommits.length === 0) { incomplete('cloud-empty'); return; }
+      /* 云端触达翻页上限：两侧窗口不对等，差集不可信。 */
+      if (cloudCommits.truncated === true) { incomplete('cloud-truncated'); return; }
+      /* 两侧完全没有交集：不是「领先 N / 落后 M」，而是基准对不上（如历史被重写）。 */
+      const probe = compareCommits(localCommits, cloudCommits, { limit: CLOUD_COMPARE_LIMIT });
+      if (probe.common === 0) { incomplete('no-common-ancestor'); return; }
+
+      compareState = probe;
     }
 
     async function runUpdateCheck() {
@@ -3543,6 +3586,25 @@ async function main(root) {
       repaintUpdateBlock();
       try {
         const git = await actions.hostExtensionGit?.(selfExtName, { global: false });
+
+        /* 无宿主端点（standalone / TT / PT）不是「检查失败」。
+           `readHostExtensionGit` 在端点不存在时返回 ok:false，此时把红色「检查更新失败」
+           甩给用户是错误归因：根本没有可查的宿主，谈不上失败。
+           如实收敛到 revision_unknown + 专门的 reason，让原因行说明「当前形态无宿主 git 端点」。 */
+        if (git && git.ok === false) {
+          const noEndpoint = !git.version && !git.branches?.length;
+          updateState = {
+            status: 'revision_unknown',
+            transition: '',
+            branches: [],
+            target: null,
+            branch: '',
+            reason: noEndpoint ? 'no-host-endpoint' : (git.versionReason || git.branchesReason || 'no-remote'),
+          };
+          repaintUpdateBlock();
+          return;
+        }
+
         const described = describeUpdateStatus({
           version: git?.version || null,
           branches: git?.branches || [],

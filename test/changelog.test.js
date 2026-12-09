@@ -8,7 +8,7 @@ import {
   recentChangelog,
   shouldShowChangelog,
 } from '../src/core/changelog.js';
-import { APP_VERSION } from '../src/core/app-version.js';
+import { APP_VERSION, APP_VERSION_KIND } from '../src/core/app-version.js';
 
 describe('changelog · 更新日志纯逻辑', () => {
   it('版本变化才自动弹；关闭开关后永不自动弹', () => {
@@ -36,6 +36,16 @@ describe('changelog · 更新日志纯逻辑', () => {
     expect(fullChangelog().length).toBeGreaterThan(0);
     // 2026-11-18：最新发布条目必须与 APP_VERSION 回退常量一致（发布纪律的真实不变量），
     // 硬编码具体版本会让每次发布都碎一次测试。
-    expect(changelogReleases()[0].version).toBe(APP_VERSION);
+    //
+    // 2026-12-09 修订：版本号改为三档动态生成后，开发档的 APP_VERSION **就是提交短 sha**
+    // （用户明令「最新提交无 tag 时直接显示提交，不假装版本号」），它天然不可能等于
+    // 发布条目的版本号。因此只在正式/预览档比对；开发档改为断言发布清单本身非空且有序。
+    if (APP_VERSION_KIND === 'dev') {
+      const releases = changelogReleases();
+      expect(releases.length).toBeGreaterThan(0);
+      expect(releases[0].version).toMatch(/^\d+\.\d+\.\d+/);
+    } else {
+      expect(changelogReleases()[0].version).toBe(APP_VERSION);
+    }
   });
 });

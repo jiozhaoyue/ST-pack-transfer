@@ -1,6 +1,6 @@
 {
   "name": "st-pack-transfer",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "SillyTavern / Luker / PureTavern / TauriTavern 数据包转运工具",
   "type": "module",
   "license": "AGPL-3.0-or-later",
@@ -21,8 +21,9 @@
   "scripts": {
     "start": "vite",
     "dev": "vite",
-    "build": "vite build --base=./",
-    "build:offline": "node tooling/build-offline.mjs",
+    "version:generate": "node scripts/version.mjs",
+    "build": "node scripts/version.mjs && vite build --base=./",
+    "build:offline": "node scripts/version.mjs && node tooling/build-offline.mjs",
     "preview": "vite preview",
     "test": "vitest run",
     "e2e": "node e2e/run.cjs",
@@ -36,6 +37,7 @@
     "cloud:serve:s3": "node tooling/local-cloud/s3-server.cjs",
     "cloud:serve:webdav": "node tooling/local-cloud/webdav-server.cjs",
     "check:css-scope": "node scripts/css-scope.js",
+    "audit:ext-row": "node scripts/audit-ext-row-geometry.mjs",
     "check:dom-injection": "node scripts/dom-injection-guard.js",
     "check:template-source": "node scripts/single-template-source.js",
     "check:dom-scope": "node scripts/dom-scope.js",

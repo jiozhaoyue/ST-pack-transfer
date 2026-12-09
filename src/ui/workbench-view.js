@@ -61,7 +61,7 @@ import {
   TUTORIAL_READONLY_ACTIONS,
   TUTORIAL_KINDS,
 } from './tutorial-guard.js';
-import { APP_VERSION, APP_COMMIT } from '../core/app-version.js';
+import { APP_VERSION, APP_COMMIT, APP_VERSION_KIND } from '../core/app-version.js';
 import { docsPageUrl, resolveDocsBase } from '../core/docs-site.js';
 import { resolveDocsUrl, resolveFeedbackChannels } from '../core/upstream-resolver.js';
 import { extensionUnitName, extensionUnitsOf, suggestPackMode } from '../core/ext-pack.js';
@@ -1208,8 +1208,15 @@ function renderHeader(){
   if(badgeTxt) badgeTxt.innerHTML = userText;
   const versionEl = document.getElementById('app-version');
   if(versionEl){
-    versionEl.textContent = 'v' + APP_VERSION;
-    versionEl.title = t('app.versionTitle') + ' · ' + APP_COMMIT;
+    /* 版本三档显示（用户 2026-12-09 明令）：
+       正式版 → `v1.0.1`；预览版 → `v1.0.1-rc.1`；开发版 → 提交短 sha（APP_VERSION 本身就是 sha）。
+       「最新提交无 tag 时直接显示提交，不假装版本号」——所以 dev 档不加 `v` 前缀。 */
+    const isDev = APP_VERSION_KIND === 'dev';
+    versionEl.textContent = isDev ? APP_VERSION : `v${APP_VERSION}`;
+    versionEl.title = isDev
+      ? `${t('app.versionTitle')} · ${t('app.devBuildTitle')} · ${APP_COMMIT}`
+      : `${t('app.versionTitle')} · ${APP_COMMIT}`;
+    versionEl.dataset.versionKind = APP_VERSION_KIND;
   }
   renderTargetPicker();
 }
@@ -7932,7 +7939,10 @@ function openSettingsView(html,{onSave,onClose,onAction}={}){
     versionBtn.title=label;
     versionBtn.setAttribute('aria-label',label);
     const main=document.getElementById('settings-version-main');
-    if(main) main.textContent=t('settings.versionLine',{version:APP_VERSION,commit:APP_COMMIT});
+    if(main){
+      /* 开发版 APP_VERSION 本身就是提交短 sha，与上方页头同一口径，无需再转换。 */
+      main.textContent=t('settings.versionLine',{version:APP_VERSION,commit:APP_COMMIT});
+    }
     versionBtn.onclick=()=>onAction?.('changelog',versionBtn);
   }
   /* 三态：× = 关闭但保留草稿（内存，刷新即丢）；取消 = 丢弃改动；保存 = 双写持久化。
@@ -8107,7 +8117,17 @@ function openHelp(topic){
       +'</section>';
   }).join('');
   /* 正文仍然只含 escapeHtml 后的纯文本：KB 是受控真源，但不把「受控」当安全前提。 */
-  body.innerHTML=nav+sections;
+  /* 完整文档站入口：此前帮助面板只有内置 KB 摘要，用户想看完整文档必须绕
+     「设置 → 文档基址 → 打开文档」三步；而主站页头有 8 个 `?` 按钮，点了都只落到这里。
+     在面板底部给一条直达链接，让 `?` 之后的下一步是可见的。
+     URL 全部由 docsPageUrl() 拼（吃自定义基址与部署站两条），不在此硬编码任何域名。 */
+  const docsHref = docsPageUrl('index', docsBaseOverride());
+  const docsFoot = '<div class="help-docs-foot">'
+    + '<a class="btn help-docs-link" href="' + escapeHtml(docsHref) + '"'
+    + ' target="_blank" rel="noopener noreferrer">'
+    + '<i class="fa-solid fa-book-open"></i> ' + escapeHtml(t('help.openDocsSite')) + '</a>'
+    + '</div>';
+  body.innerHTML=nav+sections+docsFoot;
   body.querySelectorAll('[data-helptopic]').forEach((btn)=>{
     btn.addEventListener('click',()=>openHelp(btn.dataset.helptopic));
   });

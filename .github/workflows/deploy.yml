@@ -67,6 +67,9 @@ jobs:
 
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          # 全量历史：构建期 git log 注入完整更新日志，浅克隆只会有 1 条提交。
+          fetch-depth: 0
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -177,7 +180,14 @@ jobs:
             -f state=success -f context=docs-deployment-gate \
             -f description="checks.yml green (verified before docs deployment)" > /dev/null
           docs_dep=$(printf '{"ref":"%s","task":"deploy","auto_merge":false,"environment":"github-pages-docs","description":"docs: %s","required_contexts":["docs-deployment-gate"]}' \
-            "${COMMIT_SHA}" "${docs_url}" | gh api -X POST "repos/${repo}/deployments" --input - --jq '.id')
+            "${COMMIT_SHA}" "${docs_url}" | gh api -X POST "repos/${repo}/deployments" --input - --jq '.id') || {
+            # 409 的官方成因（docs.github.com/rest/deployments）：auto_merge=true 时 GitHub 会尝试把
+            # 默认分支合并进 ref，冲突即 409；另一个成因是 required contexts 未全部 success。
+            # 上面已显式 auto_merge:false，故若仍失败必是 contexts 问题——把响应体打出来，
+            # 不许再像 2026-12-08 v1.0.0 那样静默把 docs deployment 丢掉（当时只有 app 一条）。
+            echo "创建 docs deployment 失败（HTTP 409/其他）。请检查 docs-deployment-gate 是否已在 ${COMMIT_SHA} 上 success。" >&2
+            exit 1
+          }
           gh api -X POST "repos/${repo}/deployments/${docs_dep}/statuses" \
             -f state=success -f description="docs deployed" -f environment_url="${docs_url}" > /dev/null
 

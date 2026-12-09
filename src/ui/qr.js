@@ -223,35 +223,62 @@ export function fitImageSize(width, height, maxSide = IMAGE_MAX_SIDE) {
 }
 
 /**
- * 把任意图片源绘制成缩放后的 ImageData 候选集。
+ * 实时取帧的边长上限。
+ *
+ * 手机后置摄像头默认会给出 1920×1080 乃至 4032×3024。后者单帧 ImageData
+ * 约 4032×3024×4 ≈ 48 MB，而 `tick` 是 rAF 连续循环——每帧都新建一份这么大的
+ * 缓冲区，几帧之内移动端标签页就被系统 OOM 杀掉（用户实测现象：一打开摄像头
+ * 浏览器直接闪退）。二维码识别不需要原始分辨率：1600 边长的码仍然清晰可解。
+ */
+export const FRAME_MAX_SIDE = 640;
+
+/**
+ * 摄像头请求约束。
+ *
+ * 一味要 `ideal` 会在某些机型上选到最高分辨率；同时明确给出 `width/height ideal`
+ * 与 `frameRate ideal`，让浏览器选出「够辨认二维码但显存/内存友好」的轨道。
+ * `facingMode: 'environment'` 保留（扫别人的码用后置）。
+ */
+const CAMERA_CONSTRAINTS = Object.freeze({
+  facingMode: { ideal: 'environment' },
+  width: { ideal: 1280 },
+  height: { ideal: 720 },
+  frameRate: { ideal: 30, max: 30 },
+});
+
+/**
+ * 把任意图片源绘制成缩放后的 ImageData 候选**生成器**。
  *
  * 单次解码对「拍歪的/带大留白的照片」容错有限，故额外产出一张中心裁切候选：
  * 两轮解码都失败才判失败，避免用户重拍十几次。
+ *
+ * 用生成器而不是一次性返回数组：1600 边长的一张 ImageData 约 10 MB，
+ * 一次性构造两张就让手机端同时驻留 20 MB。生成器让调用方**解完一张再取下一张**，
+ * 峰值只保留一份，解码失败也不会把上一份死在内存里等 GC。
  */
-function toImageDataCandidates(source) {
-  if (typeof document === 'undefined') return [];
+function* imageDataCandidates(source) {
+  if (typeof document === 'undefined') return;
   const width = Number(source?.width || source?.naturalWidth || source?.videoWidth) || 0;
   const height = Number(source?.height || source?.naturalHeight || source?.videoHeight) || 0;
-  if (!width || !height) return [];
+  if (!width || !height) return;
   const target = fitImageSize(width, height);
-  if (!target.width || !target.height) return [];
+  if (!target.width || !target.height) return;
 
   const canvas = document.createElement('canvas');
   canvas.width = target.width;
   canvas.height = target.height;
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
-  if (!ctx) return [];
+  if (!ctx) return;
   try {
     ctx.drawImage(source, 0, 0, target.width, target.height);
   } catch {
-    return [];
+    return;
   }
 
-  const out = [];
   try {
-    out.push(ctx.getImageData(0, 0, target.width, target.height));
+    yield ctx.getImageData(0, 0, target.width, target.height);
   } catch {
-    return [];
+    return;
   }
 
   /* 中心裁切候选：边长取短边，覆盖用户「码没摆正/离太远」的常见情况。 */
@@ -260,12 +287,11 @@ function toImageDataCandidates(source) {
     const x = Math.floor((target.width - side) / 2);
     const y = Math.floor((target.height - side) / 2);
     try {
-      out.push(ctx.getImageData(x, y, side, side));
+      yield ctx.getImageData(x, y, side, side);
     } catch {
       /* 第二个候选拿不到不影响第一个 */
     }
   }
-  return out;
 }
 
 /**
@@ -284,8 +310,8 @@ export async function decodeImageSource(source) {
   const nativeText = await decodeWithNative(source);
   if (nativeText) return nativeText;
 
-  const candidates = toImageDataCandidates(source);
-  for (const imageData of candidates) {
+  /* 逐张产出、解完即弃：任一候选命中立即返回，不再把后续大缓冲构造出来。 */
+  for (const imageData of imageDataCandidates(source)) {
     const text = await decodeWithJsQr(imageData);
     if (text) return text;
   }
@@ -428,7 +454,7 @@ export async function scan({ video, canvas, onResult, onError, onDetect, signal 
   }
   let stream = null;
   try {
-    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
+    stream = await navigator.mediaDevices.getUserMedia({ video: CAMERA_CONSTRAINTS });
   } catch (err) {
     const info = classifyCameraError(err);
     onError?.(t('qr.cameraFailed', { msg: info.detail || t('qr.permissionDenied') }), info);
@@ -442,7 +468,23 @@ export async function scan({ video, canvas, onResult, onError, onDetect, signal 
   }
 
   video.srcObject = stream;
-  await video.play().catch(() => {});
+  /* 播放失败必须如实上报并释放轨道：此前写成 `catch(() => {})` 完全吞错，
+     用户看到的是纯黑取景框 + 摄像头指示灯亮着、永远不识别也没有任何原因提示。
+     `NotAllowedError`（自动播放策略）与 `NotReadableError`（设备被占用）在这里都会出现。 */
+  try {
+    await video.play();
+  } catch (err) {
+    try { stream?.getTracks().forEach((track) => track.stop()); } catch { /* 已停止 */ }
+    try { video.srcObject = null; } catch { /* 只读 stub */ }
+    const info = classifyCameraError(err);
+    /* 自动播放被拒：归类为 busy（设备/页面策略占用），提示用户点一下页面或换兜底通道。 */
+    const reason = info.reason === 'unknown' ? 'busy' : info.reason;
+    onError?.(t('qr.cameraFailed', { msg: info.detail || t('qr.permissionDenied') }), {
+      reason,
+      detail: info.detail,
+    });
+    return () => {};
+  }
 
   if (signal?.aborted) {
     try { stream?.getTracks().forEach((track) => track.stop()); } catch {}
@@ -457,6 +499,11 @@ export async function scan({ video, canvas, onResult, onError, onDetect, signal 
     if (stopped) return;
     stopped = true;
     cancelAnimationFrame(raf);
+    /* 解绑 abort 监听：不摘掉的话，同一个 controller 被复用时会越积越多，
+       每次 abort 都触发一串已废弃的 stop（闭包里还提着已停止的流）。 */
+    if (signal) {
+      try { signal.removeEventListener('abort', stop); } catch { /* 已解绑 */ }
+    }
     try { stream?.getTracks().forEach((track) => track.stop()); } catch { /* 已停止 */ }
     try { video.srcObject = null; } catch { /* 已失效 */ }
     try { video.pause(); } catch {}
@@ -477,17 +524,32 @@ export async function scan({ video, canvas, onResult, onError, onDetect, signal 
     }
   };
 
-  /** 把当前帧读成 ImageData（只在真要用 jsQR 时调用）。 */
+  /**
+   * 把当前帧读成 ImageData（只在真要用 jsQR 时调用）。
+   *
+   * 必须按 `FRAME_MAX_SIDE` 等比缩放后再读回：直接按 `videoWidth/videoHeight`
+   * 读原始尺寸时，单帧可占 40MB 以上，rAF 循环几帧就把移动端标签页撑爆。
+   * 缩放后 canvas 尺寸锁定，反复复用同一块画布，不再每帧分配新缓冲区。
+   */
   const grabFrame = () => {
     const width = video.videoWidth;
     const height = video.videoHeight;
     if (!width || !height) return null;
-    canvas.width = width;
-    canvas.height = height;
+    const fit = fitImageSize(width, height, FRAME_MAX_SIDE);
+    if (!fit.width || !fit.height) return null;
+    if (canvas.width !== fit.width || canvas.height !== fit.height) {
+      canvas.width = fit.width;
+      canvas.height = fit.height;
+    }
     const ctx = canvas.getContext('2d', { willReadFrequently: true });
     if (!ctx) return null;
-    ctx.drawImage(video, 0, 0, width, height);
-    return ctx.getImageData(0, 0, width, height);
+    ctx.drawImage(video, 0, 0, fit.width, fit.height);
+    try {
+      return ctx.getImageData(0, 0, fit.width, fit.height);
+    } catch {
+      /* 画布被宿主策略污染 / 上下文丢失：本帧判失败，交给下一帧 */
+      return null;
+    }
   };
 
   let ticking = false;
@@ -497,12 +559,25 @@ export async function scan({ video, canvas, onResult, onError, onDetect, signal 
   let nativeMisses = 0;
   let jsQrFallbackTried = !nativeDetector;
   const NATIVE_MISS_LIMIT = 30;
+  /* 检测节流：rAF 满速 60fps 对二维码识别毫无必要，反而把移动端 CPU 打满、
+     加重发热与掉帧。按真实时间戳限制到 ~12fps——远高于二维码被举稳所需的频率，
+     解码失败率几乎不变，CPU/内存压力下降一个数量级。 */
+  const DETECT_INTERVAL_MS = 80;
+  let lastDetectAt = 0;
   const tick = async () => {
     if (stopped) return;
     if (ticking) {
       raf = requestAnimationFrame(tick);
       return;
     }
+    const now = typeof performance !== 'undefined' && typeof performance.now === 'function'
+      ? performance.now()
+      : Date.now();
+    if (now - lastDetectAt < DETECT_INTERVAL_MS) {
+      raf = requestAnimationFrame(tick);
+      return;
+    }
+    lastDetectAt = now;
     if (video.readyState >= 2) {
       ticking = true;
       let raw = '';

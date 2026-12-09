@@ -49,6 +49,14 @@ export const ACTIONABLE_STATUSES = Object.freeze([
   'revision_unknown',
 ]);
 
+/**
+ * 领先/落后比对使用的单侧条目上限（供 UI 与 `compareCommits` 共用，避免两处口径漂移）。
+ *
+ * 取值须与 `changelog.js` 的分页拉取上限一致：云端最多取 `CLOUD_PAGE_SIZE × CLOUD_MAX_PAGES`
+ * 条，此处按同一量级设上限，使「窗口截断」判定与真实拉取能力对齐。
+ */
+export const CLOUD_COMPARE_LIMIT = 1000;
+
 /** 归一 ring 值；非法值返回 null（对齐 Luker `normalizeRing`）。 */
 export function normalizeRing(value) {
   if (typeof value !== 'string') return null;
@@ -205,7 +213,6 @@ export function selectRing(tags, ring = 'release') {
 }
 
 /* ────────────────── 「当前 → 目标」对比（移植 Luker buildTransitionPill） ────────────────── */
-
 /** 版本展示串：优先 tag，其次版本号。 */
 function versionLabel(version, tag = null) {
   const v = String(version || '').trim();
@@ -615,6 +622,8 @@ export function compareCommits(localCommits, cloudCommits, options = {}) {
  */
 export function formatCompareSummary(result, t) {
   const r = result || {};
+  /* 本地快照不完整（浅克隆产物）：任何 ahead/behind 数字都是假的，如实说明而不再报数。 */
+  if (r.incompleteLocal) return t('updCenter.compareIncompleteLocal');
   const ahead = Number(r.ahead) || 0;
   const behind = Number(r.behind) || 0;
   const parts = [];

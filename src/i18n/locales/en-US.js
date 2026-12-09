@@ -391,6 +391,7 @@ export default {
   'app.runner.guardNoEntries': 'The redaction gate needs the entry list; upload is blocked without it',
   /* Close button title / aria of the help overlay (template `#help-close`). */
   'help.back': 'Close',
+  'help.openDocsSite': 'Open the full documentation site',
   /* Tooltip for the help entry button (`data-i18n-title`); independent of KB topic titles. */
   'help.gitToken.title': 'Token help',
   'guide.title': 'Failure guidance',
@@ -1197,6 +1198,7 @@ export default {
 
   'header.webTitle': 'Standalone Web: no host data source',
   'app.versionTitle': 'Plugin version and release commit',
+  'app.devBuildTitle': 'Development build, shows the short commit sha',
   'settings.versionLine': 'Version {version} · commit {commit}',
   'changelog.updateTitle': 'Updated to v{version}',
   'changelog.updateDesc': 'Release notes for this update · newest first',
@@ -1242,6 +1244,10 @@ export default {
   'updCenter.commitSynced': 'In sync with cloud',
   'updCenter.commitSeparator': ', ',
   'updCenter.compareTruncated': ' (compared within the latest {n} entries)',
+  'updCenter.compareIncompleteLocal': 'Local commit snapshot is incomplete (shallow clone at build time); ahead/behind cannot be compared',
+  'updCenter.noHostEndpoint': 'This form has no host Git endpoint, so extension versions cannot be read',
+  'updCenter.localShallowClone': 'Local commit snapshot holds only one commit (shallow clone at build time); ahead/behind cannot be trusted',
+  'updCenter.cloudTruncated': 'Cloud commits exceed the single-comparison cap; ahead/behind numbers are not trustworthy',
   'updCenter.currentVersion': 'Current',
   'updCenter.targetVersion': 'Latest',
   'updCenter.branch': 'Branch',

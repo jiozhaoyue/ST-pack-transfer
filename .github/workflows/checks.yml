@@ -17,6 +17,12 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          # 全量历史：vite.config.js 构建期用 `git log --reverse` 注入完整提交日志
+          # 与 tag 映射。默认 fetch-depth:1 的浅克隆只拿到 1 条提交，打出的包
+          # 覆盖更新日志只有最新一条，且更新中心的「领先/落后」把云端 100 条
+          # 全算成落后 —— 用户侧表现就是永远显示「落后 100 个提交」。
+          fetch-depth: 0
 
       - name: Setup Node.js
         uses: actions/setup-node@v4

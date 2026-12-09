@@ -394,6 +394,7 @@ export default {
   'app.runner.guardNoEntries': '强制脱敏门禁要求提供条目清单，缺失即禁止上传',
   /* 帮助浮层关闭按钮的 title / aria（模板 `#help-close` 直接引用）。 */
   'help.back': '关闭',
+  'help.openDocsSite': '打开完整文档站',
   /* 帮助入口按钮的 title（`data-i18n-title`），与 KB 主题标题分开维护：
      KB 决定面板正文标题，这里只决定那个 `?` 按钮的悬浮提示。 */
   'help.gitToken.title': '令牌获取帮助',
@@ -1207,6 +1208,7 @@ export default {
 
   'header.webTitle': '独立 Web 形态：没有宿主数据源',
   'app.versionTitle': '本插件版本与发布提交',
+  'app.devBuildTitle': '开发版构建，显示提交短 sha',
   'settings.versionLine': '版本 {version} · 提交 {commit}',
   'changelog.updateTitle': '已更新到 v{version}',
   'changelog.updateDesc': '本次更新说明 · 最新在上',
@@ -1252,6 +1254,10 @@ export default {
   'updCenter.commitSynced': '与云端一致',
   'updCenter.commitSeparator': '，',
   'updCenter.compareTruncated': '（基于最近 {n} 条比对）',
+  'updCenter.compareIncompleteLocal': '本地提交快照不完整（打包时为浅克隆），无法比对领先落后',
+  'updCenter.noHostEndpoint': '当前形态没有宿主 Git 端点，无法读取扩展版本',
+  'updCenter.localShallowClone': '本地提交快照只有一条（打包时为浅克隆），无法给出可信的领先落后',
+  'updCenter.cloudTruncated': '云端提交超过单次比对上限，领先落后数字不可信',
   'updCenter.currentVersion': '当前',
   'updCenter.targetVersion': '最新',
   'updCenter.branch': '分支',

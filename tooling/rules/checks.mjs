@@ -1032,6 +1032,51 @@ export const checks = [
   },
 
   {
+    id: 'layout-contract-dual-layer',
+    rule: 'R-31',
+    title: '列表行布局契约：必须有声明层断言 + 渲染层几何探针两层，禁止只靠肉眼',
+    severity: 'MUST',
+    run() {
+      /* 用户 2026-12-09 明令：换行/空白类缺陷不能再靠肉眼发现。
+         要求同时存在：
+         1) 声明层机检：桌面态 .ext-ext-row 必须 nowrap 且禁省略号；
+         2) 渲染层几何探针脚本：必须能测子元素 top 极差与计算样式。 */
+      const css = readText('style.css');
+      if (css === null) return { ok: false, detail: 'style.css 不存在' };
+
+      const rowMatch = css.match(/#app\.app-container \.ext-ext-row\{([^}]*)\}/);
+      if (!rowMatch) return { ok: false, detail: '未找到桌面态 .ext-ext-row 规则' };
+      const rowBody = rowMatch[1];
+      const problems = [];
+      if (!/flex-wrap\s*:\s*nowrap/.test(rowBody)) {
+        problems.push('行容器缺 flex-wrap:nowrap（标签会被散开成大段空白）');
+      }
+      if (/text-overflow\s*:\s*ellipsis/.test(rowBody)) {
+        problems.push('行容器出现 text-overflow:ellipsis（用户明令禁省略号）');
+      }
+
+      if (readText('test/ui-ext-row-layout-contract.test.js') === null) {
+        problems.push('缺 test/ui-ext-row-layout-contract.test.js（声明层机检）');
+      }
+
+      const probe = readText('scripts/audit-ext-row-geometry.mjs');
+      if (probe === null) {
+        problems.push('缺 scripts/audit-ext-row-geometry.mjs（渲染层几何探针）');
+      } else {
+        if (!/childTopSpread/.test(probe)) problems.push('几何探针未测量子元素 top 极差');
+        if (!/getComputedStyle/.test(probe)) problems.push('几何探针未读取计算样式');
+      }
+
+      return {
+        ok: problems.length === 0,
+        detail: problems.length === 0
+          ? '布局契约双层齐备：声明层断言 + 渲染层几何探针，桌面态 nowrap 且零省略号'
+          : `布局契约缺项：${problems.join('；')}`,
+      };
+    },
+  },
+
+  {
     id: 'no-dates-in-rules',
     rule: 'R-36',
     title: '规则正文不带日期',

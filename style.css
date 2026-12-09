@@ -1196,14 +1196,18 @@
   /* 列表行：单行绝对铁律（任何情况禁止换行），截断URL，优先显示作者/仓库 */
   #app.app-container .ext-pkg-row{animation:extRowFadeIn .22s cubic-bezier(0.16,1,0.3,1) both}
   @keyframes extRowFadeIn{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:translateY(0)}}
+  /* 桌面态：行内元素不许被 flex 散开换行 —— 那会让每个标签各占一行、行间塞满大片空白。
+     但**不许用省略号**藏内容（用户明令）：放不下时让长文本回到它自己内部合理折行。
+     即：行容器 nowrap + 子项 min-width:0 + 长文本自身 overflow-wrap 折行。 */
   #app.app-container .ext-ext-row{display:flex;align-items:center;gap:8px;min-height:38px;padding:6px 10px;
     border:1px solid var(--border);border-radius:6px;margin-bottom:4px;background:color-mix(in srgb,var(--panel) 75%,transparent);
     transition:background .2s cubic-bezier(0.16,1,0.3,1),border-color .2s cubic-bezier(0.16,1,0.3,1),transform .18s cubic-bezier(0.16,1,0.3,1),box-shadow .2s cubic-bezier(0.16,1,0.3,1);
-    cursor:pointer;flex-wrap:wrap;white-space:normal;overflow:visible}
+    cursor:pointer;flex-wrap:nowrap;min-width:0}
   #app.app-container .ext-ext-row:hover{background:color-mix(in srgb,var(--panel-3) 90%,transparent);border-color:var(--border-strong);transform:translateY(-1px);box-shadow:0 2px 6px color-mix(in srgb,var(--panel-3) 80%,transparent)}
   #app.app-container .ext-ext-row.is-active{background:color-mix(in srgb,var(--accent) 14%,transparent);border-color:var(--accent)}
+  /* 扩展行内 URL：禁省略号（用户明令），宽度受限但内容在内部合理折行。 */
   #app.app-container .ext-ext-row .ext-url{flex:0 1 180px;min-width:100px;max-width:220px;font-weight:600;color:var(--text);font-size:12px;
-    overflow:hidden;text-overflow:ellipsis;white-space:nowrap !important}
+    overflow-wrap:anywhere;white-space:normal}
   #app.app-container .ext-ext-row .ext-state,
   #app.app-container .ext-version-badge{flex:0 0 auto;font-family:Consolas,monospace;font-size:11px;color:var(--muted);white-space:nowrap !important;padding:2px 7px;border-radius:4px;line-height:1.4;background:color-mix(in srgb,var(--SmartThemeQuoteColor,#888) 12%,transparent);border:1px solid color-mix(in srgb,var(--SmartThemeQuoteColor,#888) 25%,transparent);display:inline-flex;align-items:center;gap:4px;transition:all 0.2s ease}
   #app.app-container .ext-version-badge.is-scanning{color:var(--status-scan);border-color:color-mix(in srgb,var(--status-scan) 45%,transparent);background:color-mix(in srgb,var(--status-scan) 14%,transparent)}
@@ -1224,16 +1228,20 @@
   #app.app-container .ext-kind-tag{flex:0 0 auto;padding:2px 6px;border-radius:4px;font-size:10px;font-weight:600;white-space:nowrap !important}
   #app.app-container .ext-kind-tag.is-orig{background:color-mix(in srgb,var(--keep) 20%,transparent);color:var(--keep);border:1px solid var(--keep)}
   #app.app-container .ext-kind-tag.is-man{background:color-mix(in srgb,var(--accent) 20%,transparent);color:var(--accent);border:1px solid var(--accent)}
-  /* 远程 URL 直显：优先作者/仓库 + Git平台徽标 + 单行截断，点击复制完整URL */
+  /* 远程 URL 直显：优先作者/仓库 + Git平台徽标，点击复制完整URL。
+     用户明令：**禁止省略号**。行级用 nowrap 防止标签被散开产生大片空白；
+     长 URL 在自身内部按词/字符合理折行（overflow-wrap:anywhere），信息完整显示。 */
   #app.app-container .ext-remote-url{flex:1 1 180px;min-width:0;max-width:100%;display:inline-flex;align-items:center;
-    gap:5px;flex-wrap:wrap;font-size:11px;color:var(--muted);overflow:visible;text-overflow:clip;white-space:normal;
+    gap:5px;flex-wrap:wrap;font-size:11px;color:var(--muted);overflow-wrap:anywhere;white-space:normal;
     line-height:1.3;cursor:copy;user-select:none}
   #app.app-container .ext-remote-url:hover{color:var(--accent)}
   #app.app-container .ext-remote-url .ext-site-badge{flex:0 0 auto;display:inline-flex;align-items:center;color:var(--muted);font-size:13px}
   #app.app-container .ext-remote-url .ext-site-badge svg{width:1em;height:1em;fill:currentColor;display:block}
+  /* 子元素：禁省略号，允许在自身内部合理折行（不切断布局，也不藏内容）。 */
   #app.app-container .ext-remote-url .ext-repo{font-weight:600;font-size:12.5px;color:var(--text);font-family:inherit;
-    overflow-wrap:anywhere;white-space:normal;line-height:1.3}
-  #app.app-container .ext-remote-url .ext-author{color:var(--muted);font-size:10.5px;overflow-wrap:anywhere;white-space:normal}
+    min-width:0;overflow-wrap:anywhere;white-space:normal;line-height:1.3}
+  #app.app-container .ext-remote-url .ext-author{color:var(--muted);font-size:10.5px;flex:0 1 auto;min-width:0;
+    overflow-wrap:anywhere;white-space:normal}
   #app.app-container .ext-remote-url .ext-author::before{content:'@';opacity:.65;margin-right:1px}
   #app.app-container .ext-remote-url .ext-repo-slug{overflow:hidden;text-overflow:ellipsis;white-space:nowrap !important;font-family:Consolas,monospace;font-size:11px;color:var(--muted)}
   #app.app-container .ext-remote-url:hover .ext-site-badge,
@@ -1671,6 +1679,12 @@
   #app.app-container .help-view-body ul{margin:0;padding-left:16px;font-size:11.5px;color:var(--muted);line-height:1.8}
   #app.app-container .help-view-body .help-sec{margin-bottom:14px}
   #app.app-container .help-view-body .help-sec:last-child{margin-bottom:0}
+  /* 完整文档站入口：帮助面板底部常驻，让 `?` 之后的下一步可见（此前必须绕设置面板三步）。 */
+  #app.app-container .help-view-body .help-docs-foot{margin-top:14px;padding-top:10px;border-top:1px solid var(--border);
+    display:flex;justify-content:flex-start}
+  #app.app-container .help-view-body .help-docs-link{display:inline-flex;align-items:center;gap:6px;
+    text-decoration:none;font-size:11.5px}
+  #app.app-container .help-view-body .help-docs-link i{font-size:11px;opacity:.9}
   #app.app-container .help-view-body .help-sec h4{margin:0 0 4px;font-size:12px;color:var(--text);font-weight:600}
   /* 帮助主题导航（2026-12-06）：9 个主题此前有 6 个没有任何入口（P0 死主题）。
      面板顶部常驻一行主题按钮，任何主题都能 1 次点击直达；窄屏允许换行，
