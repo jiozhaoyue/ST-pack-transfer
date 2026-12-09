@@ -62,6 +62,7 @@ cp -f index.js style.css manifest.json README.md "$TT_DIR/"
 | `tavern-harness/rules/generated/` 未重渲染 | 注入块声明哈希与正文曾静默漂移 | `python scripts/harness.py rules --render` 后重跑 `--verify`；勿手改注入块 |
 | 11 条规则上流 | contributions 三步回流未走（须 PR，不能直接 push 基石仓） | `tavern-harness/registry/contributions.json` 追加 U-01~U-11 status=proposed，PR 标题前缀 `[contribution]` |
 | 教程态导入真实包提示（D2） | 演示态导入真实包无提示；退出入口 `#tutorial-banner-exit` | 教学态导入真实包时给明确提示 |
-| docs 截图重拍 | 改根 `style.css` 后 24 图触发 docs-sync 漂移 | `npm run docs:shots && npm run docs:update && npm run docs:verify` |
+| docs 截图重拍 | 改根 `style.css` 后 24 图触发 docs-sync 漂移 | `npm run docs:shots && npm run docs:update && npm run docs:verify`（顺序不可颠倒） |
+| 新增 `scripts/` 下脚本 | `.gitignore` 的 `/scripts/` 忽略整目录，`git add` 会静默跳过 | `git add -f scripts/<name>`，再用 `git ls-files scripts/<name>` 确认已入库；CI 报 `Could not resolve "./scripts/x.mjs"` 即此因 |
 | 日志桥接/UI 导出收尾 | 两套日志单向桥接丢 detail，导出是三字段降级版 | 统一数据源或桥接保留全字段；`exportText()` 接入生产 |
 | chart-model assets→images 显示复核 | 分类审计结束快照 `:37,55` 仍 `assets:'images'`（并发改动中，行号可能漂移） | 复核 `src/core/chart-model.js`；若为 images 则改附件组并重跑 `test/category-classification.test.js` |
