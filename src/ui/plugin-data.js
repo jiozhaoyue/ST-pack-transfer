@@ -34,6 +34,18 @@ function writeJson(key, value) {
 
 export const PLUGIN_DATA_KIND = 'stpt.plugin-data';
 
+/** 未勾选「包含登录凭据」时剥离 S3 配置中的密钥字段（保留非凭据字段）。 */
+function stripCloudSecrets(config) {
+  if (!config || typeof config !== 'object') return null;
+  return { ...config, accessKeyId: '', secretAccessKey: '', passphrase: '' };
+}
+
+/** 未勾选「包含登录凭据」时剥离 WebDAV 配置中的登录字段（保留非凭据字段）。 */
+function stripWebdavSecrets(config) {
+  if (!config || typeof config !== 'object') return null;
+  return { ...config, username: '', password: '', passphrase: '' };
+}
+
 export function buildPluginData({ includeCredentials = false, includeOAuth = false } = {}) {
   const settings = loadSettings();
   const accounts = Array.isArray(settings.gitAccounts) ? settings.gitAccounts : [];
@@ -45,6 +57,15 @@ export function buildPluginData({ includeCredentials = false, includeOAuth = fal
         authKind: a.authKind, isDefault: a.isDefault, createdAt: a.createdAt, secret: a.secret,
       }))
     : [];
+  const cloudRaw = settings.s3CredentialStorage === 'server' ? (settings.s3Config || null) : readJson(EXTRA_KEYS.cloud);
+  const webdavRaw = settings.webdavCredentialStorage === 'server' ? (settings.webdavConfig || null) : readJson(EXTRA_KEYS.webdav);
+  const cloud = includeCredentials ? cloudRaw : stripCloudSecrets(cloudRaw);
+  const webdav = includeCredentials ? webdavRaw : stripWebdavSecrets(webdavRaw);
+  const exportedSettings = { ...settings, gitAccounts: exportedAccounts };
+  if (!includeCredentials) {
+    exportedSettings.s3Config = stripCloudSecrets(settings.s3Config);
+    exportedSettings.webdavConfig = stripWebdavSecrets(settings.webdavConfig);
+  }
   return {
     kind: PLUGIN_DATA_KIND,
     version: 1,
@@ -52,12 +73,12 @@ export function buildPluginData({ includeCredentials = false, includeOAuth = fal
     /** 未勾选凭据时不写 accounts 内容，导入端据此判定是否覆盖账号。 */
     includeCredentials,
     includeOAuth: includeCredentials && includeOAuth,
-    settings: { ...settings, gitAccounts: exportedAccounts },
+    settings: exportedSettings,
     chartPrefs: loadChartPrefs(),
     chartLayout: readJson(EXTRA_KEYS.layout),
     /* 凭据在哪个位置就从哪里取：选「服务端」的读 settings，否则读本机。 */
-    cloud: settings.s3CredentialStorage === 'server' ? (settings.s3Config || null) : readJson(EXTRA_KEYS.cloud),
-    webdav: settings.webdavCredentialStorage === 'server' ? (settings.webdavConfig || null) : readJson(EXTRA_KEYS.webdav),
+    cloud,
+    webdav,
   };
 }
 
@@ -72,18 +93,32 @@ export function applyPluginData(data) {
   if (data.includeCredentials !== true || !Array.isArray(incoming.gitAccounts)) {
     delete incoming.gitAccounts;
   }
+  /* 未含凭据的导出文件不得覆盖现有凭据：s3Config/webdavConfig 里的空密钥是导出端的
+     脱敏占位，直接落盘会把本机原有凭据清空。凭据存储位置等非敏感设置仍照常导入。 */
+  if (data.includeCredentials !== true) {
+    delete incoming.s3Config;
+    delete incoming.webdavConfig;
+  }
   const base = { ...loadSettings(), ...incoming };
   const s3Server = base.s3CredentialStorage === 'server';
   const wdServer = base.webdavCredentialStorage === 'server';
+  const existingCloud = s3Server
+    ? (loadSettings().s3Config || null)
+    : readJson(EXTRA_KEYS.cloud);
+  const existingWebdav = wdServer
+    ? (loadSettings().webdavConfig || null)
+    : readJson(EXTRA_KEYS.webdav);
+  const cloud = data.includeCredentials === true ? (data.cloud ?? null) : existingCloud;
+  const webdav = data.includeCredentials === true ? (data.webdav ?? null) : existingWebdav;
   saveSettings({
     ...base,
-    s3Config: s3Server ? (data.cloud ?? null) : null,
-    webdavConfig: wdServer ? (data.webdav ?? null) : null,
+    s3Config: s3Server ? cloud : null,
+    webdavConfig: wdServer ? webdav : null,
   });
   if (data.chartPrefs && typeof data.chartPrefs === 'object') saveChartPrefs(data.chartPrefs);
   writeJson(EXTRA_KEYS.layout, data.chartLayout ?? null);
-  if (!s3Server) writeJson(EXTRA_KEYS.cloud, data.cloud ?? null);
-  if (!wdServer) writeJson(EXTRA_KEYS.webdav, data.webdav ?? null);
+  if (!s3Server) writeJson(EXTRA_KEYS.cloud, cloud);
+  if (!wdServer) writeJson(EXTRA_KEYS.webdav, webdav);
   return {
     ok: true,
     accounts: Array.isArray(incoming.gitAccounts) ? incoming.gitAccounts.length : 0,

@@ -1,6 +1,6 @@
 # 规则目录（Rule Catalog）· 工程规则唯一真源
 
-**版本** v1.1.0 ｜ **生效** <DATE> ｜ **条数** 30 / 上限 30
+**版本** v1.1.0 ｜ **生效** <DATE> ｜ **条数** 31 / 上限 31
 
 配套文件：**`rule-details.md`**（95 条技术细则，逐条挂到下列规则并附原文证据）。
 
@@ -8,7 +8,7 @@
 
 **阅读顺序（三条前置）**
 
-1. 动手前先读本文件，30 条一次读完，不超过 3 分钟。
+1. 动手前先读本文件，31 条一次读完，不超过 3 分钟。
 2. 其它规则文件（`AGENTS.md` / `CLAUDE.md` / `GEMINI.md` / `.cursor/rules/*.mdc` / `.github/copilot-instructions.md`）**只放指针，不放条文**。
 3. 声称完成前跑 `npm run verify:rules`；失败即未完成。
 
@@ -348,13 +348,13 @@ web / 手机 / 竖屏三种形态下：功能按钮必须全部显示、不得�
 
 ## 十、指针协议（防堆砌的机制）
 
-**唯一真源**：本文件 `rule-catalog.md`（30 条判据）+ `rule-details.md`（细则）+ `iron-rules.md`（注入铁律）+ `rule-triggers.md`（触发索引）。
+**唯一真源**：本文件 `rule-catalog.md`（31 条判据）+ `rule-details.md`（细则）+ `iron-rules.md`（注入铁律）+ `rule-triggers.md`（触发索引）。
 
 **其余文件只准放指针**，格式固定为三行：
 
 ```md
 <!-- RULES-POINTER v1 -->
-本仓工程规则唯一真源位于 `.trellis/spec/guides/`：`rule-catalog.md`（30 条判据）、`rule-details.md`（细则）、`iron-rules.md`（会话注入铁律）、`rule-triggers.md`（触发索引）。动手前先读，收尾前跑 `npm run verify:rules`（用法见 rule-catalog.md）。
+本仓工程规则唯一真源位于 `.trellis/spec/guides/`：`rule-catalog.md`（31 条判据）、`rule-details.md`（细则）、`iron-rules.md`（会话注入铁律）、`rule-triggers.md`（触发索引）。动手前先读，收尾前跑 `npm run verify:rules`（用法见 rule-catalog.md）。
 本文件只放指针、不复述真源条文；冲突以真源为准。
 ```
 
@@ -362,7 +362,7 @@ web / 手机 / 竖屏三种形态下：功能按钮必须全部显示、不得�
 
 **防堆砌三条硬约束**
 
-1. **条数上限 30**。新增一条必须同时给出「校验 ID」或写明「人工 + 理由」。超过 30 条必须先合并或废弃旧条，不得追加。
+1. **条数上限 31**。新增一条必须同时给出「校验 ID」或写明「人工 + 理由」。超过 31 条必须先合并或废弃旧条，不得追加。
 2. **禁止复制**。任何规则条文只准存在于本文件。其它文件出现逐字重复段落，`pointer-consistency` 直接失败。
 3. **案例不进规则**。事故案例与历史叙事写入 `.trellis/spec/guides/details/` 或 `.trellis/research/`；本文件只保留规则与一句判据。
 

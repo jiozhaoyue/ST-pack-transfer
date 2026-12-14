@@ -48,9 +48,8 @@ jobs:
       - name: DOM contract guard
         run: npm run check:dom-refs
 
-      # 工程规则唯一真源门禁：`.trellis/spec/guides/rule-catalog.md` 的 30 条判据。
-      # 含 `tavern-block-integrity`（AGENTS/CLAUDE/GEMINI 规则块声明哈希）、
-      # `vendor-untouched`（src/vendor 禁改）等 MUST，不过即不得声称完成。
+      # 工程规则唯一真源门禁：`.trellis/spec/guides/rule-catalog.md` 的 31 条判据。
+      # 含 `vendor-untouched`（src/vendor 禁改）等 MUST，不过即不得声称完成。
       - name: Rules verify
         run: npm run verify:rules
 
@@ -103,6 +102,11 @@ jobs:
 
       - name: Build (sanity)
         run: npm run build -- --base=./
+
+      # 扫码摄像头实机守卫（无头 Chromium + 假摄像头）：桌面/手机/4032×3024 假流/权限拒绝，
+      # 验证取流有界、降采样画布 ≤640、关闭后无 live 轨道、零 pageerror。
+      - name: Scan camera guard
+        run: npm run check:scan-camera
 
   # D-19 铁律：workflow 结束写回仓库被动汇报（[skip ci] 防递归），本地 git pull 被动收到。
   # job 级单独给 contents: write，不改文件级 contents: read。

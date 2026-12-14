@@ -123,7 +123,7 @@ translation: pending
 - `src/core/logger.js`：日志采集与脱敏核心。新增 `scrubDetailKeys(value)` 做键名级脱敏，递归折叠命中敏感键名（token／secret／password／api_key／credential／cookie 等）的值，带循环引用保护与 8 层深度上限；`redact()` 在原有 12 条规则之外追加 4 条：查询参数扩展、单引号密码、Google API Key、HuggingFace 凭据。
 - `src/ui/lan-scan-controller.js` 与 `src/ui/qr.js`：局域网扫码六态控制器与双引擎二维码解码（原生 `BarcodeDetector` 优先 + `jsQR` 通用回退 + 非安全上下文拍照/相册选图离线解码通道 `decodeImageFile()`）；`.scan-overlay` 层级 `10050` 高于宿主模态 `10000`，相机受限切 `fallback` 态而不静默关层。`src/ui/workbench-template.js` / `style.css` / `src/ui/workbench-view.js` 同步落实：`.transfer-subbar` 物理分离二级切换槽位、`.lq-row { flex: 0 0 auto; }` 消除腰斩并内联展示 `src/core/task-diagnostics.js` 诊断结果、`.vol-card.is-band` 允许条形占用图缩至 `12px` 极简色带并保持颜色比例可见。
 
-本仓的开发者规范由四份文件构成：`rule-catalog.md` 为 30 条判据，`rule-details.md` 为 95 条细则，`iron-rules.md` 为 45 条注入铁律，`rule-triggers.md` 为触发索引。四者条数口径不同但各自生效，引用时需指明是哪一份。
+本仓的开发者规范由四份文件构成：`rule-catalog.md` 为 31 条判据，`rule-details.md` 为 95 条细则，`iron-rules.md` 为 45 条注入铁律，`rule-triggers.md` 为触发索引。四者条数口径不同但各自生效，引用时需指明是哪一份。
 
 核心层不得依赖 DOM；界面层不得反向持有宿主判断。平台差异集中在宿主桥接层。
 
@@ -330,7 +330,7 @@ wrapWithTutorialGuard(real, { t, notify, labelOf, isReadOnly })
   - 面板头左侧使用「[图标] 数据包 | Git」切页分段，删除重复的纯文字大标题；右侧紧跟「导入 N | 导出 N」，两层并一层消除空白死带；
   - 彻底删除 `勾选操作·外框显示` 占位横栏；全选、反选、清空等批量控件纯粹用于控制卡片复选框；
   - 彻底废除分页栏，所有卡片平铺滑动到底；重设列表时保留容器 `scrollTop`，点击卡片绝不强制回顶。
-- **扫码硬件流即时释放**：扫码窗口关闭或中途取消时立即物理终止所有 MediaStream tracks 并解绑 video.srcObject，支持 AbortSignal、遮罩背景点击与 ESC 按键退出，严格保证仅在扫码时启动摄像头。
+- **扫码硬件流即时释放与防崩溃**：扫码窗口关闭或中途取消时立即物理终止所有 MediaStream tracks 并解绑 video.srcObject，支持 AbortSignal、遮罩背景点击与 ESC 按键退出，严格保证仅在扫码时启动摄像头；取流与 `video.play()` 均有有界等待（超时落 `fallback` 并释放轨道），超时/取消后迟到的 `getUserMedia` 流也会被回收；高分辨率流先经轨道级 `applyConstraints` 降档，再统一绘制到 `FRAME_MAX_SIDE=640` 复用的单块画布供原生检测与 jsQR 共用，避免移动端整帧位图分配导致的浏览器闪退；命中结算幂等（`onDetect` 与 `onResult` 双触发只回调一次）。实机守卫：`node tooling/scan-camera-cdp-check.cjs`（无头 Chromium 假摄像头，覆盖桌面/手机/4K 假流/权限拒绝）。
 - **文案与出口规范**：绝对禁止裸字段拼接（如 `zones.allPrefix`）；云端仓库顶部统一采用纯文字指引，移除直接跳转设置按钮。
 - **弹窗与报告界面自适应重构规范（用户明令）**：
   - 打包扩展弹窗：彻底废除 120px 窄网格，采用自适应 `.pack-modal-card` 卡片流（`minmax(250px, 1fr)`）；头部展示单行省略扩展名与状态胶囊标签，底部独占一行放置完整/清单分段切换按钮，杜绝文字与按钮穿模碰撞；弹窗限制最大高度并强制 `overflow-x: hidden`，彻底消除横向滚动条；
@@ -517,15 +517,15 @@ npm run docs:verify
 | `verify:rules` | `tooling/rules/run.mjs` | 规则校验总入口：全跑 / `--list` / `--only=id` / `--json` / `--fast`（MUST 失败 exit 1，SHOULD 失败 exit 0，脚本头 `:1-13`） |
 | `verify:release` | `tooling/verify-github-release.mjs` | GitHub 发版远端实证与实时云端日志回传门禁：直接调用官方 `gh run watch --compact --exit-status` 与 `gh run view --log` 将三路云端日志实时回传落盘至 `test-results/ci-logs/`，校验远端 tag SHA、`checks.yml`/`release.yml`/`deploy.yml` 成功、Release 资产非空、双 Pages 活跃部署及线上 HTTP 200（未通过退出码 1，禁止交接） |
 | `check:frontend-first` | `tooling/rules/run.mjs --only=frontend-first` | 只跑 `frontend-first` 单条规则 |
-| `check:tavern-block` | `tooling/rules/run.mjs --only=tavern-block-integrity` | 只跑 `tavern-block-integrity`（注入块完整性）单条规则 |
 | `check:rule-paths` | `tooling/rules/run.mjs --only=rule-paths-resolve` | 只跑 `rule-paths-resolve`（规范路径可解析）单条规则 |
-| `verify:all` | 组合命令 | `verify:rules` + `npm test` + `check:checkbox-centering`（`package.json:59`） |
+| `verify:all` | 组合命令 | `verify:rules` + `npm test` + `check:checkbox-centering`（`package.json:65`） |
 | `check:checkbox-centering` | `tooling/verify-checkbox-centering.cjs` | 真实 Chromium 计算样式：对勾最终渲染中心落在 padding box 中心（容差 1.2px）+ 手机抽屉布局模型一致（脚本头 `:1-8`） |
 | `check:no-overflow` | `tooling/verify-no-overflow.cjs` | 视觉溢出守卫：元素不得超出父容器边框（曾漏掉二维码 svg 150px 顶出 116px 容器，脚本头 `:1-10`） |
 | `check:layout-geometry` / `check:layout-geometry:self` | `tooling/verify-layout-geometry.cjs`（`--self-check`） | 几何回归守卫：真能检测出布局缺陷（1434 测试全绿却漏三处真实缺陷后的产物，脚本头 `:1-10`） |
 | `check:login-state` | `tooling/login-state-guard.mjs` | 身份徽标守卫：顶部徽标必须显示当前用户名，禁「未登录 / 游客」态；不管 Git / 云盘 / S3 等服务侧认证（脚本头 `:1-9`） |
 | `check:docs-privacy` | `tooling/docs-privacy-guard.js` | docs 隐私守卫：公开站禁绝对日期 / 内部流程标记 / 本机绝对路径 / 环回地址 / 端口 / 邮箱 / 真实凭据形态，文件名内容都查（脚本头 `:1-9`）。**注意：`docs/public/**` 里连 `localhost` 与 `127.0.0.1` 字面量都算违规，讲回环地址时只能用「回环地址 / loopback」这类概念表述**（`docs-privacy-guard.js:90`） |
 | `check:ext-responsive` | `scripts/ui-verify-ext-responsive-cdp.cjs` | CDP 实测扩展管理列表行：桌面严格单行、移动至多两行，出现 ≥3 行即非零退出（脚本头 `:1-6`；用法见第四章） |
+| `check:scan-camera` | `tooling/scan-camera-cdp-check.cjs` | CDP + 假摄像头实测扫码取景：桌面/手机/4032×3024 高分辨率假流/权限拒绝四场景，验证取流有界、画布降采样 ≤640 边长、关闭后无 live 轨道、零 pageerror |
 
 **文档脚本**：
 
@@ -549,7 +549,7 @@ npm run docs:verify
 
 | 文件 | 条数（实测口径） | 作用 |
 | --- | --- | --- |
-| `rule-catalog.md` | 30 条判据 | 唯一判据真源（`tavern-dev/index.md:13`） |
+| `rule-catalog.md` | 31 条判据 | 唯一判据真源（`tavern-dev/index.md:13`） |
 | `rule-details.md` | 95 条细则 | 逐条挂规则 ID + 原文证据；新增只能追加、作废标 `[已废弃]`（`rule-details.md:1-8`） |
 | `iron-rules.md` | 45 条会话注入铁律 | hook 只读此文件，禁止硬编码（项目细则第 3 条） |
 | `rule-triggers.md` | 触发词索引 | 提到什么 → 读哪份规范（`tavern-dev/index.md:16`） |
@@ -560,7 +560,7 @@ npm run docs:verify
 
 | 索引 | 覆盖范围 | 何时读 |
 | --- | --- | --- |
-| `tavern-dev/index.md` | 聚合本仓全部分层规范入口；基石规则块「规范入口」指向它 | 总入口，先读它确定该看哪一层 |
+| `tavern-dev/index.md` | 聚合本仓全部分层规范入口 | 总入口，先读它确定该看哪一层 |
 | `guides/index.md` | 跨层指南：协作、测试、窗口、端口纪律、四宿主包格式、实例端到端测试等 | 跨层 / 多宿主 / 实例测试任务 |
 | `frontend/index.md` | UI 层：组件、模板、样式、状态、宿主注入、工作台契约 | 改 `src/ui/**`、根 `index.js`、`style.css` |
 | `backend/index.md` | 核心层：转换、检测、存储、宿主注入桥 | 改 `src/core/**`、`src/storage/**`、`host-bridge.js` |

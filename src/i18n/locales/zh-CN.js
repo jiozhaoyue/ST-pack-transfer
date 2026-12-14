@@ -1783,6 +1783,7 @@ export default {
   'qr.canvasUnavailable': '扫码画布不可用',
   'qr.cameraUnsupported': '当前环境不支持摄像头',
   'qr.cameraFailed': '相机不可用：{msg}',
+  'qr.cameraTimeout': '摄像头启动超时',
   'qr.permissionDenied': '权限被拒绝',
   'qr.scanIdle': '把取件码放进框内',
   'qr.scanHit': '已识别，正在连接…',

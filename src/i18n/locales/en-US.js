@@ -1773,6 +1773,7 @@ export default {
   'qr.canvasUnavailable': 'Scan canvas unavailable',
   'qr.cameraUnsupported': 'Camera not supported in this environment',
   'qr.cameraFailed': 'Camera unavailable: {msg}',
+  'qr.cameraTimeout': 'Camera start timed out',
   'qr.permissionDenied': 'permission denied',
   'qr.scanIdle': 'Place the pickup code in the frame',
   'qr.scanHit': 'Recognized, connecting…',

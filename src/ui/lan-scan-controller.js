@@ -122,6 +122,7 @@ export function createLanScanController(options = {}) {
   let token = 0;            // 每次开始/停止自增；迟到的异步回调据此作废
   let hitText = '';
   let hitWaiters = [];
+  let sessionHit = false;   // 本次 start 是否已经结算过命中（防 onDetect + onResult 双触发）
 
   /* ── 元素写入（全部判空：控制器可在半挂载/测试桩下运行） ── */
 
@@ -133,11 +134,17 @@ export function createLanScanController(options = {}) {
     if (el) el.textContent = text;
   }
 
+  let lastStatusKey = '';
   function setStatus(nextState, message) {
     const el = els.status;
     if (!el) return;
+    const text = message || '';
+    const key = `${nextState}|${text}`;
+    /* 实时循环里非本工具码每帧都会回调 onDetect；文案未变时不重复写 DOM。 */
+    if (key === lastStatusKey) return;
+    lastStatusKey = key;
     el.dataset.state = nextState;
-    el.textContent = message || '';
+    el.textContent = text;
   }
 
   /** 相机流与循环的硬清理：媒体轨道必须 stop，否则手机上摄像头指示灯常亮。 */
@@ -210,6 +217,8 @@ export function createLanScanController(options = {}) {
   }
 
   function settleHit(text) {
+    if (sessionHit) return;
+    sessionHit = true;
     /* 图片识别常带换行/零宽字符，必须先归一化；取件码解析不容忍这些。 */
     hitText = normalize(text);
     setStatus(SCAN_STATES.HIT, t('qr.scanHit'));
@@ -290,13 +299,16 @@ export function createLanScanController(options = {}) {
     stop();
     scanKind = scanTarget;
     hitText = '';
+    sessionHit = false;
     const myToken = token;
 
     setHidden(els.root, false);
     setHidden(els.error, true);
     setHidden(els.fallback, true);
-    /* 重新打开时先藏 video：相机成功挂流后再显示，避免「黑底盖住提示」的旧现象。 */
-    setHidden(els.video, true);
+    /* 开局就让 `<video>` 处于布局可见态：移动端浏览器对 display:none 的视频可能拒绝
+       启动解码（videoWidth 恒 0、play() 挂起），等挂流后再显示反而容易触发超时。
+       黑底由 `.scan-overlay` 自身 background 兜住，出错/兜底路径 enterFallback 会立即隐藏 video。 */
+    setHidden(els.video, false);
     setText(els.error, '');
     setStatus(SCAN_STATES.STARTING, t('qr.scanStarting'));
     emit(SCAN_STATES.STARTING, { kind: scanTarget });
@@ -400,6 +412,7 @@ export function createLanScanController(options = {}) {
     const from = state;
     releaseAbort();
     releaseCamera();
+    setHidden(els.video, true);
     scanKind = null;
     if (from !== SCAN_STATES.IDLE) {
       setStatus(SCAN_STATES.IDLE, t('qr.scanIdle'));

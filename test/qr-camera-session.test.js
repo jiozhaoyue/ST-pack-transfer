@@ -1,0 +1,251 @@
+/**
+ * 摄像头扫码会话回归测试（2026-12-15）
+ *
+ * 覆盖用户实测缺陷「打开摄像头浏览器就闪退」及相关会话生命周期：
+ *  1. `getUserMedia` / `video.play()` 必须是有界等待，永久 pending 不能把界面卡死在 starting；
+ *  2. 取消/超时后迟到的媒体流必须停掉全部轨道，不能留下常亮摄像头指示灯；
+ *  3. 高分辨率流（4032×3024）在进入解码前必须降到 FRAME_MAX_SIDE 以内；
+ *  4. 命中时 `onDetect` 接受后只调用一次 `onResult`，并释放流与画布循环；
+ *  5. playsinline/muted 与轨道级 applyConstraints 降分辨率在挂流前落实。
+ *
+ * 设备/浏览器像素行为由 `tooling/scan-camera-cdp-check.cjs` 的无头 Chromium 假摄像头验证，
+ * 本文件只用桩精确验证纯会话逻辑，不声称验证真实摄像头。
+ */
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { scan, FRAME_MAX_SIDE, CAMERA_START_TIMEOUT_MS, CAMERA_PLAY_TIMEOUT_MS } from '../src/ui/qr.js';
+import { installMinimalDom, makeElement } from './helpers/minimal-dom.js';
+import { localeOf } from '../src/i18n/index.js';
+
+const CODE = 'SZC1.z.hbGVsbG8td29ybGQ';
+
+function makeVideo(overrides = {}) {
+  const video = makeElement('video');
+  video.readyState = 4;
+  video.videoWidth = 4032;
+  video.videoHeight = 3024;
+  video.play = vi.fn(async () => {});
+  video.pause = vi.fn();
+  return Object.assign(video, overrides);
+}
+
+function makeCanvas() {
+  const canvas = makeElement('canvas');
+  const ctx = {
+    drawImage: vi.fn(),
+    createImageData: (w, h) => ({ width: w, height: h, data: new Uint8ClampedArray(w * h * 4) }),
+    getImageData: (x, y, w, h) => ({ width: w, height: h, data: new Uint8ClampedArray(w * h * 4) }),
+  };
+  canvas.getContext = vi.fn(() => ctx);
+  return canvas;
+}
+
+function makeStream() {
+  const track = {
+    kind: 'video',
+    stop: vi.fn(),
+    applyConstraints: vi.fn(async () => {}),
+  };
+  return { stream: { getTracks: () => [track], getVideoTracks: () => [track] }, track };
+}
+
+let uninstall = null;
+let originalNavigator;
+let originalRaf;
+let originalCancelRaf;
+
+/** 等若干微任务/定时器滴答，让 rAF 桩推进一帧。 */
+async function flush(ticks = 4) {
+  for (let i = 0; i < ticks; i += 1) {
+    await Promise.resolve();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+}
+
+beforeEach(() => {
+  uninstall = installMinimalDom();
+  originalNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  originalRaf = globalThis.requestAnimationFrame;
+  originalCancelRaf = globalThis.cancelAnimationFrame;
+  /* scan 用裸全局 rAF：测试里同步驱动，保证每帧可确定。 */
+  globalThis.requestAnimationFrame = (cb) => {
+    const id = setTimeout(() => cb(Date.now()), 0);
+    return id;
+  };
+  globalThis.cancelAnimationFrame = (id) => clearTimeout(id);
+  /* 默认提供可注入的媒体设备桩；各用例覆盖。 */
+  const { stream } = makeStream();
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    value: {
+      language: 'zh-CN',
+      mediaDevices: { getUserMedia: vi.fn(async () => stream) },
+    },
+  });
+  /* 让 ready() 立即完成：预置 window.jsQR，验证走 jsQR 兜底路径。 */
+  globalThis.window.jsQR = vi.fn(() => ({ data: CODE }));
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  if (uninstall) uninstall();
+  uninstall = null;
+  if (originalNavigator) Object.defineProperty(globalThis, 'navigator', originalNavigator);
+  else delete globalThis.navigator;
+  globalThis.requestAnimationFrame = originalRaf;
+  globalThis.cancelAnimationFrame = originalCancelRaf;
+});
+
+describe('摄像头取流与播放的有界等待', () => {
+  it('getUserMedia 永久 pending 时按超时上报 busy，并走可读文案', async () => {
+    vi.useFakeTimers();
+    globalThis.navigator.mediaDevices.getUserMedia = vi.fn(() => new Promise(() => {}));
+    const video = makeVideo();
+    const canvas = makeCanvas();
+    const onError = vi.fn();
+    const pending = scan({ video, canvas, onError });
+
+    await vi.advanceTimersByTimeAsync(CAMERA_START_TIMEOUT_MS + 10);
+    const stopper = await pending;
+
+    expect(typeof stopper).toBe('function');
+    expect(onError).toHaveBeenCalledTimes(1);
+    const [message, info] = onError.mock.calls[0];
+    expect(info).toMatchObject({ reason: 'busy' });
+    expect(message).toBe(localeOf('zh-CN')['qr.cameraTimeout']);
+    expect(video.srcObject).toBeFalsy();
+  });
+
+  it('video.play() 永久 pending 时按超时上报并释放轨道', async () => {
+    vi.useFakeTimers();
+    const { stream, track } = makeStream();
+    globalThis.navigator.mediaDevices.getUserMedia = vi.fn(async () => stream);
+    const video = makeVideo({ play: vi.fn(() => new Promise(() => {})) });
+    const canvas = makeCanvas();
+    const onError = vi.fn();
+    const pending = scan({ video, canvas, onError });
+
+    await vi.advanceTimersByTimeAsync(CAMERA_START_TIMEOUT_MS + 10);
+    /* 取流已 resolve（微任务队列），继续推进到 play 超时。 */
+    await vi.advanceTimersByTimeAsync(CAMERA_PLAY_TIMEOUT_MS + 10);
+    const stopper = await pending;
+
+    expect(typeof stopper).toBe('function');
+    expect(onError).toHaveBeenCalled();
+    const [, info] = onError.mock.calls[0];
+    expect(info.reason).toBe('busy');
+    expect(track.stop).toHaveBeenCalled();
+    expect(video.srcObject).toBeNull();
+  });
+
+  it('取流期间取消：返回空停止函数，且迟到的流轨道被立即停掉', async () => {
+    let resolveStream = null;
+    const { stream, track } = makeStream();
+    globalThis.navigator.mediaDevices.getUserMedia = vi.fn(
+      () => new Promise((resolve) => { resolveStream = resolve; }),
+    );
+    const abort = new AbortController();
+    const video = makeVideo();
+    const canvas = makeCanvas();
+    const onError = vi.fn();
+    const pending = scan({ video, canvas, onError, signal: abort.signal });
+
+    await flush();
+    abort.abort();
+    const stopper = await pending;
+    expect(typeof stopper).toBe('function');
+    expect(onError).not.toHaveBeenCalled();
+
+    /* 迟到的流 resolve：必须被回收，不能留活轨道。 */
+    resolveStream(stream);
+    await flush();
+    expect(track.stop).toHaveBeenCalled();
+    expect(video.srcObject).toBeFalsy();
+  });
+
+  it('播放失败如实上报并释放轨道、清空 srcObject', async () => {
+    const { stream, track } = makeStream();
+    globalThis.navigator.mediaDevices.getUserMedia = vi.fn(async () => stream);
+    const playErr = new Error('NotAllowedError');
+    playErr.name = 'NotAllowedError';
+    const video = makeVideo({ play: vi.fn(async () => { throw playErr; }) });
+    const canvas = makeCanvas();
+    const onError = vi.fn();
+
+    const stopper = await scan({ video, canvas, onError });
+
+    expect(typeof stopper).toBe('function');
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onError.mock.calls[0][1].reason).toBe('permission');
+    expect(track.stop).toHaveBeenCalled();
+    expect(video.srcObject).toBeNull();
+  });
+});
+
+describe('高分辨率流降采样与命中闭环', () => {
+  it('4032×3024 视频帧进入 jsQR 前降到 FRAME_MAX_SIDE，且只回调一次 onResult', async () => {
+    const { stream, track } = makeStream();
+    globalThis.navigator.mediaDevices.getUserMedia = vi.fn(async () => stream);
+    const video = makeVideo();
+    const canvas = makeCanvas();
+    const onDetect = vi.fn(() => true);
+    const onResult = vi.fn();
+    const onError = vi.fn();
+
+    const stopper = await scan({ video, canvas, onDetect, onResult, onError });
+    await flush(8);
+
+    expect(onError).not.toHaveBeenCalled();
+    expect(onDetect).toHaveBeenCalledWith(CODE);
+    expect(onResult).toHaveBeenCalledTimes(1);
+    expect(onResult).toHaveBeenCalledWith(CODE);
+
+    /* canvas 尺寸被锁到 640 边长以内；4032×3024 -> 640×480。 */
+    expect(Math.max(canvas.width, canvas.height)).toBeLessThanOrEqual(FRAME_MAX_SIDE);
+    expect(canvas.width).toBe(640);
+    expect(canvas.height).toBe(480);
+
+    /* 轨道级降分辨率约束已尝试 + 流已释放。 */
+    expect(track.applyConstraints).toHaveBeenCalled();
+    expect(track.stop).toHaveBeenCalled();
+    expect(video.srcObject).toBeNull();
+    expect(video.pause).toHaveBeenCalled();
+    expect(video.muted).toBe(true);
+    expect(typeof stopper).toBe('function');
+  });
+
+  it('非本工具码：onDetect 返回 false 时不调 onResult，扫描继续', async () => {
+    const { stream } = makeStream();
+    globalThis.window.jsQR = vi.fn(() => ({ data: 'https://example.com' }));
+    globalThis.navigator.mediaDevices.getUserMedia = vi.fn(async () => stream);
+    const video = makeVideo();
+    const canvas = makeCanvas();
+    const onDetect = vi.fn(() => false);
+    const onResult = vi.fn();
+    const onError = vi.fn();
+
+    const stopper = await scan({ video, canvas, onDetect, onResult, onError });
+    await flush(6);
+    expect(onDetect).toHaveBeenCalled();
+    expect(onResult).not.toHaveBeenCalled();
+    expect(onError).not.toHaveBeenCalled();
+    stopper();
+    await flush(2);
+  });
+
+  it('applyConstraints 拒绝时静默继续，仍能正常解码', async () => {
+    const { stream, track } = makeStream();
+    track.applyConstraints = vi.fn(async () => { throw new Error('not supported'); });
+    globalThis.navigator.mediaDevices.getUserMedia = vi.fn(async () => stream);
+    const video = makeVideo();
+    const canvas = makeCanvas();
+    const onResult = vi.fn();
+    const onError = vi.fn();
+
+    await scan({ video, canvas, onResult, onError });
+    await flush(8);
+    expect(onError).not.toHaveBeenCalled();
+    expect(onResult).toHaveBeenCalledTimes(1);
+    expect(track.stop).toHaveBeenCalled();
+  });
+});

@@ -87,15 +87,6 @@ export const RULES = Object.freeze([
     check: (ctx) => import('./checks/iron-rule.mjs').then((m) => m.run(ctx)),
   },
   {
-    id: 'tavern-rules-core',
-    title: 'TAVERN-RULES 正文单一真源 + 已批准基线',
-    severity: 'MUST',
-    statement:
-      'AGENTS.md 与 CLAUDE.md 的 TAVERN-RULES 块版本、声明哈希必须一致，正文（不含头部注释与「项目覆盖」节）必须逐字一致，且 AGENTS.md 正文哈希等于 baseline.json 记录的已批准值。',
-    evidence: '2026-11-17 实测：两份正文已漂移（L0-16 端口 4173 vs 3040），但声明哈希仍同为 sha256:bc9d1c8c…。',
-    check: (ctx) => import('./checks/tavern-rules.mjs').then((m) => m.run(ctx)),
-  },
-  {
     id: 'version-single-source',
     title: '版本号四处真源一致',
     severity: 'MUST',

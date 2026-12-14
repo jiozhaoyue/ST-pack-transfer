@@ -236,15 +236,118 @@ export const FRAME_MAX_SIDE = 640;
  * 摄像头请求约束。
  *
  * 一味要 `ideal` 会在某些机型上选到最高分辨率；同时明确给出 `width/height ideal`
- * 与 `frameRate ideal`，让浏览器选出「够辨认二维码但显存/内存友好」的轨道。
+ * 与 `max` 上限、`frameRate ideal/max`，让浏览器选出「够辨认二维码但显存/内存友好」的轨道。
+ * `max` 是硬上限：手机若不遵守 ideal 仍返回 4K/8K 流，视频解码与画布都会把标签页撑爆
+ * （用户实测现象：一打开摄像头浏览器直接闪退）。遇到只支持更高规格的机型时由
+ * `scan()` 内的 OverconstrainedError 重试退到仅 `facingMode`，不会卡死。
  * `facingMode: 'environment'` 保留（扫别人的码用后置）。
  */
 const CAMERA_CONSTRAINTS = Object.freeze({
   facingMode: { ideal: 'environment' },
-  width: { ideal: 1280 },
-  height: { ideal: 720 },
+  width: { ideal: 1280, max: 1920 },
+  height: { ideal: 720, max: 1080 },
   frameRate: { ideal: 30, max: 30 },
 });
+
+/** 摄像头取流、预览播放与解码库加载的有界等待上限：权限弹窗/驱动卡死必须有界退出。 */
+export const CAMERA_START_TIMEOUT_MS = 15000;
+export const CAMERA_PLAY_TIMEOUT_MS = 8000;
+export const DECODER_READY_TIMEOUT_MS = 10000;
+
+/** 停止媒体流全部轨道；任何清理路径都必须幂等且不抛错。 */
+function stopStreamTracks(stream) {
+  try {
+    stream?.getTracks?.().forEach((track) => { try { track.stop(); } catch { /* 已停止 */ } });
+  } catch { /* 无轨道或宿主元素已失效 */ }
+}
+
+/**
+ * 轨道级降分辨率兜底：部分移动端内核对 `getUserMedia` 的 `max` 约束不生效，
+ * 仍会返回 4K 流。拿到流后再对视频轨 `applyConstraints({ width: { max }, height: { max } })`，
+ * 让浏览器在解码侧直接缩放；不支持 applyConstraints 或拒绝时静默忽略（后续画布仍会降采样）。
+ * 必须走有界等待：驱动挂起时 `applyConstraints` 可能永不让步，不能把整个 `scan()`
+ * 卡在挂流之前——否则控制器拿不到 stopScan，取消后已获取的轨道无人 stop。
+ */
+async function downscaleStreamTracks(stream, signal) {
+  const track = stream?.getVideoTracks?.()?.[0] || null;
+  if (!track || typeof track.applyConstraints !== 'function') return;
+  try {
+    await waitWithCancel(track.applyConstraints({
+      width: { max: 1920 },
+      height: { max: 1080 },
+      frameRate: { max: 30 },
+    }), { timeoutMs: CAMERA_PLAY_TIMEOUT_MS, signal });
+  } catch { /* 超时/取消/机型不支持：保持原流，画布侧继续降采样 */ }
+}
+
+/**
+ * 有界等待：`timeoutMs` 到点或 `signal` 中止时立即 reject（Error.name 为
+ * `TimeoutError` / `AbortError`），绝不让 `getUserMedia` 或 `video.play()` 永久 pending。
+ * 原 promise 迟到结果由调用方另挂 `.then` 回收（例如迟到的 MediaStream 必须停轨道）。
+ */
+function waitWithCancel(promise, { timeoutMs = 0, signal = null } = {}) {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    let timer = null;
+    let onAbort = null;
+    const cleanup = () => {
+      if (timer) { clearTimeout(timer); timer = null; }
+      if (signal && onAbort) {
+        try { signal.removeEventListener('abort', onAbort); } catch { /* 已解绑 */ }
+      }
+    };
+    const finish = (fn, value) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      fn(value);
+    };
+    onAbort = () => {
+      const err = new Error('aborted');
+      err.name = 'AbortError';
+      finish(reject, err);
+    };
+    if (signal?.aborted) { onAbort(); return; }
+    if (signal) {
+      try { signal.addEventListener('abort', onAbort, { once: true }); } catch { /* 不支持 */ }
+    }
+    if (timeoutMs > 0) {
+      timer = setTimeout(() => {
+        timer = null;
+        const err = new Error('timeout');
+        err.name = 'TimeoutError';
+        finish(reject, err);
+      }, timeoutMs);
+    }
+    Promise.resolve(promise).then(
+      (value) => finish(resolve, value),
+      (err) => finish(reject, err),
+    );
+  });
+}
+
+/**
+ * 请求摄像头流：有界等待 + 取消 + 迟到流回收。
+ *
+ * `getUserMedia` 在权限弹窗挂起、用户切后台或超时后仍可能在稍后 resolve；
+ * 若不再理它，摄像头指示灯会一直亮着且轨道泄漏。这里超时/取消后仍挂一次
+ * 回收尾，迟到的 MediaStream 立即 stop 掉全部轨道。
+ */
+async function requestCameraStream(constraints, signal) {
+  let settled = false;
+  const pending = navigator.mediaDevices.getUserMedia({ video: constraints });
+  pending.then(() => { settled = true; }, () => { settled = true; });
+  try {
+    return await waitWithCancel(pending, { timeoutMs: CAMERA_START_TIMEOUT_MS, signal });
+  } catch (err) {
+    if (!settled) {
+      pending.then((lateStream) => {
+        stopStreamTracks(lateStream);
+      }, () => {});
+    }
+    throw err;
+  }
+}
 
 /**
  * 把任意图片源绘制成缩放后的 ImageData 候选**生成器**。
@@ -445,8 +548,13 @@ export async function scan({ video, canvas, onResult, onError, onDetect, signal 
       return () => {};
     }
     try {
-      await ready();
+      await waitWithCancel(ready(), { timeoutMs: DECODER_READY_TIMEOUT_MS, signal });
     } catch (err) {
+      if (err?.name === 'AbortError') return () => {};
+      if (err?.name === 'TimeoutError') {
+        onError?.(t('qr.cameraTimeout'), { reason: 'decoder', detail: 'decoder ready timeout' });
+        return () => {};
+      }
       onError?.(err?.message || t('qr.unavailable'), { reason: 'decoder', detail: String(err?.message || '') });
       return () => {};
     }
@@ -454,42 +562,79 @@ export async function scan({ video, canvas, onResult, onError, onDetect, signal 
   }
   let stream = null;
   try {
-    stream = await navigator.mediaDevices.getUserMedia({ video: CAMERA_CONSTRAINTS });
+    /* 先用带 max 上限的约束；个别机型只认高规格（OverconstrainedError）时退回仅 facingMode，
+       不让用户落进“永远开不了相机”的死路。迟到流由 requestCameraStream 统一回收。 */
+    stream = await requestCameraStream(CAMERA_CONSTRAINTS, signal);
   } catch (err) {
-    const info = classifyCameraError(err);
-    onError?.(t('qr.cameraFailed', { msg: info.detail || t('qr.permissionDenied') }), info);
-    return () => {};
+    if (err?.name === 'AbortError') return () => {};
+    if (err?.name === 'TimeoutError') {
+      onError?.(t('qr.cameraTimeout'), { reason: 'busy', detail: 'camera start timeout' });
+      return () => {};
+    }
+    if (err?.name === 'OverconstrainedError') {
+      try {
+        stream = await requestCameraStream({ facingMode: 'environment' }, signal);
+      } catch (retryErr) {
+        if (retryErr?.name === 'AbortError') return () => {};
+        if (retryErr?.name === 'TimeoutError') {
+          onError?.(t('qr.cameraTimeout'), { reason: 'busy', detail: 'camera start timeout' });
+          return () => {};
+        }
+        const retryInfo = classifyCameraError(retryErr);
+        onError?.(t('qr.cameraFailed', { msg: retryInfo.detail || t('qr.permissionDenied') }), retryInfo);
+        return () => {};
+      }
+    } else {
+      const info = classifyCameraError(err);
+      onError?.(t('qr.cameraFailed', { msg: info.detail || t('qr.permissionDenied') }), info);
+      return () => {};
+    }
   }
 
   if (signal?.aborted) {
-    try { stream?.getTracks().forEach((track) => track.stop()); } catch {}
-    try { video.srcObject = null; } catch {}
+    stopStreamTracks(stream);
+    try { video.srcObject = null; } catch { /* 只读 stub */ }
     return () => {};
   }
 
+  /* 轨道级降分辨率兜底（在挂流/播放之前）：部分移动端忽略 max 约束仍返回 4K 流。
+     有界等待 + 响应取消；取消时立即停轨道，不能让 applyConstraints 挂起拖死整个 scan()。 */
+  await downscaleStreamTracks(stream, signal);
+  if (signal?.aborted) {
+    stopStreamTracks(stream);
+    try { video.srcObject = null; } catch { /* 只读 stub */ }
+    return () => {};
+  }
+
+  /* playsinline/muted 是自动播放与 iOS 内联播放的前提；模板已有属性，这里再兜一次。 */
+  try { video.muted = true; } catch { /* 只读 stub */ }
+  try { if (video.setAttribute) video.setAttribute('playsinline', ''); } catch { /* 只读 stub */ }
   video.srcObject = stream;
   /* 播放失败必须如实上报并释放轨道：此前写成 `catch(() => {})` 完全吞错，
      用户看到的是纯黑取景框 + 摄像头指示灯亮着、永远不识别也没有任何原因提示。
-     `NotAllowedError`（自动播放策略）与 `NotReadableError`（设备被占用）在这里都会出现。 */
+     `NotAllowedError`（自动播放策略）与 `NotReadableError`（设备被占用）在这里都会出现。
+     `play()` 本身可能永久 pending（驱动挂起/隐藏元素）：必须加有界等待。 */
   try {
-    await video.play();
+    await waitWithCancel(video.play(), { timeoutMs: CAMERA_PLAY_TIMEOUT_MS, signal });
   } catch (err) {
-    try { stream?.getTracks().forEach((track) => track.stop()); } catch { /* 已停止 */ }
+    stopStreamTracks(stream);
     try { video.srcObject = null; } catch { /* 只读 stub */ }
-    const info = classifyCameraError(err);
+    try { video.pause(); } catch { /* 未播放 */ }
+    if (err?.name === 'AbortError') return () => {};
+    const info = err?.name === 'TimeoutError'
+      ? { reason: 'busy', detail: 'play timeout' }
+      : classifyCameraError(err);
     /* 自动播放被拒：归类为 busy（设备/页面策略占用），提示用户点一下页面或换兜底通道。 */
     const reason = info.reason === 'unknown' ? 'busy' : info.reason;
-    onError?.(t('qr.cameraFailed', { msg: info.detail || t('qr.permissionDenied') }), {
-      reason,
-      detail: info.detail,
-    });
+    const message = err?.name === 'TimeoutError' ? t('qr.cameraTimeout') : t('qr.cameraFailed', { msg: info.detail || t('qr.permissionDenied') });
+    onError?.(message, { reason, detail: info.detail });
     return () => {};
   }
 
   if (signal?.aborted) {
-    try { stream?.getTracks().forEach((track) => track.stop()); } catch {}
-    try { video.srcObject = null; } catch {}
-    try { video.pause(); } catch {}
+    stopStreamTracks(stream);
+    try { video.srcObject = null; } catch { /* 只读 stub */ }
+    try { video.pause(); } catch { /* 未播放 */ }
     return () => {};
   }
 
@@ -498,40 +643,34 @@ export async function scan({ video, canvas, onResult, onError, onDetect, signal 
   const stop = () => {
     if (stopped) return;
     stopped = true;
-    cancelAnimationFrame(raf);
+    try { if (raf) cancelAnimationFrame(raf); } catch { /* 不支持 */ }
+    raf = 0;
     /* 解绑 abort 监听：不摘掉的话，同一个 controller 被复用时会越积越多，
        每次 abort 都触发一串已废弃的 stop（闭包里还提着已停止的流）。 */
     if (signal) {
       try { signal.removeEventListener('abort', stop); } catch { /* 已解绑 */ }
     }
-    try { stream?.getTracks().forEach((track) => track.stop()); } catch { /* 已停止 */ }
+    stopStreamTracks(stream);
     try { video.srcObject = null; } catch { /* 已失效 */ }
-    try { video.pause(); } catch {}
+    try { video.pause(); } catch { /* 未播放 */ }
   };
 
   if (signal) {
     signal.addEventListener('abort', stop, { once: true });
   }
 
-  /** 原生引擎可用时直接吃 video 元素，省掉每帧 canvas 读回（手机端最贵的一步）。 */
-  const tryNativeFrame = async () => {
-    if (!nativeDetector) return '';
-    try {
-      return firstResultText(await nativeDetector.detect(video));
-    } catch {
-      /* 单帧失败不致命：下一帧再试，必要时交给 jsQR */
-      return '';
-    }
-  };
-
   /**
-   * 把当前帧读成 ImageData（只在真要用 jsQR 时调用）。
+   * 把当前帧绘到降采样画布，供原生检测与 jsQR 共用。
    *
-   * 必须按 `FRAME_MAX_SIDE` 等比缩放后再读回：直接按 `videoWidth/videoHeight`
-   * 读原始尺寸时，单帧可占 40MB 以上，rAF 循环几帧就把移动端标签页撑爆。
-   * 缩放后 canvas 尺寸锁定，反复复用同一块画布，不再每帧分配新缓冲区。
+   * 此前原生 BarcodeDetector 直接吃原始 `video`（手机后置 4032×3024 甚至 8K），
+   * 原生检测虽在 GPU，但 Chromium 仍需为整帧分配位图；高分辨率机型在打开摄像头瞬间
+   * 内存/显存暴涨，正是用户实测“打开就闪退”的另一条路径。
+   * 这里改为统一按 FRAME_MAX_SIDE 等比缩放后再交给两个引擎：二维码识别不受影响，
+   * 峰值内存从 ~50MB/帧降到 ~1.6MB/帧，且复用同一画布，只在 jsQR 兜底时按需读回像素。
    */
-  const grabFrame = () => {
+  let frameCtx = null;
+  const drawFrame = () => {
+    if (!canvas) return null;
     const width = video.videoWidth;
     const height = video.videoHeight;
     if (!width || !height) return null;
@@ -540,15 +679,39 @@ export async function scan({ video, canvas, onResult, onError, onDetect, signal 
     if (canvas.width !== fit.width || canvas.height !== fit.height) {
       canvas.width = fit.width;
       canvas.height = fit.height;
+      frameCtx = null;
     }
-    const ctx = canvas.getContext('2d', { willReadFrequently: true });
-    if (!ctx) return null;
-    ctx.drawImage(video, 0, 0, fit.width, fit.height);
+    if (!frameCtx) {
+      frameCtx = canvas.getContext('2d', { willReadFrequently: true });
+      if (!frameCtx) return null;
+    }
     try {
-      return ctx.getImageData(0, 0, fit.width, fit.height);
+      frameCtx.drawImage(video, 0, 0, fit.width, fit.height);
+      return { width: fit.width, height: fit.height };
+    } catch {
+      return null;
+    }
+  };
+
+  /** 只在原生未命中且 jsQR 就绪时才读回像素；返回的 ImageData 随本轮解码结束即可回收。 */
+  const readFrameImageData = (fit) => {
+    if (!frameCtx || !fit) return null;
+    try {
+      return frameCtx.getImageData(0, 0, fit.width, fit.height);
     } catch {
       /* 画布被宿主策略污染 / 上下文丢失：本帧判失败，交给下一帧 */
       return null;
+    }
+  };
+
+  /** 原生引擎优先吃降采样画布；没有画布时退回 raw video（保留单帧失败降级）。 */
+  const tryNativeFrame = async (source) => {
+    if (!nativeDetector) return '';
+    try {
+      return firstResultText(await nativeDetector.detect(source));
+    } catch {
+      /* 单帧失败不致命：下一帧再试，必要时交给 jsQR */
+      return '';
     }
   };
 
@@ -566,10 +729,8 @@ export async function scan({ video, canvas, onResult, onError, onDetect, signal 
   let lastDetectAt = 0;
   const tick = async () => {
     if (stopped) return;
-    if (ticking) {
-      raf = requestAnimationFrame(tick);
-      return;
-    }
+    /* 在途检测自己负责续帧：这里直接返回，不再叠第二条 rAF 链。 */
+    if (ticking) return;
     const now = typeof performance !== 'undefined' && typeof performance.now === 'function'
       ? performance.now()
       : Date.now();
@@ -582,7 +743,11 @@ export async function scan({ video, canvas, onResult, onError, onDetect, signal 
       ticking = true;
       let raw = '';
       try {
-        raw = await tryNativeFrame();
+        /* 只绘制一次：原生检测消费降采样 canvas；仅 jsQR 兜底时才 getImageData 读回。 */
+        const fit = drawFrame();
+        if (nativeDetector) {
+          raw = await tryNativeFrame(fit && canvas ? canvas : video);
+        }
         if (!raw && nativeDetector) {
           nativeMisses += 1;
           if (!jsQrFallbackTried && nativeMisses >= NATIVE_MISS_LIMIT) {
@@ -594,8 +759,8 @@ export async function scan({ video, canvas, onResult, onError, onDetect, signal 
           nativeMisses = 0;
         }
         /* 原生没命中也别急着注入脚本：只在 jsQR 已就绪时兜这一帧。 */
-        if (!raw && typeof window.jsQR === 'function') {
-          const imageData = grabFrame();
+        if (!raw && typeof window.jsQR === 'function' && fit) {
+          const imageData = readFrameImageData(fit);
           if (imageData) raw = await decodeWithJsQrThrottled(imageData);
         }
       } catch {

@@ -193,6 +193,44 @@ describe('扫码状态机：正常路径', () => {
     expect(acceptReturn).toBe(false);
     expect(ctl.getState()).toBe(SCAN_STATES.CAMERA);
   });
+
+  it('同一帧同时触发 onDetect 与 onResult 时只结算一次（防重复连接）', async () => {
+    const onResult = vi.fn();
+    const scan = vi.fn(async ({ onDetect, onResult: emitResult }) => {
+      onDetect(CODE);
+      emitResult(CODE);
+      return () => {};
+    });
+    const ctl = createLanScanController({
+      qrApi: makeQrStub({ scan }),
+      els: makeEls(),
+      onResult,
+    });
+    await ctl.start('peer');
+    expect(ctl.getState()).toBe(SCAN_STATES.HIT);
+    expect(onResult).toHaveBeenCalledTimes(1);
+    expect(onResult).toHaveBeenCalledWith(CODE, 'peer');
+  });
+
+  it('重开扫码会重置命中幂等标记，新会话仍能命中', async () => {
+    const onResult = vi.fn();
+    let hits = 0;
+    const scan = vi.fn(async ({ onDetect }) => {
+      hits += 1;
+      if (hits === 1) onDetect(CODE);
+      return () => {};
+    });
+    const ctl = createLanScanController({
+      qrApi: makeQrStub({ scan }),
+      els: makeEls(),
+      onResult,
+    });
+    await ctl.start('peer');
+    expect(ctl.getState()).toBe(SCAN_STATES.HIT);
+    ctl.stop();
+    await ctl.start('peer');
+    expect(ctl.getState()).toBe(SCAN_STATES.CAMERA);
+  });
 });
 
 /* ───────────────────── 关键不变量：失败绝不关层 ───────────────────── */

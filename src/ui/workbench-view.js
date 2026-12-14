@@ -108,6 +108,9 @@ let chartTightRO = null, chartTightMO = null, switchDensityRO = null;
 let tutorialRO = null, tutorialOnScroll = null, tutorialOnResize = null;
 /* `bind()` 内的 window resize 与 `#app` 容器 RO：同样必须幂等，否则每次重建多挂一条。 */
 let bindOnResize = null, bindAppRO = null, bindOnKeydown = null;
+/* 视图闭包内的清理函数登记：stopLanScan/lanScanCtl 都在 createWorkbenchView 闭包内，
+   模块级 destroyViewObservers 访问不到；创建时把扫码清理函数 push 进来，销毁时统一执行。 */
+const viewDisposers = [];
 
 /* 单页常驻下不会被调用，供 HMR / 测试 / 未来卸载路径使用：断开全部视图 observer 并置空。
    必须是顶层导出：放在 createWorkbenchView 函数体内会触发 SyntaxError: Unexpected token 'export'。 */
@@ -133,6 +136,10 @@ export function destroyViewObservers(){
     bindOnKeydown = null;
   }
   if(bindAppRO){ bindAppRO.disconnect(); bindAppRO = null; }
+  while(viewDisposers.length){
+    const dispose = viewDisposers.pop();
+    try{ dispose(); }catch{ /* 视图已销毁或未初始化 */ }
+  }
 }
 
 /**
@@ -7472,6 +7479,12 @@ let lanScanAbortCtrl=null;   // 扫码 AbortController，关闭时立即中止�
    统一落 fallback 并保留「拍照 / 相册选图」离线解码通道。视图只做两件事：
    1) 把控制器状态投影到 `state.lan.scan*`；2) 把命中码按 kind 分流到动作。 */
 let lanScanCtl=null;
+/* HMR/卸载时释放摄像头轨道：stopLanScan/lanScanCtl 在闭包内，登记给模块级 destroyViewObservers 执行。 */
+viewDisposers.push(()=>{
+  try{ finishLanScan(); }catch{ /* 视图未初始化完或已销毁 */ }
+  try{ lanScanCtl?.stop?.(); }catch{ /* 未初始化 */ }
+  releaseScanVideo();
+});
 function lanScanEls(){
   return {
     root:document.getElementById('lan-scan'),
@@ -8979,6 +8992,14 @@ function bind(){
   });
   document.getElementById('lan-scan')?.addEventListener('click',(e)=>{
     if(e.target && e.target.id==='lan-scan') finishLanScan();
+  });
+  /* 遮罩背景点击：实时取景时 `video` 绝对定位铺满全屏，点击空白处 target 是 video 或
+     `.scan-frame`（pointer-events:none 落到下层），此前只匹配 `e.target.id==='lan-scan'`
+     导致取景中无法点背景关闭。现在统一在遮罩内非控件区域点击时关闭，控件本身不受影响。 */
+  document.getElementById('lan-scan')?.addEventListener('click',(e)=>{
+    if(e.target && e.target.id==='lan-scan') return;
+    if(e.target?.closest?.('button, input, .lan-scan-fallback, .lan-scan-error')) return;
+    if(state.lan?.scanning) finishLanScan();
   });
   /* 幂等：同上，`bind()` 重复调用不得累积 keydown。 */
   if(bindOnKeydown) window.removeEventListener('keydown',bindOnKeydown);

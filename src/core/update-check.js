@@ -622,8 +622,14 @@ export function compareCommits(localCommits, cloudCommits, options = {}) {
  */
 export function formatCompareSummary(result, t) {
   const r = result || {};
-  /* 本地快照不完整（浅克隆产物）：任何 ahead/behind 数字都是假的，如实说明而不再报数。 */
-  if (r.incompleteLocal) return t('updCenter.compareIncompleteLocal');
+  /* 基准不完整时不得输出任何数字；按具体原因如实归因，
+     不再把云端截断 / 云端为空 / 无共同祖先一律说成「本地快照是浅克隆」。 */
+  if (r.incompleteLocal || r.incompleteReason) {
+    if (r.incompleteReason === 'cloud-truncated') return t('updCenter.cloudTruncated');
+    if (r.incompleteReason === 'cloud-empty') return t('updCenter.noRemote');
+    if (r.incompleteReason === 'no-common-ancestor') return t('updCenter.revisionUnknown');
+    return t('updCenter.compareIncompleteLocal');
+  }
   const ahead = Number(r.ahead) || 0;
   const behind = Number(r.behind) || 0;
   const parts = [];
