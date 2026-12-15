@@ -1,5 +1,11 @@
 import { zipIo } from './zip-io.js';
-import { detectFromReader, LAYOUTS } from './detect.js';
+import {
+  detectFromReader,
+  LAYOUTS,
+  normalizeEntryPath,
+  stripPathPrefix,
+  ttUserRelativePath,
+} from './detect.js';
 // 十六进制唯一真源：`codec-utils.js` 的查表实现（2026-12-06 审计 A-4 去重）。
 // 保留本地名 `bytesToHex` 以免改动调用点；语义与原逐字节 `padStart` 实现完全一致。
 import { toHex as bytesToHex } from './codec-utils.js';
@@ -268,17 +274,23 @@ const TT_SOURCES_PREFIX = 'data/_tauritavern/extension-sources/';
  * @param {string} layout
  * @returns {string|null}
  */
-export function categoryOfEntry(entryName, layout) {
+export function categoryOfEntry(entryName, layout, opts = {}) {
+  const p = stripPathPrefix(entryName, opts?.rootPrefix);
   if (layout === LAYOUTS.TT) {
-    if (entryName.startsWith(TT_USER_PREFIX)) {
-      return categoryOfHubPath(entryName.slice(TT_USER_PREFIX.length));
+    const userRel = ttUserRelativePath(p);
+    if (userRel !== null) {
+      return categoryOfHubPath(userRel);
     }
-    if (entryName.startsWith(TT_THIRD_PARTY_PREFIX) || entryName.startsWith(TT_SOURCES_PREFIX)) {
+    if (
+      p.startsWith(TT_THIRD_PARTY_PREFIX)
+      || p.startsWith(TT_SOURCES_PREFIX)
+      || p.startsWith('_tauritavern/extension-sources/')
+    ) {
       return CATEGORIES.GLOBAL_EXTENSIONS;
     }
     return null;
   }
-  return categoryOfHubPath(entryName);
+  return categoryOfHubPath(p);
 }
 
 /**
@@ -339,7 +351,9 @@ export async function inspectArchive(source, { io = zipIo } = {}) {
       const size = entry.uncompressedSize || 0;
       totalBytes += size;
 
-      const cat = categoryOfEntry(entry.fileName, detection.layout);
+      const cat = categoryOfEntry(entry.fileName, detection.layout, {
+        rootPrefix: detection.rootPrefix || '',
+      });
       if (cat && categories[cat]) {
         categories[cat].count += 1;
         categories[cat].sizeBytes += size;
@@ -614,7 +628,7 @@ export async function inspectPackage(blob, opts = {}) {
   let dataEntryCount = 0;
   const allNames = [];
   for (const entry of entries) {
-    const name = entry.filename ?? '';
+    const name = normalizeEntryPath(entry.filename ?? '');
     allNames.push(name);
     const methodKey = String(entry.compressionMethod);
     methods[methodKey] = (methods[methodKey] || 0) + 1;
@@ -684,8 +698,14 @@ export async function inspectPackage(blob, opts = {}) {
   } catch (err) {
     report.warnings.push(`布局识别失败：${err?.message || err}`);
   }
-  const isSplit = allNames.includes('_convert/split-manifest.json');
-  const isEmpty = entries.length === 0 || dataEntryCount === 0;
+  const strippedNames = detection.rootPrefix
+    ? allNames.map((n) => stripPathPrefix(n, detection.rootPrefix))
+    : allNames;
+  const effectiveDataCount = detection.rootPrefix
+    ? strippedNames.filter((n) => isDataEntry(n)).length
+    : dataEntryCount;
+  const isSplit = strippedNames.includes('_convert/split-manifest.json');
+  const isEmpty = entries.length === 0 || effectiveDataCount === 0;
   report.layout = {
     detected: detection.layout,
     evidence: detection.evidence ? [String(detection.evidence)] : [],

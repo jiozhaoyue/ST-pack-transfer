@@ -1,6 +1,11 @@
 import { NullZipWriter } from './null-writer.js';
 import { Report } from './report.js';
-import { detectFromReader, LAYOUTS } from './detect.js';
+import {
+  detectFromReader,
+  LAYOUTS,
+  stripPathPrefix,
+  ttUserRelativePath,
+} from './detect.js';
 import { createPtNativeHubReader } from './pt-archive.js';
 import { zipIo } from './zip-io.js';
 import { planEngineConversion } from './engine-bridge.js';
@@ -241,7 +246,7 @@ const L_SELECTION = Object.freeze({
  *
  * @returns {Promise<{ok: boolean, reason?: string, mapped?: Map<string, number[]>}>}
  */
-async function verifyPartialSameSource({ io, sourcePath, partialEntries, target, layout }) {
+async function verifyPartialSameSource({ io, sourcePath, partialEntries, target, layout, rootPrefix = '' }) {
   if (!Array.isArray(partialEntries) || partialEntries.length === 0) {
     return { ok: false, reason: '半成品清单为空' };
   }
@@ -256,7 +261,7 @@ async function verifyPartialSameSource({ io, sourcePath, partialEntries, target,
     const seen = new Map();
     for await (const entry of scanner.entries()) {
       if (entry.isDirectory || entry.crc32 == null) continue;
-      const routedForOut = routeSource(entry.fileName, layout);
+      const routedForOut = routeSource(entry.fileName, layout, { rootPrefix });
       const outPath = targetEntryPath(routedForOut.hubPath, target, routedForOut.extScope);
       if (want.has(outPath)) {
         // 多个源条目可能路由到同一 outPath（同名去重/平铺）；收集全部 crc，
@@ -415,6 +420,7 @@ export async function convert(sourcePath, targetPath, {
   // 重建后条目已是 hub 视角，故路由按 ST 处理（`routingLayout`）；报告仍如实记 `pt-native`。
   const isPtNative = detection.layout === LAYOUTS.PT_NATIVE;
   const routingLayout = isPtNative ? LAYOUTS.ST : detection.layout;
+  const rootPrefix = detection.rootPrefix || '';
 
   let reader;
   if (isPtNative) {
@@ -548,7 +554,7 @@ export async function convert(sourcePath, targetPath, {
       let verdict;
       try {
         verdict = await verifyPartialSameSource({
-          io, sourcePath, partialEntries, target, layout: detection.layout,
+          io, sourcePath, partialEntries, target, layout: detection.layout, rootPrefix,
         });
       } catch (err) {
         // 校验本身抛错（源包在预扫时被截断/不可读）也必须释放已打开的 writer/reader
@@ -632,7 +638,7 @@ export async function convert(sourcePath, targetPath, {
   let scan;
   try {
     scan = await scanExtensionScopes({
-      io, sourcePath, layout: detection.layout, reader, isPtNative,
+      io, sourcePath, layout: detection.layout, reader, isPtNative, rootPrefix,
     });
   } catch (err) {
     // 预扫只读中央目录：这里失败基本等于源包不可读/被截断，带阶段上抛才定位得动。
@@ -682,7 +688,7 @@ export async function convert(sourcePath, targetPath, {
       // 根子是台账记的是「已读到」而非「已写下」。现在以**半成品的字节事实**为准：
       // 半成品里没有这条就照常写出 ⇒ 台账在而字节不在时，行为退化为「完整重做」而不是「静默残缺」。
       if (entry.crc32 != null) {
-        const routedSkip = routeSource(entry.fileName, routingLayout);
+        const routedSkip = routeSource(entry.fileName, routingLayout, { rootPrefix });
         const skipHub = routedSkip.hubPath;
         const skipOut = targetEntryPath(skipHub, target, routedSkip.extScope);
         if (appendedNames.has(skipOut)) {
@@ -696,7 +702,7 @@ export async function convert(sourcePath, targetPath, {
         }
       }
 
-      let routed = routeSource(entry.fileName, routingLayout);
+      let routed = routeSource(entry.fileName, routingLayout, { rootPrefix });
 
       /* 通用准入闸门（唯一真源：`entry-planner.js` 的 `evaluateDropGates`）。
          预测侧 `plan-preview.js` 调用同一个函数，故「预测说会打包」与「产物里真的
@@ -782,7 +788,7 @@ export async function convert(sourcePath, targetPath, {
       if (routed.kind === 'tt-private') {
         if (keepAll || includeCache) {
           const outPath = (target === TARGETS.TT || target === TARGETS.PT)
-            ? entry.fileName
+            ? stripPathPrefix(entry.fileName, rootPrefix)
             : routed.hubPath;
           if (!dryRun) writer.addLazy(outPath, lazyOpen(annotatedEntry(entry)), entry.uncompressedSize);
           report.copied(routed.hubPath, entry.uncompressedSize);
@@ -822,7 +828,7 @@ export async function convert(sourcePath, targetPath, {
         }
         // TT 目标原位保留；非 TT 但用户显式要求全保留时同样原位保留
         if (target === TARGETS.TT || wantsInPlace) {
-          const outPath = target === TARGETS.TT ? entry.fileName : routed.hubPath;
+          const outPath = target === TARGETS.TT ? stripPathPrefix(entry.fileName, rootPrefix) : routed.hubPath;
           if (!dryRun) writer.addLazy(outPath, lazyOpen(annotatedEntry(entry)), entry.uncompressedSize);
           report.copied(routed.hubPath, entry.uncompressedSize);
         } else {
@@ -1148,31 +1154,36 @@ export async function convert(sourcePath, targetPath, {
 }
 
 /** 源条目路由:决定 hub 路径与处理类别。hub 路径 = ST 摊平用户目录视角。 */
-export function routeSource(sourcePath, layout) {
+export function routeSource(sourcePath, layout, opts = {}) {
+  const p = stripPathPrefix(sourcePath, opts?.rootPrefix);
   if (layout === LAYOUTS.TT) {
-    if (sourcePath.startsWith(TT_USER_PREFIX)) {
-      const hubPath = sourcePath.slice(TT_USER_PREFIX.length);
-      // TT 的用户级扩展（local）在 `data/default-user/extensions/<n>/`，与 ST/Luker 的用户级同义。
+    const userRel = ttUserRelativePath(p);
+    if (userRel !== null) {
+      const hubPath = userRel;
+      // TT 的用户级扩展（local）在 `data/<handle>/extensions/<n>/`，与 ST/Luker 的用户级同义。
       if (hubPath.startsWith(USER_EXTENSIONS_PREFIX)) {
         return { kind: 'extension-pkg', hubPath, extScope: 'user' };
       }
-      if (sourcePath.startsWith('data/default-user/_compat/')) {
-        return { kind: 'compat', hubPath: sourcePath.slice('data/default-user/'.length) };
+      if (hubPath.startsWith('_compat/')) {
+        return { kind: 'compat', hubPath };
       }
-      if (TT_APP_PRIVATE_USER.some((p) => hubPath === p || hubPath.startsWith(p))) {
+      if (TT_APP_PRIVATE_USER.some((prefix) => hubPath === prefix || hubPath.startsWith(prefix))) {
         return { kind: 'tt-app-private', hubPath };
       }
-      if (TT_DERIVED_USER.some((p) => hubPath === p || hubPath.startsWith(p))) {
+      if (TT_DERIVED_USER.some((prefix) => hubPath === prefix || hubPath.startsWith(prefix))) {
         return { kind: 'tt-private', hubPath };
       }
       return { kind: 'user', hubPath };
     }
-    if (sourcePath.startsWith(TT_THIRD_PARTY_PREFIX)) {
-      const rest = sourcePath.slice(TT_THIRD_PARTY_PREFIX.length);
+    if (p.startsWith(TT_THIRD_PARTY_PREFIX)) {
+      const rest = p.slice(TT_THIRD_PARTY_PREFIX.length);
       return { kind: 'extension-pkg', hubPath: `extensions/${rest}`, extScope: 'global' };
     }
-    if (sourcePath.startsWith(TT_SOURCES_PREFIX)) {
-      const rest = sourcePath.slice(TT_SOURCES_PREFIX.length);
+    if (p.startsWith(TT_SOURCES_PREFIX) || p.startsWith('_tauritavern/extension-sources/')) {
+      const prefixLen = p.startsWith(TT_SOURCES_PREFIX)
+        ? TT_SOURCES_PREFIX.length
+        : '_tauritavern/extension-sources/'.length;
+      const rest = p.slice(prefixLen);
       const separator = rest.indexOf('/');
       const scope = separator > 0 ? rest.slice(0, separator) : 'global';
       const fileName = separator > 0 ? rest.slice(separator + 1) : rest;
@@ -1185,52 +1196,61 @@ export function routeSource(sourcePath, layout) {
       }
       return { kind: 'drop', hubPath: `_tauritavern/extension-sources/${rest}`, reason: 'TT 来源记录:非 JSON 条目' };
     }
-    if (sourcePath.startsWith('data/_tauritavern/')) {
+    if (p.startsWith('data/_tauritavern/') || p.startsWith('_tauritavern/')) {
       // extension-sources 已在上面返回;其余是 TT 应用私有数据(window-state/mcp/skills/extension-store)
-      return { kind: 'tt-app-private', hubPath: sourcePath.slice(DATA_PREFIX.length) };
+      const hubPath = p.startsWith(DATA_PREFIX) ? p.slice(DATA_PREFIX.length) : p;
+      return { kind: 'tt-app-private', hubPath };
     }
-    if (TT_PRIVATE_PREFIXES.some((prefix) => sourcePath.startsWith(prefix))
-      || TT_PRIVATE_FILES.includes(sourcePath)) {
-      return { kind: 'tt-private', hubPath: sourcePath.slice(DATA_PREFIX.length) };
+    if (
+      TT_PRIVATE_PREFIXES.some((prefix) => p.startsWith(prefix))
+      || TT_PRIVATE_FILES.includes(p)
+      || p.startsWith('data/content.log.')
+      || p.startsWith('data/logs/')
+    ) {
+      return { kind: 'tt-private', hubPath: p.slice(DATA_PREFIX.length) };
     }
-    return { kind: 'drop', hubPath: sourcePath.slice(DATA_PREFIX.length), reason: 'TT data 根下未归类内容' };
+    return {
+      kind: 'drop',
+      hubPath: p.startsWith(DATA_PREFIX) ? p.slice(DATA_PREFIX.length) : p,
+      reason: 'TT data 根下未归类内容',
+    };
   }
 
   // 跨平台兼容私有沙箱条目
-  if (sourcePath.startsWith('_compat/')) {
-    return { kind: 'compat', hubPath: sourcePath };
+  if (p.startsWith('_compat/')) {
+    return { kind: 'compat', hubPath: p };
   }
 
   // st / l:摊平布局
-  if (sourcePath === 'manifest.json') {
+  if (p === 'manifest.json') {
     return { kind: 'manifest', hubPath: 'manifest.json' };
   }
-  if (ENGINE_DUMP_ENTRIES.includes(sourcePath)) {
-    return { kind: 'engine-dump', hubPath: sourcePath };
+  if (ENGINE_DUMP_ENTRIES.includes(p)) {
+    return { kind: 'engine-dump', hubPath: p };
   }
   // ST / Luker 的**全局**三方扩展（宿主常量 `globalExtensions`）
-  if (sourcePath.startsWith(PUBLIC_THIRD_PARTY_PREFIX)) {
-    const rest = sourcePath.slice(PUBLIC_THIRD_PARTY_PREFIX.length);
+  if (p.startsWith(PUBLIC_THIRD_PARTY_PREFIX)) {
+    const rest = p.slice(PUBLIC_THIRD_PARTY_PREFIX.length);
     return { kind: 'extension-pkg', hubPath: `extensions/${rest}`, extScope: 'global' };
   }
   // 宿主**自带**插件（`public/scripts/extensions/<内置>/`）：不参与扩展打包 ——
   // 四宿主各有一套自带插件，跨宿主搬运只会写出目标平台不消费的垃圾路径。
-  if (sourcePath.startsWith(PUBLIC_EXTENSIONS_PREFIX)) {
-    const rest = sourcePath.slice(PUBLIC_EXTENSIONS_PREFIX.length);
+  if (p.startsWith(PUBLIC_EXTENSIONS_PREFIX)) {
+    const rest = p.slice(PUBLIC_EXTENSIONS_PREFIX.length);
     if (!rest.includes('/')) {
       // `public/scripts/extensions/shared.js` 这类前端静态文件，不是扩展包
-      return { kind: 'drop', hubPath: sourcePath, reason: '宿主前端静态文件，非扩展包' };
+      return { kind: 'drop', hubPath: p, reason: '宿主前端静态文件，非扩展包' };
     }
-    return { kind: 'builtin-ext', hubPath: sourcePath, extScope: 'builtin', extName: rest.split('/')[0] };
+    return { kind: 'builtin-ext', hubPath: p, extScope: 'builtin', extName: rest.split('/')[0] };
   }
-  if (sourcePath.startsWith('extensions/third-party/')) {
-    const rest = sourcePath.slice('extensions/third-party/'.length);
+  if (p.startsWith('extensions/third-party/')) {
+    const rest = p.slice('extensions/third-party/'.length);
     return { kind: 'extension-pkg', hubPath: `extensions/${rest}`, extScope: 'global' };
   }
-  if (sourcePath.startsWith('extensions/')) {
-    return { kind: 'extension-pkg', hubPath: sourcePath, extScope: 'user' };
+  if (p.startsWith('extensions/')) {
+    return { kind: 'extension-pkg', hubPath: p, extScope: 'user' };
   }
-  return { kind: 'user', hubPath: sourcePath };
+  return { kind: 'user', hubPath: p };
 }
 
 /** hub 路径 → 目标平台上的最终条目路径。包含私有配置沙箱解包与跨平台安全隔离。
@@ -1324,19 +1344,23 @@ export function targetEntryPath(hubPath, target, extScope) {
  *
  * @returns {{name:string, scope:'user'|'global'|'builtin'}|null}
  */
-export function extensionScopeOf(sourcePath, layout) {
-  const p = String(sourcePath || '').replace(/\\/g, '/');
-  const hit = (prefix, scope) => {
-    if (!p.startsWith(prefix)) return null;
-    const rest = p.slice(prefix.length);
+export function extensionScopeOf(sourcePath, layout, opts = {}) {
+  const p = stripPathPrefix(sourcePath, opts?.rootPrefix);
+  const hit = (prefix, scope, str = p) => {
+    if (!str.startsWith(prefix)) return null;
+    const rest = str.slice(prefix.length);
     const slash = rest.indexOf('/');
     // 目录根下的散文件（如 `extensions/.gitkeep`）不是扩展
     if (slash <= 0) return null;
     return { name: rest.slice(0, slash), scope };
   };
   if (layout === LAYOUTS.TT) {
-    return hit('data/default-user/extensions/', 'user')
-      || hit(TT_THIRD_PARTY_PREFIX, 'global');
+    const userRel = ttUserRelativePath(p);
+    if (userRel !== null) {
+      const userExt = hit(USER_EXTENSIONS_PREFIX, 'user', userRel);
+      if (userExt) return userExt;
+    }
+    return hit(TT_THIRD_PARTY_PREFIX, 'global');
   }
   // 顺序不可颠倒：third-party 与内置两条前缀更长，必须先判
   return hit(PUBLIC_THIRD_PARTY_PREFIX, 'global')
@@ -1346,8 +1370,8 @@ export function extensionScopeOf(sourcePath, layout) {
 }
 
 /** 预扫用:路径若属于**全局**第三方扩展包,返回目录名。 */
-export function thirdPartyFolderOf(sourcePath, layout) {
-  const hit = extensionScopeOf(sourcePath, layout);
+export function thirdPartyFolderOf(sourcePath, layout, opts = {}) {
+  const hit = extensionScopeOf(sourcePath, layout, opts);
   return hit && hit.scope === 'global' ? hit.name : null;
 }
 
@@ -1356,7 +1380,7 @@ export function thirdPartyFolderOf(sourcePath, layout) {
  *
  * 四目标共用：同名去重的前提是**先知道全包有哪些名字**。
  */
-export async function scanExtensionScopes({ io, sourcePath, layout, reader, isPtNative }) {
+export async function scanExtensionScopes({ io, sourcePath, layout, reader, isPtNative, rootPrefix = '' }) {
   const global = new Set();
   const user = new Set();
   const builtin = new Set();
@@ -1368,7 +1392,7 @@ export async function scanExtensionScopes({ io, sourcePath, layout, reader, isPt
   const scanner = await io.openReader(sourcePath);
   try {
     for await (const entry of scanner.entries()) {
-      const hit = extensionScopeOf(entry.fileName, layout);
+      const hit = extensionScopeOf(entry.fileName, layout, { rootPrefix });
       if (hit) {
         if (hit.scope === 'global') global.add(hit.name);
         else if (hit.scope === 'user') user.add(hit.name);

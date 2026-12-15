@@ -1,6 +1,6 @@
 {
   "name": "st-pack-transfer",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "SillyTavern / Luker / PureTavern / TauriTavern 数据包转运工具",
   "type": "module",
   "license": "AGPL-3.0-or-later",

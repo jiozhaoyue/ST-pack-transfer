@@ -19,7 +19,7 @@ import {
 import { mergeConvertedBlobs } from './src/core/merge-packages.js';
 import {
   ORIGINS, isStorageSupported, saveFile, getFile, deleteFile, listStoredFiles, clearStoredFiles,
-  listBackupPlans, saveBackupPlan,
+  updateFileLayout, listBackupPlans, saveBackupPlan,
 } from './src/storage/db.js';
 import { buildChartTree, fmtMB, splitLimitOf } from './src/core/chart-model.js';
 import { DEFAULT_FILENAME_TEMPLATE, TARGET_PLATFORMS, resolveFilename, namedBlob } from './src/core/naming.js';
@@ -137,7 +137,7 @@ export {
 } from './src/app/task-runtime.js';
 export { mountDebugProbe };
 
-const HOST_CODE = { st: 'st', luker: 'luker', l: 'luker', tt: 'tt', pt: 'pt' };
+const HOST_CODE = { st: 'st', luker: 'luker', l: 'luker', tt: 'tt', pt: 'pt', 'pt-native': 'pt' };
 /* 宿主显示名唯一真源在 core/host-capabilities.js（HOST_LABELS / getHostLabel）。
    此前本文件另有一份同名表，与 UI 侧的宿主表拼写漂移过（Luker vs luker），
    文件名与界面徽标因此对不上。这里只保留两个薄包装，不再持有任何宿主名字面量。 */
@@ -611,23 +611,12 @@ async function main(root) {
     }
   }
 
-  function inferLayoutFromName(name) {
-    const n = String(name || '').toLowerCase();
-    if (n.startsWith('luker_') || n.startsWith('luker-') || n.includes('luker')) return 'l';
-    if (n.startsWith('st_') || n.startsWith('sillytavern_')) return 'st';
-    if (n.startsWith('tt_') || n.startsWith('tauritavern_')) return 'tt';
-    if (n.startsWith('pt_') || n.startsWith('puretavern_')) return 'pt';
-    return 'unknown';
-  }
-
   function toPackage(record) {
     const zone = zoneOfOrigin(record.origin);
-    let layout = record.layout || state.layoutById.get(record.id) || '';
-    if (!layout || layout === 'unknown') {
-      const inferred = inferLayoutFromName(record.name);
-      if (inferred !== 'unknown') layout = inferred;
-      else layout = 'unknown';
-    }
+    const rawLayout = record.layout && record.layout !== 'unknown'
+      ? record.layout
+      : (state.layoutById.get(record.id) || 'unknown');
+    const layout = rawLayout || 'unknown';
     const sizeBytes = record.size || 0;
     return {
       id: record.id,
@@ -646,7 +635,7 @@ async function main(root) {
       ts: record.createdAt || Date.now(),
       time: clockOf(record.createdAt),
       /** 产物声明的目标布局（转换时写入）；用于区分结构相同但平台不同的 TT / PT 包。 */
-      declaredLayout: record.layout || '',
+      declaredLayout: (record.role === 'output' && record.layout && record.layout !== 'unknown') ? record.layout : '',
       originCode: record.origin,
       metadata: record.metadata || {},
       autoFlow: String(record.metadata?.autoFlow || ''),
@@ -791,6 +780,7 @@ async function main(root) {
       const name = `${baseName} ${t('extmgr.webPackSuffix')}.zip`;
       await saveFile({
         id, name, size: augmented.size, blob: augmented, role: 'source', origin: ORIGINS.UPLOAD,
+        layout: layout || 'unknown',
         metadata: { importedAt: Date.now(), injectedExtensions: injected.length },
       });
       await syncPackages();
@@ -884,7 +874,10 @@ async function main(root) {
       state.planCache.set(key, { plan, tree, target: code });
       state.nodesById.set(pkgId, tree);
       state.extensionsById.set(pkgId, plan.extensions || []);
-      if (plan.sourceLayout && !pkgById(pkgId)?.declaredLayout) state.layoutById.set(pkgId, plan.sourceLayout);
+      const hasValidSourceLayout = Boolean(plan.sourceLayout && plan.sourceLayout !== 'unknown');
+      if (hasValidSourceLayout && !pkgById(pkgId)?.declaredLayout) {
+        state.layoutById.set(pkgId, plan.sourceLayout);
+      }
       const live = pkgById(pkgId);
       if (live) {
         live.nodes = tree;
@@ -895,8 +888,13 @@ async function main(root) {
         live.extensionScopes = plan.extensionScopes || null;
         live.extManifest = pkg.extManifest || [];
         // 产物包保留转换时声明的目标布局：PT 产物与 TT 结构相同，重新识别只会得到 tt。
-        if (!live.declaredLayout) live.host = HOST_CODE[plan.sourceLayout] || live.host;
-        live.unrecognized = plan.totalSourceFiles === 0;
+        if (!live.declaredLayout && hasValidSourceLayout) {
+          live.host = HOST_CODE[plan.sourceLayout] || live.host;
+          if (live.unrecognized) {
+            updateFileLayout(pkgId, plan.sourceLayout).catch(() => {});
+          }
+        }
+        live.unrecognized = !hasValidSourceLayout || plan.totalSourceFiles === 0;
         live.rawBytes = plan.totalSourceBytes || 0;
         live.rawMb = Math.round(((plan.totalSourceBytes || 0) / (1024 * 1024)) * 10) / 10;
         live.uncompressedMb = live.rawMb;
@@ -942,11 +940,25 @@ async function main(root) {
       const name = remote ? uniqueRemoteName(file.name, used) : file.name;
       used.add(name);
       const id = `pkg-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      let detectedLayout = 'unknown';
+      let detectedHandle = '';
+      try {
+        const det = await detectLayout(file);
+        if (det?.layout) detectedLayout = det.layout;
+        if (det?.handle) detectedHandle = det.handle;
+      } catch {
+        // 损坏/不可读文件保留 unknown，由后续体检或规划阶段给出明确告警。
+      }
       // 红队修复：saveFile 在存储不可用时返回 null；此前无视为成功，导致计数虚报。
       const saved = await saveFile({
         id, name, size: file.size, blob: file, role: 'source',
+        layout: detectedLayout,
         origin: remote ? ORIGINS.LAN : ORIGINS.UPLOAD,
-        metadata: { importedAt: Date.now(), ...(remote ? { remote: true } : {}) },
+        metadata: {
+          importedAt: Date.now(),
+          ...(detectedHandle ? { handle: detectedHandle } : {}),
+          ...(remote ? { remote: true } : {}),
+        },
       });
       if (!saved) {
         failed += 1;
@@ -1410,16 +1422,23 @@ async function main(root) {
       view.toast(t('cloud.error', { msg: 'empty' }));
       return;
     }
+    let detectedLayout = 'unknown';
+    let detectedHandle = '';
+    try {
+      const det = await detectLayout(blob);
+      if (det?.layout) detectedLayout = det.layout;
+      if (det?.handle) detectedHandle = det.handle;
+    } catch { /* 由后续体检/规划处理 */ }
     const fileId = await saveFile({
       name,
       blob,
       size: blob.size,
-      layout: 'unknown',
+      layout: detectedLayout,
       // 2026-11-14 改进：云端恢复的包是源包的字节级副本 ⇒ 落导入区（cloud-restore），
       // 用户可直接当源继续转换；旧 origin=converted 会把它放进导出区，与
       // 「备份集恢复 → 再走既有迁移流程」的既定流程相悖。
       origin: ORIGINS.CLOUD_RESTORE,
-      metadata: { fromCloud: true },
+      metadata: { fromCloud: true, ...(detectedHandle ? { handle: detectedHandle } : {}) },
     });
     if (!fileId) {
       view.toast(t('cloud.error', { msg: 'storage-unavailable' }));
@@ -2441,6 +2460,7 @@ async function main(root) {
         view.setProgress(93, t('generate.deltaBuilding'));
         const { deltaBlob, stats } = await generateDeltaArchive(baseBlob, targetBlob, {
           baseName,
+          target: code,
           onProgress: (done, total) => {
             view.setProgress(93 + (total > 0 ? Math.round((done / total) * 5) : 0), t('generate.deltaBuilding'));
           },
@@ -3171,9 +3191,12 @@ async function main(root) {
       if (!blob) { view.toast(t('toast.privateUploadMissing')); return; }
       const entry = await readZipEntry(blob, path);
       if (!entry) { view.toast(t('toast.privateUploadMissing')); return; }
+      const pkgLayout = (pkg.declaredLayout && pkg.declaredLayout !== 'unknown')
+        ? pkg.declaredLayout
+        : (pkg.host === 'luker' ? 'l' : (pkg.host || 'unknown'));
       const { blob: container } = await packPrivateContainer([{ path, blob: entry }], {
-        sourceLayout: pkg.host || 'unknown',
-        targetLayout: pkg.host || 'unknown',
+        sourceLayout: pkgLayout,
+        targetLayout: pkgLayout,
       });
       const stem = sanitizeUserFileName(String(name || path.split('/').pop() || 'private').replace(/\.json$/i, '')) || 'private';
       const fileName = `private_${stem}_${Date.now()}.zip`;
@@ -4080,12 +4103,15 @@ async function main(root) {
         }
         const record = await getFile(pkgId);
         await deleteFile(pkgId);
+        const preservedLayout = (record?.layout && record.layout !== 'unknown')
+          ? record.layout
+          : (pkg.declaredLayout || (pkg.host === 'luker' ? 'l' : (pkg.host || 'unknown')));
         await saveFile({
           id: pkgId,
           name: record?.name || pkg.name,
           size: res.blob.size,
           blob: res.blob,
-          layout: record?.layout || pkg.declaredLayout || pkg.host,
+          layout: preservedLayout,
           role: record?.role || 'source',
           origin: record?.origin,
           group: record?.group ?? null,
@@ -4447,6 +4473,22 @@ async function main(root) {
       }
     }
     await syncPackages();
+    // 自愈存量 unknown 记录：历史版本导入未落盘真实 layout，加载后基于包内结构补识别并回写。
+    const unknownImports = state.packages.filter((p) => p.zone === 'import' && p.unrecognized);
+    if (unknownImports.length > 0) {
+      let healed = 0;
+      for (const p of unknownImports) {
+        try {
+          const blob = await blobOf(p);
+          if (!blob) continue;
+          const det = await detectLayout(blob);
+          if (det?.layout && det.layout !== 'unknown') {
+            if (await updateFileLayout(p.id, det.layout)) healed += 1;
+          }
+        } catch { /* 单包损坏不影响其余包自愈 */ }
+      }
+      if (healed > 0) await syncPackages();
+    }
     await refreshStorageQuota();
   }
   if (!settings.autoTutorial) {
@@ -4543,7 +4585,7 @@ async function main(root) {
       /* 版本探测：先取最新提交 sha，与本地已知 sha 相同即「无变化」（省掉整份 manifest）。
          这一步是审计缺口 1 的核心：完整 manifest GET 在未认证配额下会瞬间打爆。
          仓库坐标由调度器经 `resolveRepo` 解好再传进来（`repo`），这里不重复解析。 */
-      fetchVersion: async ({ repo, knownSha }) => {
+      fetchVersion: async ({ repo, knownSha, etag } = {}) => {
         if (!repo?.parsed) return { ok: false, reason: 'not-found' };
         const remote = getGitRemote();
         const commit = await remote.latestCommit(repo.parsed, repo.ref || '');
@@ -4555,11 +4597,11 @@ async function main(root) {
             headers: commit?.headers || null,
           };
         }
-        const sha = String(commit?.data?.sha || commit?.sha || '');
+        const sha = String(commit?.commit?.sha || commit?.data?.sha || commit?.sha || '');
         if (knownSha && sha && sha === knownSha) {
           return { ok: true, sha, version: '', unchanged: true };
         }
-        const manifest = await remote.remoteManifest(repo.parsed, repo.ref || '');
+        const manifest = await remote.remoteManifest(repo.parsed, repo.ref || '', null, { etag });
         if (!manifest?.ok) {
           return {
             ok: false,
@@ -4568,13 +4610,17 @@ async function main(root) {
             headers: manifest?.headers || null,
           };
         }
+        if (manifest.notModified) {
+          return { ok: true, sha, version: '', etag: String(manifest?.etag || etag || ''), unchanged: true };
+        }
         let version = String(manifest?.version || '');
         if (!version && typeof manifest?.text === 'string') {
           try { version = String(JSON.parse(manifest.text).version || ''); } catch { version = ''; }
         }
         return { ok: true, sha, version, etag: String(manifest?.etag || '') };
       },
-      applyUpdate: async (name, payload) => {
+      applyUpdate: async (ctx) => {
+        const name = typeof ctx === 'string' ? ctx : String(ctx?.name || '');
         const cur = loadSettings();
         const reg = (cur.gitInstalls || []).find((r) => r?.name === name);
         if (!reg?.url) return false;

@@ -329,6 +329,33 @@ export async function saveFile({
 }
 
 /**
+ * 原位更新已存数据包记录的 layout（保留原 id / blob / opfsName / createdAt / origin），
+ * 用于扫描识别完成后的落盘与旧版 `unknown` 记录自愈。
+ * @param {string} id
+ * @param {string} layout
+ * @returns {Promise<boolean>}
+ */
+export async function updateFileLayout(id, layout) {
+  if (!isStorageSupported() || !id || !layout || layout === 'unknown') return false;
+  const existing = await runTransaction(STORES.FILES, 'readonly', (store) => store.get(id)).catch(() => null);
+  if (!existing) return false;
+  if (existing.layout === layout) return true;
+  const doUpdate = async () => {
+    const fresh = await runTransaction(STORES.FILES, 'readonly', (store) => store.get(id)).catch(() => null);
+    if (!fresh || fresh.layout === layout) return;
+    await runTransaction(STORES.FILES, 'readwrite', (store) => store.put({ ...fresh, layout }));
+  };
+  if ((existing.size || 0) >= LARGE_BLOB_THRESHOLD && !existing.opfsName) {
+    const task = writeQueue.then(doUpdate, doUpdate);
+    writeQueue = task.catch(() => {});
+    await task;
+  } else {
+    await doUpdate();
+  }
+  return true;
+}
+
+/**
  * 获取暂存数据包记录
  * @param {string} id
  * @returns {Promise<{id: string, name: string, size: number, blob: Blob, layout: string, role: string, origin: string, group: string|null, metadata: object}|null>}

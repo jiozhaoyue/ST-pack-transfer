@@ -62,7 +62,9 @@ export function zoneOfOrigin(origin) {
  */
 export function copyBackRecord(pkg, { now = Date.now(), random = Math.random } = {}) {
   const id = `pkg-${now}-${String(random()).slice(2, 7)}`;
-  const layout = pkg?.declaredLayout || '';
+  const declared = pkg?.declaredLayout && pkg.declaredLayout !== 'unknown' ? pkg.declaredLayout : '';
+  const hostFallback = pkg?.host === 'luker' ? 'l' : (pkg?.host || '');
+  const layout = declared || (hostFallback && hostFallback !== 'unknown' ? hostFallback : '');
   return {
     id,
     name: pkg?.name || '',

@@ -13,6 +13,17 @@
 
 const FALLBACK_RELEASES = [
   {
+    version: '1.0.2',
+    date: '2026-12-15',
+    title: '1.0.2：全面彻底移除文件名启发、修复 TT 包误判未识别、落盘存量自愈与扩展自动更新对齐',
+    notes: [
+      '彻底删除所有基于文件名的宿主布局猜测（detect.js 与 index.js），源包识别 100% 仅依据归档内部目录结构与清单内容。',
+      '修复 TauriTavern（TT）包导入/云恢复被存成「未识别包」的多重断点：导入与云端恢复入库前先完成结构探测并落盘真实 layout；`toPackage` / `ensurePlan` 不再把 `' + "'unknown'" + '` 当作已声明布局锁死；页面启动自动复检并自愈存量 `unknown` 导入记录。',
+      'TT 结构探测与转换链路对齐全形态：支持 Windows 反斜杠与 `./` 前缀、自定义 `data/<handle>/` 用户根、仅含 `data/extensions/third-party/` 或 `_cache`/`_css`/`_errors`/`_tauritavern` 子集包、单层外包装目录自动剥离，并修正 `PT_NATIVE` 精确判据防含 `format` 的清单误判。',
+      '联动缺陷排查修复：`startAutoUpdateScheduler` 修正 `commit.commit.sha` 提取、`remoteManifest` 条件缓存与 `applyUpdate(ctx)` 对象参数解包；增量打包补全 `target` 目标声明；私有容器打包与导出回写补齐真实布局码。',
+    ],
+  },
+  {
     version: '1.0.1',
     date: '2026-12-09',
     title: '1.0.1：扫码不再闪退、扩展列表单行收口、更新中心领先落后回归真实、CI 全量历史构建',

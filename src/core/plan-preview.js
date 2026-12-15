@@ -166,8 +166,7 @@ export function classifyItemCategory(hubPath, kind, extScope) {
  * @param {boolean} [options.includeBackups]
  * @param {boolean} [options.includeAppPrivate]
  * @param {boolean} [options.keepAll]
- * @param {string} [options.filename] 源包文件名（可选）。detectFromReader 可据此从文件名判定宿主布局。
- *   未传时保持原行为（仅靠条目内容检测）——多数调用方只有路径没有单独文件名，故保持可选。
+ * @param {string} [options.filename] 源包文件名（已弃用，布局识别完全基于包内结构，保留参数位以向后兼容）。
  * @returns {Promise<object>}
  */
 export async function generatePlan(source, target, {
@@ -233,6 +232,8 @@ export async function generatePlan(source, target, {
     },
   });
 
+  const rootPrefix = detection.rootPrefix || '';
+
   // 预扫中央目录（不开数据流）：同名去重与自带插件剥离都需要先知道全包有哪些扩展名。
   // 与 `transform.js` 的 `convert` 同源，保证「预测」与「产物」不会各说各话。
   const { global: globalExtNames, user: userExtFolders, builtin: builtinExtNames } = await scanExtensionScopes({
@@ -241,6 +242,7 @@ export async function generatePlan(source, target, {
     layout: routingLayout,
     reader: scanner,
     isPtNative: detection.layout === LAYOUTS.PT_NATIVE,
+    rootPrefix,
   });
 
   const categories = {};
@@ -310,7 +312,7 @@ export async function generatePlan(source, target, {
       const size = entry.uncompressedSize || 0;
       totalSourceBytes += size;
 
-      const routed = routeSource(entry.fileName, routingLayout);
+      const routed = routeSource(entry.fileName, routingLayout, { rootPrefix });
       const category = classifyItemCategory(routed.hubPath, routed.kind, routed.extScope);
 
       // 0. 扩展元数据解析（与 transform.js 主循环同源的解析规则）。
