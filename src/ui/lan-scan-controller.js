@@ -279,11 +279,11 @@ export function createLanScanController(options = {}) {
     setHidden(els.error, false);
     if (raw) {
       setText(els.error, t('qr.scanOther'));
-      setStatus(SCAN_STATES.FALLBACK, t('qr.scanOther'));
+      setStatus(SCAN_STATES.FALLBACK, t('qr.scanFallbackIdle'));
       emit(SCAN_STATES.FALLBACK, { reason: 'other-code', text: String(raw) });
     } else {
       setText(els.error, t('qr.imageNoCode'));
-      setStatus(SCAN_STATES.FALLBACK, t('qr.imageNoCode'));
+      setStatus(SCAN_STATES.FALLBACK, t('qr.scanFallbackIdle'));
       emit(SCAN_STATES.FALLBACK, { reason: 'no-code' });
     }
     return null;

@@ -338,6 +338,8 @@ describe('图片兜底：拍照 / 相册识别', () => {
     expect(await ctl.acceptFile({ name: 'x.png' })).toBeNull();
     expect(ctl.getState()).toBe(SCAN_STATES.FALLBACK);
     expect(els.error.textContent).toBe(localeOf('zh-CN')['qr.scanOther']);
+    expect(els.status.textContent).toBe(localeOf('zh-CN')['qr.scanFallbackIdle']);
+    expect(els.status.textContent).not.toBe(els.error.textContent);
     expect(els.fallback.hidden).toBe(false);
   });
 
@@ -350,6 +352,8 @@ describe('图片兜底：拍照 / 相册识别', () => {
     await ctl.start();
     expect(await ctl.acceptFile({ name: 'x.png' })).toBeNull();
     expect(els.error.textContent).toBe(localeOf('zh-CN')['qr.imageNoCode']);
+    expect(els.status.textContent).toBe(localeOf('zh-CN')['qr.scanFallbackIdle']);
+    expect(els.status.textContent).not.toBe(els.error.textContent);
     expect(els.error.hidden).toBe(false);
     expect(els.video.hidden).toBe(true);
     expect(ctl.isOpen()).toBe(true);

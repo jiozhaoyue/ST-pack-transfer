@@ -97,8 +97,31 @@ export function ready() {
  * 引擎探测：原生 BarcodeDetector 优先，jsQR 兜底
  * ───────────────────────────────────────────────────────────────────────────── */
 
-/** 原生 BarcodeDetector 构造器；不存在或不支持 `qr_code` 时为 null。 */
+/**
+ * 判断当前运行环境是否禁用原生 `BarcodeDetector`（纯函数，便于单测）。
+ *
+ * 2026-12-15 真机崩溃根因（`com.luker.app` Android 16 / SystemWebView 151）：
+ * Android SystemWebView 暴露了 `window.BarcodeDetector`，但调用 `getSupportedFormats()`
+ * 或 `new BarcodeDetector()` / `detect()` 时会触发 `bindBarcodeDetectionProvider`，
+ * 在未声明 `com.google.android.gms.version` meta-data 的原生套壳 APK 中直接于
+ * `Chrome_InProcGpuThread` 抛未捕获 JNI 异常 `GooglePlayServicesMissingManifestValueException`
+ * 导致整个 App 进程瞬时闪退（JS try/catch 无法拦截）。
+ * 因此在 Android（含所有 Android WebView / 无 GMS 机型）一律禁用原生 BarcodeDetector，
+ * 统一走内置离线 `jsQR`，彻底消除闪退。
+ */
+export function isUnsafeNativeBarcodeEnv(ua) {
+  const raw = typeof ua === 'string'
+    ? ua
+    : (typeof navigator !== 'undefined' ? String(navigator.userAgent || '') : '');
+  if (!raw) return false;
+  if (/;\s*wv\)/i.test(raw)) return true;
+  if (/\bAndroid\b/i.test(raw)) return true;
+  return false;
+}
+
+/** 原生 BarcodeDetector 构造器；不存在、不支持 `qr_code` 或处于 Android WebView 闪退环境时为 null。 */
 function nativeDetectorCtor() {
+  if (isUnsafeNativeBarcodeEnv()) return null;
   const Ctor = typeof window !== 'undefined' ? window.BarcodeDetector : undefined;
   if (typeof Ctor !== 'function') return null;
   try {

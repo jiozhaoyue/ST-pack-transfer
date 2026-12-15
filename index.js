@@ -101,7 +101,7 @@ import {
 /* 更新中心纯逻辑（移植自 Luker update-center.js / semver.js，来源见 THIRD-PARTY-NOTICES.md）。 */
 import {
   UPDATE_RINGS, CLOUD_COMPARE_LIMIT, compareCommits, describeUpdateStatus, footerLinkMeta,
-  formatCompareSummary, headerDescriptor, normalizeRing, secondaryActionLabel,
+  formatCompareSummary, headerDescriptor, normalizeRing, secondaryActionLabel, supportsNativeUpdate,
 } from './src/core/update-check.js';
 import { reportToHuman } from './src/core/report.js';
 import { TaskManager, memoryAdapter } from './src/core/task-manager.js';
@@ -3241,6 +3241,15 @@ async function main(root) {
 
   /** 更新日志弹窗：auto=true 显示本次更新摘要；否则显示**从新到旧**的完整提交。 */
   /** 更新日志弹窗：支持本地/云端切换、严格分段懒加载（15条/窗）、从新到旧与从旧到新排序（2026-11-18 用户裁定）。 */
+  function resolveSelfExtensionName() {
+    try {
+      const u = typeof import.meta?.url === 'string' ? import.meta.url : '';
+      const m = /\/extensions\/(?:third-party\/)?([^/?#]+)\//i.exec(u);
+      if (m && m[1]) return decodeURIComponent(m[1]);
+    } catch { /* fallback */ }
+    return 'ST-pack-transfer';
+  }
+
   function openChangelog({ auto = false } = {}) {
     let source = (settings?.gitCloudReadOn) ? 'cloud' : 'local';
     let sortOrder = 'desc';
@@ -3337,7 +3346,12 @@ async function main(root) {
     function buildUpdateBlockHtml() {
       const head = headerDescriptor(updateState.status);
       const toneClass = head.tone ? ' is-' + head.tone : '';
-      const compareLine = compareState
+      const suppressIncompleteCompare = Boolean(
+        compareState?.incompleteLocal
+        && updateState.status === 'up_to_date'
+        && updateState.reason === 'host-says-up-to-date',
+      );
+      const compareLine = (compareState && !suppressIncompleteCompare)
         ? escapeText(formatCompareSummary(compareState, t))
         : '';
       const secondary = secondaryActionLabel(updateState.status);
@@ -3356,19 +3370,21 @@ async function main(root) {
         else reasonLine = t('updCenter.noRemote');
       }
 
-      const actions = [];
-      if (secondary.isActionable) {
-        actions.push('<button type="button" class="btn" id="upd-later">'
+      const canNativeUpdate = !!(host.isPlugin && supportsNativeUpdate(host.platform));
+      const canActNow = secondary.isActionable && canNativeUpdate && updateState.actionable !== false;
+      const btnHtml = [];
+      if (canActNow) {
+        btnHtml.push('<button type="button" class="btn" id="upd-later">'
           + escapeText(t(secondary.labelKey)) + '</button>');
-        actions.push('<button type="button" class="btn primary" id="upd-update-now"'
+        btnHtml.push('<button type="button" class="btn primary" id="upd-update-now"'
           + (updateBusy ? ' disabled' : '') + '>'
           + escapeText(t(updateBusy ? 'updCenter.running' : 'updCenter.updateNow')) + '</button>');
       } else {
-        actions.push('<button type="button" class="btn" id="upd-recheck">'
+        btnHtml.push('<button type="button" class="btn" id="upd-recheck">'
           + escapeText(t('updCenter.recheck')) + '</button>');
       }
       if (link) {
-        actions.push('<a class="upd-foot-link" href="' + escapeText(link.url) + '"'
+        btnHtml.push('<a class="upd-foot-link" href="' + escapeText(link.url) + '"'
           + ' target="_blank" rel="noopener noreferrer">'
           + escapeText(t(link.labelKey)) + ' ↗</a>');
       }
@@ -3385,8 +3401,8 @@ async function main(root) {
         + '</div>'
         + (compareLine ? '<div class="upd-compare">' + compareLine + '</div>' : '')
         + (reasonLine ? '<div class="upd-reason">' + escapeText(reasonLine) + '</div>' : '')
-        + '<div class="upd-actions">' + actions.join('') + '</div>'
-        + '<div class="upd-hint">' + escapeText(t('updCenter.updateHint')) + '</div>'
+        + '<div class="upd-actions">' + btnHtml.join('') + '</div>'
+        + (canNativeUpdate ? '<div class="upd-hint">' + escapeText(t('updCenter.updateHint')) + '</div>' : '')
       + '</div>';
     }
 
@@ -3532,7 +3548,7 @@ async function main(root) {
        检查走 actions.hostExtensionGit（宿主原生 /api/extensions/version + /branches），
        更新走 updateInstalledExtension（插件内统一通道：有远端地址→安装并覆盖，
        无远端地址→宿主原生 update 端点）。本面板不自己实现 git。 */
-    const selfExtName = 'ST-pack-transfer';
+    const selfExtName = resolveSelfExtensionName();
 
     function repaintUpdateBlock() {
       const host = document.getElementById('upd-block-host');
@@ -3592,6 +3608,36 @@ async function main(root) {
       compareState = probe;
     }
 
+    function resolveCloudCompareState(fallbackReason = 'no-host-endpoint') {
+      const localRev = String(localCommits?.[0]?.sha || '').slice(0, 8);
+      const cloudRev = String(cloudCommits?.[0]?.sha || '').slice(0, 8);
+      if (compareState && !compareState.incompleteLocal) {
+        const behind = Number(compareState.behind || 0);
+        const status = behind > 0 ? 'update_available' : 'up_to_date';
+        const transition = (behind > 0 && localRev && cloudRev && localRev !== cloudRev)
+          ? `${localRev} → ${cloudRev}`
+          : '';
+        return {
+          status,
+          transition,
+          branches: [],
+          target: cloudRev ? { version: '', tag: '', revision: cloudRev } : null,
+          branch: '',
+          actionable: false,
+          reason: behind > 0 ? 'cloud-behind' : 'cloud-up-to-date',
+        };
+      }
+      return {
+        status: 'revision_unknown',
+        transition: '',
+        branches: [],
+        target: null,
+        branch: '',
+        actionable: false,
+        reason: compareState?.incompleteReason || fallbackReason,
+      };
+    }
+
     async function runUpdateCheck() {
       if (view.isTutorialMode?.()) {
         updateState = {
@@ -3600,6 +3646,7 @@ async function main(root) {
           branches: [],
           target: null,
           branch: '',
+          actionable: false,
           reason: 'no-remote',
         };
         repaintUpdateBlock();
@@ -3608,22 +3655,29 @@ async function main(root) {
       updateState = { ...updateState, status: 'checking' };
       repaintUpdateBlock();
       try {
-        const git = await actions.hostExtensionGit?.(selfExtName, { global: false });
+        const canNativeUpdate = !!(host.isPlugin && supportsNativeUpdate(host.platform));
+        if (!canNativeUpdate) {
+          await ensureCloudForCompare();
+          updateState = resolveCloudCompareState('no-host-endpoint');
+          repaintUpdateBlock();
+          return;
+        }
 
-        /* 无宿主端点（standalone / TT / PT）不是「检查失败」。
-           `readHostExtensionGit` 在端点不存在时返回 ok:false，此时把红色「检查更新失败」
-           甩给用户是错误归因：根本没有可查的宿主，谈不上失败。
-           如实收敛到 revision_unknown + 专门的 reason，让原因行说明「当前形态无宿主 git 端点」。 */
-        if (git && git.ok === false) {
-          const noEndpoint = !git.version && !git.branches?.length;
-          updateState = {
-            status: 'revision_unknown',
-            transition: '',
-            branches: [],
-            target: null,
-            branch: '',
-            reason: noEndpoint ? 'no-host-endpoint' : (git.versionReason || git.branchesReason || 'no-remote'),
-          };
+        let git = await actions.hostExtensionGit?.(selfExtName, { global: false });
+        if (!git || git.ok === false) {
+          const globalGit = await actions.hostExtensionGit?.(selfExtName, { global: true });
+          if (globalGit && globalGit.ok) git = globalGit;
+        }
+
+        /* 宿主端点返回不可用（如手动解压非 git 目录、端点关闭）时，降级到云端提交对比，
+           不再抛红色「检查更新失败」。 */
+        if (!git || git.ok === false) {
+          await ensureCloudForCompare();
+          const noEndpoint = !git || (!git.version && !git.branches?.length);
+          const fallbackReason = noEndpoint
+            ? 'no-host-endpoint'
+            : (git.versionReason || git.branchesReason || 'no-remote');
+          updateState = resolveCloudCompareState(fallbackReason);
           repaintUpdateBlock();
           return;
         }
@@ -4014,9 +4068,7 @@ async function main(root) {
     setMode: (mode) => lanPanel?.setMode(mode),
   };
 
-  const view = createWorkbenchView({
-    qr,
-    actions: {
+  const actions = {
       onProgress: setQueueProgress,
       activity: (opts) => recordActivity(opts),
       fetch: enqueueHostPull,
@@ -4145,9 +4197,16 @@ async function main(root) {
          无远端地址 → 宿主原生 updateExtension 端点。
          刻意不在此处另写 git 逻辑，避免出现第二条更新路径。 */
       updateSelf: async () => {
-        const name = 'ST-pack-transfer';
+        const name = resolveSelfExtensionName();
+        let isGlobal = false;
         let git = null;
         try { git = await readHostExtensionGit(name, { global: false }); } catch { git = null; }
+        if (!git || git.ok === false) {
+          try {
+            const globalGit = await readHostExtensionGit(name, { global: true });
+            if (globalGit && globalGit.ok) { git = globalGit; isGlobal = true; }
+          } catch { /* fallback */ }
+        }
         const remoteUrl = String(git?.version?.remoteUrl || '').trim();
         const branch = String(git?.version?.currentBranchName || '').trim();
         if (remoteUrl) {
@@ -4163,7 +4222,7 @@ async function main(root) {
           const failed = items.find((r) => r && r.status !== 'ok');
           return { ok: !failed, error: failed?.error || '' };
         }
-        return updateExtensionViaHost(name, false);
+        return updateExtensionViaHost(name, isGlobal);
       },
       listHostExtensions: () => listHostExtensions(host.platform),
       hostIdentity: () => (!host.isPlugin ? Promise.resolve({ ok: false, reason: 'standalone' }) : readHostIdentity()),
@@ -4307,7 +4366,11 @@ async function main(root) {
         const overlay = document.getElementById('st-converter-modal-overlay');
         if (overlay) overlay.style.display = 'none';
       },
-    },
+  };
+
+  const view = createWorkbenchView({
+    qr,
+    actions,
   });
 
   /* issue 网页提交二次确认复用工作台 #confirm-dialog；每次提交必弹，无跳过配置。 */

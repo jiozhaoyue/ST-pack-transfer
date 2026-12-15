@@ -147,4 +147,21 @@ describe('教程演示态必须允许只读打开设置并拦截设置写操作'
   it('openChangelog 异常处理使用的 scrubUrlCredentials 已从 git-url.js 导入，避免 ReferenceError', () => {
     expect(INDEX).toMatch(/import\s*\{[^}]*\bscrubUrlCredentials\b[^}]*\}\s*from\s*['"]\.\/src\/core\/git-url\.js['"]/);
   });
+
+  it('boot 作用域必须定义 const actions，防止 openChangelog 调用 actions.hostExtensionGit / actions.updateSelf 抛 ReferenceError', () => {
+    expect(INDEX).toMatch(/\bconst actions = \{/);
+    expect(INDEX).toContain('resolveSelfExtensionName');
+    expect(INDEX).toContain('supportsNativeUpdate');
+  });
+});
+
+describe('GitHub Pages 双站点自动部署契约（deploy.yml）', () => {
+  const DEPLOY = readFileSync(new URL('../.github/workflows/deploy.yml', import.meta.url), 'utf8');
+
+  it('Clear old deployments 与 Publish two active deployments 不得仅限 v* tag，每次部署均须同步更新双站点并仅保留 2 条 active', () => {
+    expect(DEPLOY).not.toContain("if: startsWith(github.ref, 'refs/tags/v')");
+    expect(DEPLOY).toContain('Clear old deployments');
+    expect(DEPLOY).toContain('Publish two active deployments');
+    expect(DEPLOY).toContain('github-pages-docs');
+  });
 });

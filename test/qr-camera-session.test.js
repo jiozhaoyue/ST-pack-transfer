@@ -13,6 +13,7 @@
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { scan, FRAME_MAX_SIDE, CAMERA_START_TIMEOUT_MS, CAMERA_PLAY_TIMEOUT_MS } from '../src/ui/qr.js';
+import { nativeDecodeReady, isUnsafeNativeBarcodeEnv } from '../src/ui/qr.js';
 import { installMinimalDom, makeElement } from './helpers/minimal-dom.js';
 import { localeOf } from '../src/i18n/index.js';
 
@@ -273,5 +274,39 @@ describe('高分辨率流降采样与命中闭环', () => {
     expect(onError.mock.calls[0][1]).toMatchObject({ reason: 'busy' });
     expect(track.stop).toHaveBeenCalled();
     expect(video.srcObject).toBeNull();
+  });
+});
+
+describe('Android / WebView 原生 BarcodeDetector 闪退防护（2026-12-15 com.luker.app 崩溃根因）', () => {
+  it('Android WebView 与 Android 机型必须禁用原生 BarcodeDetector，绝不触发 getSupportedFormats()', () => {
+    expect(isUnsafeNativeBarcodeEnv(
+      'Mozilla/5.0 (Linux; Android 16; RMX3708 Build/UKQ1; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/151.0.7922.71 Mobile Safari/537.36',
+    )).toBe(true);
+    expect(isUnsafeNativeBarcodeEnv(
+      'Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Mobile Safari/537.36',
+    )).toBe(true);
+    expect(isUnsafeNativeBarcodeEnv(
+      'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36',
+    )).toBe(false);
+
+    const origNav = globalThis.navigator;
+    const origBD = globalThis.window?.BarcodeDetector;
+    const getFormatsSpy = vi.fn(() => ['qr_code']);
+    const ctorSpy = vi.fn(function FakeBD() {});
+    ctorSpy.getSupportedFormats = getFormatsSpy;
+    try {
+      Object.defineProperty(globalThis, 'navigator', {
+        configurable: true,
+        value: { userAgent: 'Mozilla/5.0 (Linux; Android 16; RMX3708; wv) AppleWebKit/537.36 Chrome/151.0.0.0 Mobile Safari/537.36' },
+      });
+      globalThis.window.BarcodeDetector = ctorSpy;
+      expect(nativeDecodeReady()).toBe(false);
+      expect(getFormatsSpy).not.toHaveBeenCalled();
+      expect(ctorSpy).not.toHaveBeenCalled();
+    } finally {
+      Object.defineProperty(globalThis, 'navigator', { configurable: true, value: origNav });
+      if (origBD === undefined) delete globalThis.window.BarcodeDetector;
+      else globalThis.window.BarcodeDetector = origBD;
+    }
   });
 });
