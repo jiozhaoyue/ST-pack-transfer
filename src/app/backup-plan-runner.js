@@ -554,7 +554,6 @@ export function createBackupPlanRunner({
         });
         continue;
       }
-      eventLedger.set(key, at);
       eligible.push(plan.id);
     }
 
@@ -574,6 +573,10 @@ export function createBackupPlanRunner({
       requireDue: false,
     });
     const ran = outcome.ran || [];
+    // 只有真正执行了备份的计划才记入去重账本；若 tick 因 busy/in-flight 跳过，不误吞后续合法事件。
+    for (const entry of ran) {
+      if (entry?.planId) eventLedger.set(`${event}:${entry.planId}`, at);
+    }
     return { accepted: ran.length, skipped, event, ran };
   }
 

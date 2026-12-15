@@ -638,6 +638,25 @@ describe('createBackupPlanRunner · 宿主事件触发', () => {
     expect(h.executed).toHaveLength(1);
   });
 
+  it('宿主事件到来时若 isBusy 跳过，不污染去重台账，空闲后同事件仍可触发', async () => {
+    const plan = makePlan({
+      id: 'plan-busy-evt',
+      nextRunAt: T0 + 24 * 60 * 60_000,
+      triggers: { onHostEvent: true, events: ['CHAT_CHANGED'] },
+    });
+    let busy = true;
+    const h = makeHarness({ plans: [plan], isBusy: () => busy });
+
+    const skippedWhileBusy = await h.runner.notifyHostEvent('CHAT_CHANGED', { chatId: 'c1' });
+    expect(skippedWhileBusy.accepted).toBe(0);
+    expect(h.executed).toHaveLength(0);
+
+    busy = false;
+    const retried = await h.runner.notifyHostEvent('CHAT_CHANGED', { chatId: 'c1' });
+    expect(retried.accepted).toBe(1);
+    expect(h.executed).toHaveLength(1);
+  });
+
   it('去重窗口过后同一事件可再次触发（计划到点判定仍生效）', async () => {
     const plan = makePlan({
       id: 'plan-evt',

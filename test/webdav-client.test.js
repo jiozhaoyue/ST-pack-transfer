@@ -332,4 +332,50 @@ describe('webdav-client 协议与降级', () => {
     expect(putCall.headers['If-Match']).toBe('weak-v1');
     expect(putCall.headers['If-Match']).not.toContain('W/');
   });
+
+  it('getObject 读取响应体超时时归一返回 ok:false，不泄漏未捕获异常', async () => {
+    const client = createWebdavClient({
+      config: { baseUrl: 'https://dav.example.com' },
+      transferTimeoutMs: 50,
+      fetchImpl: mockFetch((_url, init) => ({
+        ok: true,
+        status: 200,
+        headers: new Headers(),
+        arrayBuffer: () => new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => {
+            const err = new Error('aborted');
+            err.name = 'AbortError';
+            reject(err);
+          });
+        }),
+      })),
+    });
+    const res = await client.getObject('stalled.zip');
+    expect(res.ok).toBe(false);
+    expect(res.code).toBe('timeout');
+  });
+
+  it('list 读取 PROPFIND 响应体期间外部 signal 中止时归一返回 aborted', async () => {
+    const ac = new AbortController();
+    const client = createWebdavClient({
+      config: { baseUrl: 'https://dav.example.com' },
+      timeoutMs: 5000,
+      fetchImpl: mockFetch((_url, init) => ({
+        ok: true,
+        status: 207,
+        headers: new Headers(),
+        text: () => new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => {
+            const err = new Error('aborted');
+            err.name = 'AbortError';
+            reject(err);
+          });
+          setTimeout(() => ac.abort(), 10);
+        }),
+      })),
+    });
+    const res = await client.list('', { signal: ac.signal });
+    expect(res.ok).toBe(false);
+    expect(res.code).toBe('aborted');
+  });
 });

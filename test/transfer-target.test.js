@@ -192,4 +192,16 @@ describe('transfer-target · webdav 分支', () => {
     const target = createTransferTarget({ kind: 'webdav' });
     expect((await target.list()).message).toBe('boom');
   });
+
+  it('head/remove 透传单次调用 signal，且目标级 signal 不覆盖单次 per-run signal', async () => {
+    const outer = new AbortController();
+    const perRun = new AbortController();
+    const target = createTransferTarget({ kind: 'webdav', signal: outer.signal });
+    await target.head('a.zip', { signal: perRun.signal });
+    await target.remove('a.zip', { signal: perRun.signal });
+    await target.put('a.zip', new Uint8Array([1]), { signal: perRun.signal });
+    expect(dav.headObject).toHaveBeenCalledWith('a.zip', { signal: perRun.signal });
+    expect(dav.deleteObject).toHaveBeenCalledWith('a.zip', { signal: perRun.signal });
+    expect(dav.putObject).toHaveBeenCalledWith('a.zip', new Uint8Array([1]), { signal: perRun.signal });
+  });
 });

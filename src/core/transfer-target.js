@@ -36,7 +36,12 @@ export function createTransferTarget({
 } = {}) {
   // 无 signal 时**不追加任何参数**：既有调用与单测断言的是「原样透传」，
   // 多传一个 `{}` 会改变调用形状（也会让第三方 fetchImpl 的严格断言失败）。
-  const optionWithSignal = (extra) => (signal ? { ...extra, signal } : extra);
+  const optionWithSignal = (extra) => {
+    if (!signal) return extra;
+    // 单次调用已传入 per-run signal（例如 transfer-runner 的 fail-fast runController.signal）时不得被目标级 signal 覆盖。
+    if (extra && typeof extra === 'object' && extra.signal) return extra;
+    return { ...extra, signal };
+  };
   const timeoutOptions = {
     ...(Number.isFinite(timeoutMs) ? { timeoutMs } : {}),
     ...(Number.isFinite(transferTimeoutMs) ? { transferTimeoutMs } : {}),
@@ -51,13 +56,19 @@ export function createTransferTarget({
       proxyUrl: String(proxyUrl || ''),
       proxySupported: Boolean(proxyUrl),
       proxyNote: proxyUrl ? 'WebDAV 经网络代理转发' : '未配置网络代理',
-      head: (key) => (signal ? dav.headObject(key, { signal }) : dav.headObject(key)),
+      head: (key, opts) => {
+        const merged = optionWithSignal(opts);
+        return merged && Object.keys(merged).length ? dav.headObject(key, merged) : dav.headObject(key);
+      },
       put: (key, bytes, opts = {}) => dav.putObject(key, bytes, optionWithSignal(opts)),
       get: (key, { start, end, ...rest } = {}) => dav.getObject(key, optionWithSignal({
         ...rest,
         range: Number.isFinite(start) && Number.isFinite(end) ? `bytes=${start}-${end}` : undefined,
       })),
-      remove: (key) => (signal ? dav.deleteObject(key, { signal }) : dav.deleteObject(key)),
+      remove: (key, opts) => {
+        const merged = optionWithSignal(opts);
+        return merged && Object.keys(merged).length ? dav.deleteObject(key, merged) : dav.deleteObject(key);
+      },
       ensureCollection: (path) => dav.ensureCollection(path),
       async list(prefix = '') {
         const result = signal ? await dav.list(prefix, { signal }) : await dav.list(prefix);
@@ -86,7 +97,10 @@ export function createTransferTarget({
     proxyUrl: '',
     proxySupported: false,
     proxyNote: 'S3 不走网络代理（签名 Host 会失配）',
-    head: (key) => (signal ? s3.headObject(key, { signal }) : s3.headObject(key)),
+    head: (key, opts) => {
+      const merged = optionWithSignal(opts);
+      return merged && Object.keys(merged).length ? s3.headObject(key, merged) : s3.headObject(key);
+    },
     put: (key, bytes, opts = {}) => s3.putObject(key, bytes, optionWithSignal(opts)),
     get: (key, { start, end, ...rest } = {}) => {
       const ranged = Number.isFinite(start) && Number.isFinite(end);
@@ -95,7 +109,10 @@ export function createTransferTarget({
       if (ranged) return s3.getObjectRange(key, optionWithSignal({ ...rest, start, end }));
       return hasExtra ? s3.getObject(key, optionWithSignal(rest)) : s3.getObject(key);
     },
-    remove: (key) => (signal ? s3.deleteObject(key, { signal }) : s3.deleteObject(key)),
+    remove: (key, opts) => {
+      const merged = optionWithSignal(opts);
+      return merged && Object.keys(merged).length ? s3.deleteObject(key, merged) : s3.deleteObject(key);
+    },
     /**
      * 列对象：`truncated` / `pages` / `nextToken` 一律**原样透传**。
      *

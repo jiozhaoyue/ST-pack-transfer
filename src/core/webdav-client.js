@@ -232,7 +232,7 @@ export function createWebdavClient({
     ? `Basic ${base64(`${config.username}:${config.password || ''}`)}`
     : '';
 
-  async function request(method, name, { body, headers = {}, range, timeout, signal: outerSignal = null } = {}) {
+  async function request(method, name, { body, headers = {}, range, timeout, signal: outerSignal = null, read = null } = {}) {
     if (!ready) return { ok: false, status: 0, code: 'not-configured', message: 'not-configured' };
     if (outerSignal?.aborted) return { ok: false, status: 0, code: 'aborted', message: 'aborted' };
     const url = applyProxy(joinDavUrl(baseUrl, name), proxyUrl);
@@ -262,7 +262,11 @@ export function createWebdavClient({
           headers: response.headers,
         };
       }
-      return { ok: true, status: response.status, headers: response.headers, response };
+      const out = { ok: true, status: response.status, headers: response.headers, response };
+      // 体读取必须留在 timeout 与 outerSignal 作用域内：连接在响应头之后卡死或被取消时才能及时中止并归一错误。
+      if (read === 'bytes') out.bytes = new Uint8Array(await response.arrayBuffer());
+      else if (read === 'text') out.text = await response.text();
+      return out;
     } catch (error) {
       if (outerSignal?.aborted) {
         return { ok: false, status: 0, code: 'aborted', message: 'aborted' };
@@ -326,12 +330,12 @@ export function createWebdavClient({
     },
 
     async getObject(name, { range, signal = null } = {}) {
-      const result = await request('GET', name, { range, timeout: transferTimeoutMs, signal });
+      const result = await request('GET', name, { range, timeout: transferTimeoutMs, signal, read: 'bytes' });
       if (!result.ok) return result;
       return {
         ok: true,
         status: result.status,
-        bytes: new Uint8Array(await result.response.arrayBuffer()),
+        bytes: result.bytes,
       };
     },
 
@@ -417,6 +421,7 @@ export function createWebdavClient({
     async list(name = '', { signal = null } = {}) {
       const result = await request('PROPFIND', name, {
         signal,
+        read: 'text',
         headers: { Depth: '1', 'Content-Type': 'application/xml; charset=utf-8' },
         body: PROPFIND_BODY,
       });
@@ -426,7 +431,7 @@ export function createWebdavClient({
         }
         return result;
       }
-      const xml = await result.response.text();
+      const xml = result.text;
       const items = parsePropfindXml(xml);
       /* 过滤「自身条目」：PROPFIND Depth:1 会把请求的集合本身也返回，
          直接喂给列表会多出一个与前缀同名的目录（部分服务器不报 resourcetype）。 */

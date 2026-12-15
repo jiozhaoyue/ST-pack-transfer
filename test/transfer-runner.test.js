@@ -232,4 +232,37 @@ describe('transfer-runner 逐片加密（可选）', () => {
     expect(result.reason).toContain('发现角色卡条目');
     expect(target.store.size).toBe(0); // 绝对未向远端写入任何字节
   });
+
+  it('下载未完成的 provisional 临时清单时返回 incomplete-manifest，不假装成功返回空包', async () => {
+    const target = fakeTarget();
+    const originalPut = target.put.bind(target);
+    target.put = async (key, bytes, opts) => {
+      if (/\.part000$/.test(key)) return { ok: false, status: 500 };
+      return originalPut(key, bytes, opts);
+    };
+
+    const bytes = sampleBytes(MB + 10);
+    const up = await createTransferRunner({
+      target, chunkSize: MB, passphrase: 'pw', retries: 0,
+    }).upload({ blob: blobOf(bytes), name: 'half.zip' });
+    expect(up.ok).toBe(false);
+
+    const down = await createTransferRunner({
+      target, chunkSize: MB, passphrase: 'pw',
+    }).download({ name: 'half.zip' });
+    expect(down).toMatchObject({ ok: false, code: 'incomplete-manifest' });
+  });
+
+  it('非 HTTPS 无 crypto.subtle 环境仍写入分片 SHA-256 指纹（纯 JS 兜底）', async () => {
+    const target = fakeTarget();
+    const runner = createTransferRunner({ target, chunkSize: MB, crypto: null });
+    const bytes = sampleBytes(MB + 64);
+    const res = await runner.upload({ blob: blobOf(bytes), name: 'http-lan.zip' });
+    expect(res.ok).toBe(true);
+    const manifestRaw = target.store.get('http-lan.zip.manifest.json');
+    const manifest = JSON.parse(new TextDecoder().decode(manifestRaw));
+    expect(manifest.chunks).toHaveLength(2);
+    expect(manifest.chunks[0].sha256).toMatch(/^[0-9a-f]{64}$/);
+    expect(manifest.chunks[1].sha256).toMatch(/^[0-9a-f]{64}$/);
+  });
 });

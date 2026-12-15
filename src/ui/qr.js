@@ -640,11 +640,25 @@ export async function scan({ video, canvas, onResult, onError, onDetect, signal 
 
   let stopped = false;
   let raf = 0;
+  const trackedVideoTracks = typeof stream?.getVideoTracks === 'function'
+    ? stream.getVideoTracks()
+    : (typeof stream?.getTracks === 'function' ? stream.getTracks() : []);
+  const handleTrackEnded = () => {
+    if (stopped) return;
+    stop();
+    onError?.(t('qr.cameraFailed', { msg: 'camera track ended' }), {
+      reason: 'busy',
+      detail: 'camera track ended',
+    });
+  };
   const stop = () => {
     if (stopped) return;
     stopped = true;
     try { if (raf) cancelAnimationFrame(raf); } catch { /* 不支持 */ }
     raf = 0;
+    for (const track of trackedVideoTracks) {
+      try { track?.removeEventListener?.('ended', handleTrackEnded); } catch { /* 已解绑 */ }
+    }
     /* 解绑 abort 监听：不摘掉的话，同一个 controller 被复用时会越积越多，
        每次 abort 都触发一串已废弃的 stop（闭包里还提着已停止的流）。 */
     if (signal) {
@@ -654,6 +668,10 @@ export async function scan({ video, canvas, onResult, onError, onDetect, signal 
     try { video.srcObject = null; } catch { /* 已失效 */ }
     try { video.pause(); } catch { /* 未播放 */ }
   };
+
+  for (const track of trackedVideoTracks) {
+    try { track?.addEventListener?.('ended', handleTrackEnded, { once: true }); } catch { /* 不支持 */ }
+  }
 
   if (signal) {
     signal.addEventListener('abort', stop, { once: true });
@@ -729,6 +747,12 @@ export async function scan({ video, canvas, onResult, onError, onDetect, signal 
   let lastDetectAt = 0;
   const tick = async () => {
     if (stopped) return;
+    /* 移动端来电/锁屏/被其他应用抢占摄像头时，track 会变为 ended 但 video.readyState
+       仍停在冻结帧 ≥ 2；不主动检测就会在死帧上无限空转而不切回拍照兜底。 */
+    if (trackedVideoTracks.length > 0 && trackedVideoTracks.every((tr) => tr?.readyState === 'ended')) {
+      handleTrackEnded();
+      return;
+    }
     /* 在途检测自己负责续帧：这里直接返回，不再叠第二条 rAF 链。 */
     if (ticking) return;
     const now = typeof performance !== 'undefined' && typeof performance.now === 'function'

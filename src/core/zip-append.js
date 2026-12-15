@@ -336,14 +336,19 @@ export async function appendStoredEntryToOpfs(handle, name, data, { mtime } = {}
     await file.slice(plan.cdOffset, plan.cdOffset + plan.cdSize).arrayBuffer(),
   );
   const writable = await handle.createWritable({ keepExistingData: true });
+  let committed = false;
   try {
     await writable.seek(file.size);
     await writable.write(plan.localRecord);
     await writable.write(cdBytes);
     await writable.write(plan.centralEntry);
     await writable.write(plan.trailer);
-  } finally {
     await writable.close();
+    committed = true;
+  } finally {
+    if (!committed) {
+      try { await writable.abort(); } catch { /* 回滚失败不覆盖原始错误 */ }
+    }
   }
   return { size: plan.newSize, entries: plan.entries };
 }

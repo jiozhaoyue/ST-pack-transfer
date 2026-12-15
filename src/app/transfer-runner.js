@@ -404,7 +404,8 @@ export function createTransferRunner({
         mismatches.push(chunk.index);
         return;
       }
-      // 本地无法算指纹（无 crypto.subtle）：双方都有 etag 时比较（尺寸相同但内容指纹不同同样是陈旧分片）。
+      /* 本片指纹缺失（读取/摘要失败，chunk.sha256 为空）：
+         仍可凭双方都存在的 etag 比较（尺寸相同但内容指纹不同同样是陈旧分片）。 */
       if (remoteEtag && head.etag) {
         /* 同上：两侧归一后再比（#36 P1-4）。 */
         if (!sameETag(remoteEtag, head.etag)) {
@@ -431,11 +432,11 @@ export function createTransferRunner({
   /**
    * 计算全部分片的明文指纹（上传前一次性）：用于清单落 `chunkSha256`，
    * 也是下次续传判断「同名同体积」是否真陈旧的唯一证据。
-   * 无 crypto.subtle 时全部为空串 ⇒ 清单不写指纹（后续续传会按「无证据不复用」重传，安全）。
+   * SHA-256 走 `sha256Hex()`（含非安全上下文纯 JS 兜底），无 `crypto.subtle` 也能算出真值；
+   * 仅当单片读取或摘要失败时该片不留指纹，续传按「无证据不复用」重传（安全方向）。
    */
   async function fingerprintChunks(blob, chunks) {
     const map = {};
-    if (!crypto?.subtle) return map;
     await pool(chunks, concurrency, async (chunk) => {
       if (aborted()) return;
       try {
@@ -723,6 +724,11 @@ export function createTransferRunner({
       : null;
 
     if (manifest) {
+      /* 临时清单（provisional）或声明了非空体积却无任何分片记录 ⇒ 上传未完成，
+         不得当成空包成功返回，否则会跳过 SHA-256 校验并交付空/全零数据。 */
+      if (manifest.provisional || (manifest.size > 0 && manifest.chunks.length === 0)) {
+        return { ok: false, code: 'incomplete-manifest' };
+      }
       if (manifest.encrypted && !passphrase) return { ok: false, code: 'passphrase-required' };
       let key = null;
       if (manifest.encrypted) {
@@ -752,10 +758,12 @@ export function createTransferRunner({
       );
       if (!result.ok) {
         failure = result;
+        try { runController?.abort(); } catch { /* 已中止 */ }
         return;
       }
       if (result.bytes.length !== chunk.size) {
         failure = { ok: false, code: 'chunk-size-mismatch', chunk: chunk.index };
+        try { runController?.abort(); } catch { /* 已中止 */ }
         return;
       }
       parts[chunk.index] = result.bytes;

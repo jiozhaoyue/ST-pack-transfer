@@ -145,7 +145,12 @@ export function createAutoUpdateScheduler({
   }
 
   function policyOf(settings) {
-    return { ...normalizeAutoUpdatePolicy(settings), ...normalizeAutoUpdatePolicy(policy || {}) };
+    /* 先合并原始配置再归一：旧实现先把空 policy 归一成全套默认值再覆盖 settings，
+       导致用户设置的 min/max/fallback/backoff 全部被默认值静默覆盖。 */
+    return normalizeAutoUpdatePolicy({
+      ...(settings && typeof settings === 'object' ? settings : {}),
+      ...(policy && typeof policy === 'object' ? policy : {}),
+    });
   }
 
   function rulesOf(settings) {
@@ -402,6 +407,7 @@ export function createAutoUpdateScheduler({
       stopped = false;
 
       for (const [name, rule] of Object.entries(rulesOf(settings))) {
+        if (stopped || disposed || readSwitch().allowed !== true) break;
         if (!name || !rule || typeof rule !== 'object') continue;
         const nowMs = nowOf();
         const state = states.get(name) || { lastAt: 0, nextAt: 0, failures: 0, rateLimitedUntil: 0 };
@@ -417,6 +423,8 @@ export function createAutoUpdateScheduler({
         if (nowMs < state.nextAt) continue;
 
         const outcome = await runRule(name, rule, settings, policyNow, state, nowMs);
+        /* 运行期间若被 stop/dispose/关总开关，立刻停手：不回写状态、不继续拉下一条规则。 */
+        if (stopped || disposed || readSwitch().allowed !== true) break;
         state.lastAt = nowMs;
         state.nextAt = outcome.nextAt;
         state.failures = outcome.failures;
@@ -425,7 +433,7 @@ export function createAutoUpdateScheduler({
         emitState();
       }
       /* 一轮结束再排下一次；排表本身不改 lastAt（那是「检查时刻」，不是「排表时刻」）。 */
-      if (!stopped) arm(settings);
+      if (!stopped && !disposed && readSwitch().allowed === true) arm(settings);
       return getState();
     } finally {
       running = false;

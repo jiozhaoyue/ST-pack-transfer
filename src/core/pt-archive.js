@@ -309,10 +309,12 @@ export async function createPtNativeHubReader({
         const name = entry.fileName;
         if (name === PT_MANIFEST_PATH) {
           manifest = parsePtManifest(await entry.read());
-          // 记录 / blob / messages 的期望哈希一次性载入，后续条目（无论前后）都能校验
-          for (const file of manifest.files) hashByPath.set(file.path, file.sha256);
-          // manifest 出现在记录之后 ⇒ 需要回头补校验
-          if (pendingRecordBytes.size) manifestAfterRecordsSeen = true;
+          if (manifest) {
+            // 记录 / blob / messages 的期望哈希一次性载入，后续条目（无论前后）都能校验
+            for (const file of manifest.files) hashByPath.set(file.path, file.sha256);
+            // manifest 出现在记录之后 ⇒ 需要回头补校验
+            if (pendingRecordBytes.size) manifestAfterRecordsSeen = true;
+          }
           continue;
         }
         const info = classifyPtEntry(name);

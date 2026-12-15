@@ -327,7 +327,8 @@ export function createS3Client({
     } catch (error) {
       // 失败收口：尽力清掉未完成的分片上传，原始失败原因优先返回。
       try {
-        await request('DELETE', key, { query: `?uploadId=${encodeURIComponent(uploadId)}`, signal });
+        // 取消上传时外部 signal 已 aborted，清理 DELETE 不复用该 signal（靠 request 自身超时有界收尾），避免远端孤儿分片泄漏。
+        await request('DELETE', key, { query: `?uploadId=${encodeURIComponent(uploadId)}`, signal: null });
       } catch { /* 清理失败不覆盖原始错误 */ }
       return error?.result || { ok: false, status: 0, message: String(error?.message || error) };
     }

@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import * as zip from '../src/vendor/zip.js';
 import {
   appendStoredEntryToBlob,
+  appendStoredEntryToOpfs,
   crc32,
   planZipAppend,
 } from '../src/core/zip-append.js';
@@ -79,5 +80,31 @@ describe('zip-append：不重写旧字节追加 Store 条目', () => {
     await expect(
       appendStoredEntryToBlob(bad, 'settings.json', new TextEncoder().encode('{}')),
     ).rejects.toThrow(/EOCD/);
+  });
+
+  it('OPFS 追加写入中途失败时 abort 而不是 close（避免提交残缺文件损坏原 ZIP）', async () => {
+    const base = await makeZip([['characters/a.json', '{"a":1}']]);
+    let writes = 0;
+    let closed = false;
+    let aborted = false;
+    const handle = {
+      async getFile() { return base; },
+      async createWritable() {
+        return {
+          async seek() {},
+          async write() {
+            writes += 1;
+            if (writes === 2) throw new Error('QuotaExceededError');
+          },
+          async close() { closed = true; },
+          async abort() { aborted = true; },
+        };
+      },
+    };
+    await expect(
+      appendStoredEntryToOpfs(handle, 'settings.json', new TextEncoder().encode('{}')),
+    ).rejects.toThrow(/QuotaExceededError/);
+    expect(aborted).toBe(true);
+    expect(closed).toBe(false);
   });
 });

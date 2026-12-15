@@ -248,4 +248,30 @@ describe('高分辨率流降采样与命中闭环', () => {
     expect(onResult).toHaveBeenCalledTimes(1);
     expect(track.stop).toHaveBeenCalled();
   });
+
+  it('移动端摄像头轨道被系统抢占触发 ended 时停止空转并上报 busy 走兜底', async () => {
+    const listeners = {};
+    const { stream, track } = makeStream();
+    track.readyState = 'live';
+    track.addEventListener = vi.fn((ev, fn) => { listeners[ev] = fn; });
+    track.removeEventListener = vi.fn((ev, fn) => { if (listeners[ev] === fn) delete listeners[ev]; });
+    globalThis.window.jsQR = vi.fn(() => null);
+    globalThis.navigator.mediaDevices.getUserMedia = vi.fn(async () => stream);
+    const video = makeVideo();
+    const canvas = makeCanvas();
+    const onResult = vi.fn();
+    const onError = vi.fn();
+
+    await scan({ video, canvas, onResult, onError });
+    expect(typeof listeners.ended).toBe('function');
+
+    track.readyState = 'ended';
+    listeners.ended();
+    await flush(2);
+
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onError.mock.calls[0][1]).toMatchObject({ reason: 'busy' });
+    expect(track.stop).toHaveBeenCalled();
+    expect(video.srcObject).toBeNull();
+  });
 });

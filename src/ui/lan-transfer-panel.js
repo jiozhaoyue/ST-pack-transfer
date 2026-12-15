@@ -636,6 +636,7 @@ export function mountLanTransferPanel({ view, getSendTargets = null, onReceive =
     const isCurrent = typeof opts.isCurrent === 'function' ? opts.isCurrent : () => pc === local;
     let failedNotified = false;
     let restartTimer = null;
+    let disconnectTimer = null;
     let restartTried = false;
 
     const advice = () => `${t('lan.err.connectFailed')} · ${t('lan.err.iceAdvice')}`;
@@ -644,10 +645,15 @@ export function mountLanTransferPanel({ view, getSendTargets = null, onReceive =
       if (restartTimer) { clearTimeout(restartTimer); restartTimer = null; }
     };
 
+    const clearDisconnectTimer = () => {
+      if (disconnectTimer) { clearTimeout(disconnectTimer); disconnectTimer = null; }
+    };
+
     const giveUp = () => {
       if (failedNotified) return;
       failedNotified = true;
       clearRestartTimer();
+      clearDisconnectTimer();
       onFail(advice());
     };
 
@@ -679,10 +685,16 @@ export function mountLanTransferPanel({ view, getSendTargets = null, onReceive =
     local.addEventListener('connectionstatechange', () => {
       const state = local.connectionState;
       dbg('connection', state, local.iceConnectionState);
-      if (state === 'connected') { clearRestartTimer(); return; }
+      if (state === 'connected') {
+        clearRestartTimer();
+        clearDisconnectTimer();
+        return;
+      }
       if (state === 'failed') onConnFail();
       if (state === 'disconnected') {
-        setTimeout(() => {
+        clearDisconnectTimer();
+        disconnectTimer = setTimeout(() => {
+          disconnectTimer = null;
           if (isCurrent() && local.connectionState === 'disconnected') onFail(t('lan.err.disconnected'));
         }, DISCONNECT_GRACE_MS);
       }
@@ -853,6 +865,7 @@ export function mountLanTransferPanel({ view, getSendTargets = null, onReceive =
     lastAckedBytes = offset;
     rateSamples = [{ t: Date.now(), b: offset }];
     let lastSendUiAt = 0;
+    let drainDeadline = 0;
     if (offset > 0) setSend({ pct: progressPercent(offset, total), phase: t('lan.phase.resuming'), detail: transferDetail(offset, total) });
 
     while (offset < total) {
@@ -867,9 +880,12 @@ export function mountLanTransferPanel({ view, getSendTargets = null, onReceive =
         continue;
       }
       if (dc.bufferedAmount > HIGH_WATER_MARK) {
+        if (!drainDeadline) drainDeadline = Date.now() + HIGH_WATER_TIMEOUT_MS;
+        if (Date.now() > drainDeadline) throw new Error(t('lan.err.sendStalled'));
         await onceEvent(dc, 'bufferedamountlow', 250);
         continue;
       }
+      drainDeadline = 0;
       const end = Math.min(offset + CHUNK_SIZE, total);
       const chunk = await file.slice(offset, end).arrayBuffer();
       if (dc.readyState !== 'open') throw new Error(t('lan.err.channelClosed'));
@@ -1706,21 +1722,26 @@ export function mountLanTransferPanel({ view, getSendTargets = null, onReceive =
                 digestChecked: verdict.digestChecked,
               }));
             } catch { /* 通道已断 */ }
-            if (onReceive) void onReceive(blob, current.name);
-            // 入库成功后清半成品与侧车（失败时上面的分支已清）。
-            partials.delete(current.fileId);
-            void discardPartial(current.fileId);
             // 收尾后清掉 peer 会话登记与账本：否则下一次 q_meta 会带着上一包的字节数。
             setRecvGuard(PEER_SESSION_KEY, null);
             sessions.detach(PEER_SESSION_KEY);
             sessions.close(PEER_SESSION_KEY);
             incoming = null;
             syncPeerUi();
-            const digestLabel = verifyMode === 'over-limit' ? t('lan.detail.digestSkippedOverLimit')
-              : (verifyMode === 'digest' ? t('lan.detail.digestMatch') : t('lan.detail.sizeOnly'));
-            const doneDetail = `${formatBytes(blob.size)} · ${digestLabel}`;
-            log('INFO', t('lan.log.recvVerified', { name: current.name, detail: doneDetail }));
-            toast(doneDetail);
+            // 必须先等 onReceive 读完 blob 再删 OPFS .part：blob 可能是懒句柄，提前删除会导致入库失败。
+            try {
+              if (typeof onReceive === 'function') await onReceive(blob, current.name);
+              partials.delete(current.fileId);
+              void discardPartial(current.fileId);
+              const digestLabel = verifyMode === 'over-limit' ? t('lan.detail.digestSkippedOverLimit')
+                : (verifyMode === 'digest' ? t('lan.detail.digestMatch') : t('lan.detail.sizeOnly'));
+              const doneDetail = `${formatBytes(blob.size)} · ${digestLabel}`;
+              log('INFO', t('lan.log.recvVerified', { name: current.name, detail: doneDetail }));
+              toast(doneDetail);
+            } catch (storeErr) {
+              log('ERROR', t('lan.log.storeFailed', { msg: storeErr?.message || String(storeErr) }));
+              toast(t('lan.log.storeFailed', { msg: storeErr?.message || String(storeErr) }));
+            }
           }
         } catch (err) {
           log('ERROR', t('lan.err.sinkFailed', { msg: err?.message || String(err) }));

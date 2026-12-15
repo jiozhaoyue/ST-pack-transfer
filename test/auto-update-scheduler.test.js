@@ -534,6 +534,54 @@ describe('自动更新调度器：生命周期', () => {
     await scheduler.tick();
     expect(seen).toEqual(['', '']);
   });
+
+  it('未传 policy 覆盖时保留用户 settings 里的策略项，不被默认值反向覆盖', () => {
+    const clock = makeClock();
+    const settings = {
+      extAutoToolsOn: true,
+      autoUpdateMinIntervalSec: 60,
+      autoUpdateDefaultIntervalSec: 120,
+      gitAutoUpdateRules: { demo: { mode: 'auto', intervalSec: 120 } },
+    };
+    const scheduler = makeScheduler({
+      settings,
+      clock,
+      fetchVersion: async () => ({ ok: true }),
+      policy: undefined,
+    });
+    scheduler.start();
+    const deltaMs = scheduler.getState().rules.demo.nextAt - clock.now;
+    expect(deltaMs).toBe(120 * 1000);
+  });
+
+  it('tick 运行中途调用 stop() 后立即停手，不再写回状态或拉取后续规则', async () => {
+    const clock = makeClock();
+    const called = [];
+    const settings = {
+      extAutoToolsOn: true,
+      gitAutoUpdateRules: {
+        first: { mode: 'auto', intervalSec: 5 },
+        second: { mode: 'auto', intervalSec: 5 },
+      },
+    };
+    let scheduler;
+    scheduler = makeScheduler({
+      settings,
+      clock,
+      policy: POLICY,
+      fetchVersion: async (req) => {
+        called.push(req.name);
+        scheduler.stop();
+        return { ok: true, notModified: true };
+      },
+    });
+    scheduler.start();
+    clock.now += 10_000;
+    await scheduler.tick();
+    expect(called).toEqual(['first']);
+    expect(scheduler.getState().rules.first.lastAt).toBe(0);
+    expect(scheduler.getState().rules.second.lastAt).toBe(0);
+  });
 });
 
 describe('自动更新调度器：纯函数', () => {

@@ -431,4 +431,14 @@ describe('pt-archive · 写端（B-3：补全 createPtNativeHubWriter）', () =>
   it('写端缺少 io 时明确抛错，不静默失败', async () => {
     await expect(writePtNativeArchive({ entries: [] })).rejects.toThrow(/io/);
   });
+
+  it('包内含非 PT 格式的 manifest.json 时按 missing-manifest 报错而不是 TypeError 崩溃', async () => {
+    const outPath = path.join(await tmpDir(), 'non-pt-manifest.zip');
+    const writer = await zipIo.createWriter(outPath);
+    await writer.add('manifest.json', enc('{"name":"unrelated-extension","version":"1.0.0"}'));
+    await writer.close();
+    await expect(
+      createPtNativeHubReader({ io: zipIo, sourcePath: outPath }),
+    ).rejects.toMatchObject({ name: 'PtArchiveError', code: 'missing-manifest' });
+  });
 });

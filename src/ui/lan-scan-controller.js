@@ -273,8 +273,10 @@ export function createLanScanController(options = {}) {
       return raw;
     }
     setHidden(els.root, false);
+    setHidden(els.video, true);
     setHidden(els.fallback, false);
     setHidden(els.pickBtn, false);
+    setHidden(els.error, false);
     if (raw) {
       setText(els.error, t('qr.scanOther'));
       setStatus(SCAN_STATES.FALLBACK, t('qr.scanOther'));
