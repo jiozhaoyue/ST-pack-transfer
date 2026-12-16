@@ -3,6 +3,6 @@
  * 生成依据：当前提交上的 git tag。
  * 正式版 = 版本号（1.0.1）；预览版 = 带预发布段（1.0.1-rc.1）；开发版 = 提交短 sha。
  */
-export const GENERATED_VERSION = "52048f6";
-export const GENERATED_COMMIT = "52048f6";
+export const GENERATED_VERSION = "c86bd88";
+export const GENERATED_COMMIT = "c86bd88";
 export const GENERATED_KIND = "dev";

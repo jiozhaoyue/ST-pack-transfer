@@ -256,24 +256,19 @@ export function fitImageSize(width, height, maxSide = IMAGE_MAX_SIDE) {
 export const FRAME_MAX_SIDE = 640;
 
 /**
- * 摄像头轨道长边硬上限：既防 4K/8K 流把移动端标签页撑爆，
- * 又不把竖屏 720×1280 / 1080×1920 误杀成 480×640 / 320×240 糊屏。
- */
-const MAX_STREAM_SIDE = 1920;
-
-/**
  * 摄像头请求约束。
  *
  * 竖屏手机（Android WebView / Camera2）上报的轨道维度可能是 720×1280 或 1080×1920；
- * 此前 `height: { max: 1080 }` 会直接拒掉竖屏 720p/1080p，导致浏览器回退到 480×640 甚至
- * 320×240 低分辨率糊屏。改为双轴 `max: MAX_STREAM_SIDE`（1920）：横竖屏 720p/1080p 均放行，
- * 4K/8K 仍被拦截；遇到只支持更高规格的机型由 `scan()` 的 OverconstrainedError 重试兜底。
+ * `ideal` 仅作为浏览器择优偏好，**不设 `max` 硬上限、不拦截 4K/8K**——硬上限既会误杀
+ * 竖屏流，也会剥夺高分辨率机型的选择权。真正的内存保护在绘制侧：无论轨道分辨率多大，
+ * 都统一缩放到 `FRAME_MAX_SIDE=640` 复用画布再解码。遇到不支持约束的机型由 `scan()`
+ * 的 OverconstrainedError 重试兜底。
  */
 const CAMERA_CONSTRAINTS = Object.freeze({
   facingMode: { ideal: 'environment' },
-  width: { ideal: 1280, max: MAX_STREAM_SIDE },
-  height: { ideal: 720, max: MAX_STREAM_SIDE },
-  frameRate: { ideal: 30, max: 30 },
+  width: { ideal: 1280 },
+  height: { ideal: 720 },
+  frameRate: { ideal: 30 },
 });
 
 /** 摄像头取流、预览播放与解码库加载的有界等待上限：权限弹窗/驱动卡死必须有界退出。 */
@@ -289,13 +284,10 @@ function stopStreamTracks(stream) {
 }
 
 /**
- * 轨道级分辨率与连续对焦调优（替代原先无条件破坏性降分辨率）：
- * 1. 先读 `track.getSettings()`：仅当实际流超过 `MAX_STREAM_SIDE`（如忽略约束仍返回 4K/8K）
- *    或帧率过高（>35fps）、或驱动未提供尺寸信息时，才发带 `ideal` 且保持横竖屏方向的降采样约束；
- *    已经是 720p/1080p 的正常流绝不触发二次协商，避免 Android WebView 掉分辨率或重置对焦。
- * 2. 检查 `track.getCapabilities()`：若支持连续自动对焦（`focusMode: 'continuous'`）且当前未开启，
- *    通过 `advanced` 约束启用连续对焦，避免多摄/Camera2 停在失焦态。
- * 3. 全程有界等待 + 响应取消，驱动不支持或超时时静默保留原流。
+ * 轨道级连续对焦调优：**不对分辨率/帧率做二次降采样约束**（不拦截 4K/8K，也不误伤
+ * 竖屏 720p/1080p 正常流）。仅检查 `track.getCapabilities()`：若支持连续自动对焦
+ * （`focusMode: 'continuous'`）且当前未开启，通过 `advanced` 约束启用连续对焦，
+ * 避免多摄/Camera2 停在失焦态；全程有界等待 + 响应取消，驱动不支持或超时静默保留原流。
  */
 async function tuneStreamTracks(stream, signal) {
   const track = stream?.getVideoTracks?.()?.[0] || null;
@@ -305,23 +297,6 @@ async function tuneStreamTracks(stream, signal) {
   try {
     if (typeof track.getSettings === 'function') settings = track.getSettings() || null;
   } catch { settings = null; }
-
-  const width = Number(settings?.width) || 0;
-  const height = Number(settings?.height) || 0;
-  const fps = Number(settings?.frameRate) || 0;
-  const hasDims = width > 0 && height > 0;
-  const exceedsSize = hasDims && Math.max(width, height) > MAX_STREAM_SIDE;
-  const exceedsFps = fps > 35;
-
-  if (!hasDims || exceedsSize || exceedsFps) {
-    const isPortrait = hasDims && height > width;
-    const resizeConstraints = isPortrait
-      ? { width: { ideal: 720, max: 1080 }, height: { ideal: 1280, max: MAX_STREAM_SIDE }, frameRate: { ideal: 30, max: 30 } }
-      : { width: { ideal: 1280, max: MAX_STREAM_SIDE }, height: { ideal: 720, max: hasDims ? 1080 : MAX_STREAM_SIDE }, frameRate: { ideal: 30, max: 30 } };
-    try {
-      await waitWithCancel(track.applyConstraints(resizeConstraints), { timeoutMs: CAMERA_PLAY_TIMEOUT_MS, signal });
-    } catch { /* 超时/取消/机型不支持：保持原流，画布侧继续降采样 */ }
-  }
 
   if (signal?.aborted) return;
 

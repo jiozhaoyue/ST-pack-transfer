@@ -9,8 +9,8 @@
  *
  *  1. 点击「扫码」后扫码层保持打开，状态进入 camera，<video> 有 live 轨道且 readyState>=2；
  *  2. pageerror 与 console.error 严格为 0；
- *  3. 注入 4032×3024 高分辨率假流（模拟不遵守 ideal/max 的手机后置摄像头）：
- *     打开后页面不崩溃，解码画布被锁到 FRAME_MAX_SIDE 以内，堆内存不膨胀；
+ *  3. 注入 4032×3024 高分辨率假流（模拟高分辨率手机后置摄像头）：
+ *     视频不被硬拦截（保持原始分辨率），页面不崩溃，解码画布被锁到 FRAME_MAX_SIDE 以内，堆内存不膨胀；
  *  4. 关闭扫码层后轨道全部 stopped / ended，srcObject 置空，遮罩隐藏；
  *  5. 权限拒绝（NotAllowedError）时落 fallback 且层不关闭，「拍照/选图」按钮可见。
  *
@@ -301,7 +301,7 @@ async function runHighResScenario(cdp, results) {
   await dismissOverlays(cdp);
   await openLanView(cdp);
 
-  /* 注入 4032×3024 canvas 假流：模拟不遵守 ideal/max 的手机后置摄像头。 */
+  /* 注入 4032×3024 canvas 假流：模拟高分辨率手机后置摄像头（不硬拦截原始分辨率）。 */
   await cdp.eval(`(() => {
     const c = document.createElement('canvas');
     c.width = 4032;
@@ -326,9 +326,8 @@ async function runHighResScenario(cdp, results) {
   check(results, '4032×3024 假流: 扫码层保持打开且进入 camera',
     opened.boxHidden === false && opened.statusState === 'camera',
     JSON.stringify({ statusState: opened.statusState, hidden: opened.boxHidden }));
-  check(results, '4032×3024 假流: 视频尺寸被轨道级约束压到 1920×1080 以内',
-    opened.videoWidth > 0 && opened.videoHeight > 0
-      && opened.videoWidth <= 1920 && opened.videoHeight <= 1080,
+  check(results, '4032×3024 假流: 视频不被硬拦截（保持原始分辨率）',
+    opened.videoWidth >= 4032 && opened.videoHeight >= 3024,
     `${opened.videoWidth}x${opened.videoHeight}`);
   check(results, '4032×3024 假流: 解码画布被限制在 640 边长内',
     opened.canvasWidth > 0 && opened.canvasHeight > 0

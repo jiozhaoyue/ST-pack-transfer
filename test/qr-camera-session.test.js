@@ -210,8 +210,11 @@ describe('高分辨率流降采样与命中闭环', () => {
     expect(canvas.__ctx.drawImage).toHaveBeenCalledWith(video, 0, 80, 640, 480);
     expect(canvas.__ctx.getImageData).toHaveBeenCalledWith(0, 0, 640, 640);
 
-    /* 轨道级降分辨率约束已尝试 + 流已释放。 */
-    expect(track.applyConstraints).toHaveBeenCalled();
+    /* 不拦截 4K/8K：不得对轨道发降分辨率约束；流已释放。 */
+    expect(track.applyConstraints).not.toHaveBeenCalled();
+    const sent = globalThis.navigator.mediaDevices.getUserMedia.mock.calls[0][0];
+    expect(sent.video.width).toEqual({ ideal: 1280 });
+    expect(sent.video.height).toEqual({ ideal: 720 });
     expect(track.stop).toHaveBeenCalled();
     expect(video.srcObject).toBeNull();
     expect(video.pause).toHaveBeenCalled();
@@ -238,8 +241,10 @@ describe('高分辨率流降采样与命中闭环', () => {
     await flush(2);
   });
 
-  it('applyConstraints 拒绝时静默继续，仍能正常解码', async () => {
+  it('连续对焦 applyConstraints 拒绝时静默继续，仍能正常解码', async () => {
     const { stream, track } = makeStream();
+    track.getSettings = vi.fn(() => ({ focusMode: 'manual' }));
+    track.getCapabilities = vi.fn(() => ({ focusMode: ['manual', 'continuous'] }));
     track.applyConstraints = vi.fn(async () => { throw new Error('not supported'); });
     globalThis.navigator.mediaDevices.getUserMedia = vi.fn(async () => stream);
     const video = makeVideo();
@@ -251,6 +256,9 @@ describe('高分辨率流降采样与命中闭环', () => {
     await flush(8);
     expect(onError).not.toHaveBeenCalled();
     expect(onResult).toHaveBeenCalledTimes(1);
+    expect(track.applyConstraints).toHaveBeenCalledWith({
+      advanced: [{ focusMode: 'continuous' }],
+    });
     expect(track.stop).toHaveBeenCalled();
   });
 
@@ -354,14 +362,14 @@ describe('Android / WebView 原生 BarcodeDetector 闪退防护（2026-12-15 com
     await flush(6);
 
     expect(onResult).toHaveBeenCalledTimes(1);
-    /* 1080×1920 未超 1920 长边：不得发降分辨率约束，只发 continuous 自动对焦约束。 */
+    /* 1080×1920 正常流：不得发分辨率约束，只发 continuous 自动对焦约束。 */
     expect(track.applyConstraints).toHaveBeenCalledTimes(1);
     expect(track.applyConstraints).toHaveBeenCalledWith({
       advanced: [{ focusMode: 'continuous' }],
     });
   });
 
-  it('竖屏 4K (2160×3840) 超限轨道降采样时保留竖屏方向与 ideal（禁止 height.max:1080 误杀）', async () => {
+  it('竖屏 4K (2160×3840) 轨道不被硬拦截/降采样：约束无 max，不调用 applyConstraints', async () => {
     const { stream, track } = makeStream();
     track.getSettings = vi.fn(() => ({ width: 2160, height: 3840, frameRate: 30 }));
     globalThis.navigator.mediaDevices.getUserMedia = vi.fn(async () => stream);
@@ -373,10 +381,11 @@ describe('Android / WebView 原生 BarcodeDetector 闪退防护（2026-12-15 com
     await flush(6);
 
     expect(onResult).toHaveBeenCalledTimes(1);
-    expect(track.applyConstraints).toHaveBeenCalledWith({
-      width: { ideal: 720, max: 1080 },
-      height: { ideal: 1280, max: 1920 },
-      frameRate: { ideal: 30, max: 30 },
-    });
+    const constraints = globalThis.navigator.mediaDevices.getUserMedia.mock.calls[0][0].video;
+    expect(constraints.width).toEqual({ ideal: 1280 });
+    expect(constraints.height).toEqual({ ideal: 720 });
+    expect(constraints.frameRate).toEqual({ ideal: 30 });
+    expect(track.applyConstraints).not.toHaveBeenCalled();
+    expect(track.stop).toHaveBeenCalled();
   });
 });
