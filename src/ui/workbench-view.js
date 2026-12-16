@@ -9,7 +9,8 @@
  *   · 动作：`actions.*`（拉取 / 生成 / 恢复 / 复制 / 删除 / 下载 / 设置 / 关闭）
  */
 
-import { chartTreeFor, deriveExportOptions, deriveCategorySelection, annotateChatLinks, counterpartsOf, CHART_GROUPS, SPLIT_MIN, SPLIT_MAX, fmtMB } from '../core/chart-model.js';
+import { chartTreeFor, deriveExportOptions, deriveCategorySelection, annotateChatLinks, counterpartsOf, findNode, walk, buildVolumeTree, CHART_GROUPS, SPLIT_MIN, SPLIT_MAX, fmtMB } from '../core/chart-model.js';
+import { decodeUtf8 } from '../core/codec-utils.js';
 import { demoTree, demoUnknownTree } from '../core/demo-tree.js';
 import {
   applyExtensionPackModes,
@@ -96,7 +97,7 @@ import { loadChartPrefs, saveChartPrefs, normalizeChartPrefs } from './chart-pre
 /* 占位/演示扩展清单从数据文件读取（禁止在 JS 里硬编码仓库清单）。 */
 /* 演示数据必须是纯 ESM（浏览器直装不能 import JSON，见 src/data/demo-extensions.js 头注释）。 */
 import demoExtensionsData from '../data/demo-extensions.js';
-import { TARGET_PLATFORMS } from '../data/target-platforms.js';
+import { TARGET_PLATFORMS, isKnownTargetHost } from '../data/target-platforms.js';
 import { TARGET_AUTO, resolveAutoTarget, targetHostOf, targetNameOfHost } from '../core/naming.js';
 import { TARGET_UI, brandTokensOf } from '../data/target-ui.js';
 import { applyUiTokens } from '../data/ui-tokens.js';
@@ -105,9 +106,9 @@ import { applyUiTokens } from '../data/ui-tokens.js';
 let chartTightRO = null, chartTightMO = null, switchDensityRO = null;
 /* 教程浮层的三处重排触发（scroll 捕获 / window resize / 容器 RO）：
    此前用匿名字面量注册且从不注销，视图重建一次就多挂三条，属真实泄漏。 */
-let tutorialRO = null, tutorialOnScroll = null, tutorialOnResize = null;
-/* `bind()` 内的 window resize 与 `#app` 容器 RO：同样必须幂等，否则每次重建多挂一条。 */
-let bindOnResize = null, bindAppRO = null, bindOnKeydown = null;
+let tutorialRO = null, tutorialOnScroll = null, tutorialOnResize = null, tutorialOnKeydown = null, tutorialFitRaf = 0;
+/* `bind()` 内的 window resize、document 委托与 `#app` 容器 RO：同样必须幂等，否则每次重建多挂一条。 */
+let bindOnResize = null, bindResizeRaf = 0, bindAppRO = null, bindOnKeydown = null, bindDetailsClick = null, bindTargetPopClick = null;
 /* 视图闭包内的清理函数登记：stopLanScan/lanScanCtl 都在 createWorkbenchView 闭包内，
    模块级 destroyViewObservers 访问不到；创建时把扫码清理函数 push 进来，销毁时统一执行。 */
 const viewDisposers = [];
@@ -127,13 +128,33 @@ export function destroyViewObservers(){
     window.removeEventListener('resize', tutorialOnResize);
     tutorialOnResize = null;
   }
+  if(tutorialFitRaf && typeof cancelAnimationFrame === 'function'){
+    cancelAnimationFrame(tutorialFitRaf);
+    tutorialFitRaf = 0;
+  }
+  if(tutorialOnKeydown && typeof document !== 'undefined'){
+    document.removeEventListener('keydown', tutorialOnKeydown);
+    tutorialOnKeydown = null;
+  }
   if(bindOnResize && typeof window !== 'undefined'){
     window.removeEventListener('resize', bindOnResize);
     bindOnResize = null;
   }
+  if(bindResizeRaf && typeof cancelAnimationFrame === 'function'){
+    cancelAnimationFrame(bindResizeRaf);
+    bindResizeRaf = 0;
+  }
   if(bindOnKeydown && typeof window !== 'undefined'){
     window.removeEventListener('keydown', bindOnKeydown);
     bindOnKeydown = null;
+  }
+  if(bindDetailsClick && typeof document !== 'undefined'){
+    document.removeEventListener('click', bindDetailsClick);
+    bindDetailsClick = null;
+  }
+  if(bindTargetPopClick && typeof document !== 'undefined'){
+    document.removeEventListener('click', bindTargetPopClick);
+    bindTargetPopClick = null;
   }
   if(bindAppRO){ bindAppRO.disconnect(); bindAppRO = null; }
   while(viewDisposers.length){
@@ -733,14 +754,6 @@ function hideRichToast(){
   el.removeAttribute('aria-live');
   el.removeAttribute('data-level');
 }
-function findNode(nodes,id){
-  for(const n of nodes){
-    if(n.id===id) return n;
-    const hit=findNode(n.children||[],id); if(hit) return hit;
-  }
-  return null;
-}
-function walk(nodes,fn){ for(const n of nodes){ fn(n); walk(n.children||[],fn); } }
 /* 勾选与展开状态按「来源作用域」记忆：宿主一个作用域，每个包一个作用域。
    多张图表（多包 / 多卷）各自带自己的 scope，互不串。 */
 function treeKey(scope,id){ return scope+'::'+id; }
@@ -1152,7 +1165,7 @@ function sourcePackageHost(){
   const id=[...state.activePkgs][0];
   const pkg=(state.packages||[]).find((p)=>p && p.id===id);
   const host=String(pkg?.host||'');
-  return ['st','luker','tt','pt'].includes(host) ? host : '';
+  return isKnownTargetHost(host) ? host : '';
 }
 /**
  * 「跟随来源」解析出的目标平台名：**源包优先，无源包回落宿主**。
@@ -1382,30 +1395,6 @@ function splitChunks(nodes,limit,path){
     }
   }
   return out;
-}
-/* 把某一卷的碎片重建成一棵完整的树（祖先按需补出来，体积按卷内实际重算）。 */
-function buildVolumeTree(chunks){
-  const roots=[], idx=new Map();
-  for(const c of chunks){
-    let container=roots, keyPath='';
-    for(const anc of c.path){
-      keyPath+='/'+anc.id;
-      let hit=idx.get(keyPath);
-      if(!hit){ hit={...anc, children:[], mb:0}; idx.set(keyPath,hit); container.push(hit); }
-      container=hit.children;
-    }
-    container.push({...c.node, children:(c.node.children||[]).map(x=>({...x, children:[]}))});
-  }
-  const recompute=arr=>{
-    for(const n of arr){
-      if(n.children && n.children.length){
-        recompute(n.children);
-        n.mb=n.children.reduce((a,c)=>a+c.mb,0);
-      }
-    }
-  };
-  recompute(roots);
-  return roots;
 }
 function volumesOf(pkg,nodes){
   return volumesFor(Number(pkg.mb)||0,nodes);
@@ -7186,7 +7175,7 @@ async function cloudRefresh() {
       const base = item.key.slice(0, -'.manifest.json'.length);
       const man = await target.get(item.key);
       const parsed = man.ok && man.bytes
-        ? parseManifest(new TextDecoder().decode(man.bytes))
+        ? parseManifest(decodeUtf8(man.bytes))
         : null;
       // 临时清单（中断在半路）不算一个可下载的包。
       if (parsed?.provisional) continue;
@@ -7449,7 +7438,7 @@ async function cloudDelete(key) {
   renderCloud();
   const manifestResult = await target.get(manifestKey(key));
   const manifest = manifestResult.ok && manifestResult.bytes
-    ? parseManifest(new TextDecoder().decode(manifestResult.bytes))
+    ? parseManifest(decodeUtf8(manifestResult.bytes))
     : null;
   if (manifest) {
     for (const chunk of manifest.chunks) {
@@ -8746,7 +8735,8 @@ function bind(){
   document.getElementById('btn-close')?.addEventListener('click',()=>{ finishLanScan(); actions.close?.(); });
   /* 2026-11-16 用户裁定：所有 details 折叠卡**收合必须有动画**——
      全局委托：点 summary 收起时先播 discloseClose，动画结束再摘 open（打开路径走 CSS discloseOpen）。 */
-  document.addEventListener('click',(e)=>{
+  if(bindDetailsClick) document.removeEventListener('click',bindDetailsClick);
+  bindDetailsClick=(e)=>{
     const summary=e.target.closest('details > summary');
     if(!summary) return;
     const d=summary.parentElement;
@@ -8760,7 +8750,8 @@ function bind(){
     };
     [...d.children].forEach(el=>{ if(el!==summary) el.classList.add('is-closing-anim'); });
     setTimeout(finish,170);
-  });
+  };
+  document.addEventListener('click',bindDetailsClick);
 
   // 视图切换：桌面 4 个（图表 / 迁移 / 扩展管理 / 数据包折叠开关）；手机 4 个（图表 / 迁移 / 扩展管理 / 数据包下拉）。
   // 按钮分散在三个面板头里，事件委托挂在共同祖先上。
@@ -8875,7 +8866,12 @@ function bind(){
   /* 幂等：`bind()` 会在视图重建时重复调用，匿名监听会一路累积。
      先解绑上一轮的同名句柄（可能为 null，removeEventListener 对 null 安全跳过）。 */
   if(bindOnResize) window.removeEventListener('resize',bindOnResize);
-  bindOnResize=()=>{ syncView(); syncMainView(); scheduleSwitchDensity(); };
+  if(bindResizeRaf && typeof cancelAnimationFrame==='function'){ cancelAnimationFrame(bindResizeRaf); bindResizeRaf=0; }
+  bindOnResize=()=>{
+    if(typeof requestAnimationFrame!=='function'){ syncView(); syncMainView(); scheduleSwitchDensity(); return; }
+    if(bindResizeRaf) return;
+    bindResizeRaf=requestAnimationFrame(()=>{ bindResizeRaf=0; syncView(); syncMainView(); scheduleSwitchDensity(); });
+  };
   window.addEventListener('resize',bindOnResize);
   /* 容器宽度变化同样要重判（插件模态拉宽/拉窄时 window 尺寸不变）。
      rAF 合帧：拖拽模态边缘会连续触发，逐次重排会卡。 */
@@ -9154,9 +9150,11 @@ function bind(){
     log('INFO',t('toast.targetChanged',{target:state.target}));
     actions.onTargetChange?.(state.target);
   });
-  document.addEventListener('click',e=>{
+  if(bindTargetPopClick) document.removeEventListener('click',bindTargetPopClick);
+  bindTargetPopClick=(e)=>{
     if(!targetPop.hidden && !e.target.closest('#target-select')) closeTargetPop();
-  });
+  };
+  document.addEventListener('click',bindTargetPopClick);
   document.getElementById('delta-toggle').addEventListener('click',e=>{
     const b=e.target.closest('button[data-delta]'); if(!b) return;
     document.querySelectorAll('#delta-toggle button').forEach(x=>x.classList.toggle('active',x===b));
@@ -9735,13 +9733,15 @@ function bind(){
   document.getElementById('tutorial-adv').addEventListener('click',()=>{
     state.tutorialGoal=null; state.tutorialStep=0; renderTutorial();
   });
-  document.addEventListener('keydown',(e)=>{ if(e.key!=='Escape') return;
+  if(tutorialOnKeydown) document.removeEventListener('keydown',tutorialOnKeydown);
+  tutorialOnKeydown=(e)=>{ if(e.key!=='Escape') return;
     if(confirmDialogEl()?.open) return; // 原生 dialog 自行处理 Esc
     if(state.volMaxKey){ state.volPath[state.volMaxKey]=[]; state.volMaxKey=null; renderChart(); return; }
     if(state.storageInspector.open){ closeStorageInspector(); return; }
     if(state.pane!=='workbench'){ backToWorkbench(); return; }
     hideTutorialOverlay();
-  });
+  };
+  document.addEventListener('keydown',tutorialOnKeydown);
   let tutorialRaf=0;
   const scheduleTutorial=()=>{
     if(!state.tutorialOpen || tutorialRaf) return;
@@ -9750,10 +9750,16 @@ function bind(){
   /* 幂等守卫：重复调用 initTutorial 时先解绑旧的，避免 scroll/resize/RO 一路累积。 */
   if(tutorialOnScroll){ document.removeEventListener('scroll',tutorialOnScroll,true); tutorialOnScroll=null; }
   if(tutorialOnResize){ window.removeEventListener('resize',tutorialOnResize); tutorialOnResize=null; }
+  if(tutorialFitRaf && typeof cancelAnimationFrame==='function'){ cancelAnimationFrame(tutorialFitRaf); tutorialFitRaf=0; }
   if(tutorialRO){ tutorialRO.disconnect(); tutorialRO=null; }
   tutorialOnScroll=scheduleTutorial;
-  document.addEventListener('scroll',tutorialOnScroll,true);
-  tutorialOnResize=()=>{ scheduleTutorial(); fitPackageNames(); };
+  document.addEventListener('scroll',tutorialOnScroll,{ capture:true, passive:true });
+  tutorialOnResize=()=>{
+    scheduleTutorial();
+    if(typeof requestAnimationFrame!=='function'){ fitPackageNames(); return; }
+    if(tutorialFitRaf) return;
+    tutorialFitRaf=requestAnimationFrame(()=>{ tutorialFitRaf=0; fitPackageNames(); });
+  };
   window.addEventListener('resize',tutorialOnResize);
   if(typeof ResizeObserver!=='undefined'){
     tutorialRO=new ResizeObserver(scheduleTutorial);

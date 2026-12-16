@@ -110,8 +110,11 @@ function waitFor(ms, signal) {
   });
 }
 
+const TEXT_ENCODER = new TextEncoder();
+const TEXT_DECODER = new TextDecoder();
+
 function jsonBytes(value) {
-  return new TextEncoder().encode(JSON.stringify(value));
+  return TEXT_ENCODER.encode(JSON.stringify(value));
 }
 
 /**
@@ -285,7 +288,7 @@ export function createTransferRunner({
     const result = await withRetry(() => target.get(manifestKey(name), withRunSignal({})), retries, retryOptions());
     if (!result?.ok || !result.bytes) return null;
     try {
-      return parseManifestWithShas(new TextDecoder().decode(result.bytes));
+      return parseManifestWithShas(TEXT_DECODER.decode(result.bytes));
     } catch {
       return null;
     }
@@ -720,7 +723,7 @@ export function createTransferRunner({
 
     const manifestResult = await target.get(manifestKey(name), withRunSignal({}));
     const manifest = manifestResult?.ok && manifestResult.bytes
-      ? parseManifestWithShas(new TextDecoder().decode(manifestResult.bytes))
+      ? parseManifestWithShas(TEXT_DECODER.decode(manifestResult.bytes))
       : null;
 
     if (manifest) {

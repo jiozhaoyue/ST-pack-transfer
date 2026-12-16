@@ -12,6 +12,8 @@
  *   清单（manifest）存 KV，读时按块重组，避免单请求超限与 base64 内存峰值。
  */
 
+import { encodeUtf8 } from '../core/codec-utils.js';
+
 const CHUNK_SIZE = 4 * 1024 * 1024; // 4MB/块
 const KV_MANIFEST_PREFIX = 'blob-manifest:';
 const KV_CHECKPOINT_PREFIX = 'task-checkpoint:';
@@ -133,7 +135,7 @@ const KV_VALUE_LIMIT = 128 * 1024;
  * @returns {number} UTF-8 字节数
  */
 function utf8ByteLength(str) {
-  return new TextEncoder().encode(str).length;
+  return encodeUtf8(str).length;
 }
 
 async function kvSet(client, key, value) {

@@ -33,10 +33,12 @@ function makeCanvas() {
   const canvas = makeElement('canvas');
   const ctx = {
     drawImage: vi.fn(),
+    clearRect: vi.fn(),
     createImageData: (w, h) => ({ width: w, height: h, data: new Uint8ClampedArray(w * h * 4) }),
-    getImageData: (x, y, w, h) => ({ width: w, height: h, data: new Uint8ClampedArray(w * h * 4) }),
+    getImageData: vi.fn((x, y, w, h) => ({ width: w, height: h, data: new Uint8ClampedArray(w * h * 4) })),
   };
   canvas.getContext = vi.fn(() => ctx);
+  canvas.__ctx = ctx;
   return canvas;
 }
 
@@ -201,10 +203,12 @@ describe('高分辨率流降采样与命中闭环', () => {
     expect(onResult).toHaveBeenCalledTimes(1);
     expect(onResult).toHaveBeenCalledWith(CODE);
 
-    /* canvas 尺寸被锁到 640 边长以内；4032×3024 -> 640×480。 */
+    /* 纯 jsQR 模式画布统一锁在 640×640；4032×3024 全画幅等比缩放到 640×480 居中留黑边。 */
     expect(Math.max(canvas.width, canvas.height)).toBeLessThanOrEqual(FRAME_MAX_SIDE);
     expect(canvas.width).toBe(640);
-    expect(canvas.height).toBe(480);
+    expect(canvas.height).toBe(640);
+    expect(canvas.__ctx.drawImage).toHaveBeenCalledWith(video, 0, 80, 640, 480);
+    expect(canvas.__ctx.getImageData).toHaveBeenCalledWith(0, 0, 640, 640);
 
     /* 轨道级降分辨率约束已尝试 + 流已释放。 */
     expect(track.applyConstraints).toHaveBeenCalled();
@@ -308,5 +312,71 @@ describe('Android / WebView 原生 BarcodeDetector 闪退防护（2026-12-15 com
       if (origBD === undefined) delete globalThis.window.BarcodeDetector;
       else globalThis.window.BarcodeDetector = origBD;
     }
+  });
+
+  it('纯 jsQR 偶帧全画幅 + 奇帧中心 1:1 裁切共用 640×640 画布，不逐帧重建尺寸', async () => {
+    const { stream } = makeStream();
+    let calls = 0;
+    globalThis.window.jsQR = vi.fn(() => {
+      calls += 1;
+      return calls >= 2 ? { data: CODE } : null;
+    });
+    globalThis.navigator.mediaDevices.getUserMedia = vi.fn(async () => stream);
+    const video = makeVideo({ videoWidth: 1080, videoHeight: 1920 });
+    const canvas = makeCanvas();
+    const onResult = vi.fn();
+
+    const stopper = await scan({ video, canvas, onResult });
+    await new Promise((resolve) => setTimeout(resolve, 110));
+    await flush(6);
+
+    expect(onResult).toHaveBeenCalledTimes(1);
+    expect(canvas.width).toBe(640);
+    expect(canvas.height).toBe(640);
+    /* 偶帧：1080×1920 等比缩到 360×640 居中（dx=140）。 */
+    expect(canvas.__ctx.drawImage).toHaveBeenCalledWith(video, 140, 0, 360, 640);
+    /* 奇帧：中心 1:1 裁切（sx=220, sy=640）铺满 640×640 画布。 */
+    expect(canvas.__ctx.drawImage).toHaveBeenCalledWith(video, 220, 640, 640, 640, 0, 0, 640, 640);
+    expect(canvas.__ctx.getImageData).toHaveBeenCalledWith(0, 0, 640, 640);
+    expect(typeof stopper).toBe('function');
+  });
+
+  it('竖屏 1080×1920 正常轨道不被二次降分辨率协商破坏，并按能力开启连续自动对焦', async () => {
+    const { stream, track } = makeStream();
+    track.getSettings = vi.fn(() => ({ width: 1080, height: 1920, frameRate: 30, focusMode: 'manual' }));
+    track.getCapabilities = vi.fn(() => ({ focusMode: ['manual', 'single-shot', 'continuous'] }));
+    globalThis.navigator.mediaDevices.getUserMedia = vi.fn(async () => stream);
+    const video = makeVideo({ videoWidth: 1080, videoHeight: 1920 });
+    const canvas = makeCanvas();
+    const onResult = vi.fn();
+
+    await scan({ video, canvas, onResult });
+    await flush(6);
+
+    expect(onResult).toHaveBeenCalledTimes(1);
+    /* 1080×1920 未超 1920 长边：不得发降分辨率约束，只发 continuous 自动对焦约束。 */
+    expect(track.applyConstraints).toHaveBeenCalledTimes(1);
+    expect(track.applyConstraints).toHaveBeenCalledWith({
+      advanced: [{ focusMode: 'continuous' }],
+    });
+  });
+
+  it('竖屏 4K (2160×3840) 超限轨道降采样时保留竖屏方向与 ideal（禁止 height.max:1080 误杀）', async () => {
+    const { stream, track } = makeStream();
+    track.getSettings = vi.fn(() => ({ width: 2160, height: 3840, frameRate: 30 }));
+    globalThis.navigator.mediaDevices.getUserMedia = vi.fn(async () => stream);
+    const video = makeVideo({ videoWidth: 1080, videoHeight: 1920 });
+    const canvas = makeCanvas();
+    const onResult = vi.fn();
+
+    await scan({ video, canvas, onResult });
+    await flush(6);
+
+    expect(onResult).toHaveBeenCalledTimes(1);
+    expect(track.applyConstraints).toHaveBeenCalledWith({
+      width: { ideal: 720, max: 1080 },
+      height: { ideal: 1280, max: 1920 },
+      frameRate: { ideal: 30, max: 30 },
+    });
   });
 });

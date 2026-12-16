@@ -14,6 +14,10 @@
 
 import { applyProxy } from './net-proxy.js';
 import { sanitizeRelativePath } from './path-safety.js';
+import { decodeUtf8, encodeUtf8 } from './codec-utils.js';
+import { decodeXmlEntities, pickXmlTag as pickXmlTagShared } from './xml-utils.js';
+
+export { decodeXmlEntities };
 
 const PROPFIND_BODY = '<?xml version="1.0" encoding="utf-8"?>'
   + '<d:propfind xmlns:d="DAV:"><d:prop>'
@@ -78,39 +82,8 @@ export function parseOptionsAllow(header) {
   );
 }
 
-/**
- * XML 实体反转义。
- *
- * 为什么必须在 `pickTag` 里做：PROPFIND 返回的 `<d:href>` 是**已 XML 转义**的，
- * 文件名里的 `&` 是 `&amp;`、`'` 是 `&apos;`。此前只做 `decodeURIComponent`，
- * 于是含 `&` 的条目名被当成 `A%20&amp;%20B.zip` 这样的字符串：
- * 列表展示错、按名回取（restore）404 —— 而且只在少数文件名上翻车，极难复现。
- */
-export function decodeXmlEntities(text) {
-  return String(text ?? '')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&apos;/g, "'")
-    .replace(/&#(\d+);/g, (whole, code) => {
-      const n = Number(code);
-      return Number.isFinite(n) && n >= 0 && n <= 0x10ffff ? String.fromCodePoint(n) : whole;
-    })
-    .replace(/&#x([0-9a-fA-F]+);/g, (whole, code) => {
-      const n = parseInt(code, 16);
-      return Number.isFinite(n) && n >= 0 && n <= 0x10ffff ? String.fromCodePoint(n) : whole;
-    })
-    // `&amp;` 必须**最后**解：先解会把 `&amp;lt;` 变成 `<`（双重解码，注入语义）。
-    .replace(/&amp;/g, '&');
-}
-
 function pickTag(block, tag) {
-  const re = new RegExp(
-    `<(?:[\\w-]+:)?${tag}\\b[^>]*>([\\s\\S]*?)</(?:[\\w-]+:)?${tag}>`,
-    'i',
-  );
-  const match = re.exec(String(block || ''));
-  return match ? decodeXmlEntities(match[1].trim()) : '';
+  return pickXmlTagShared(block, tag, { namespaced: true });
 }
 
 function safeDecode(value) {
@@ -490,13 +463,13 @@ export function createWebdavClient({
 
       const name = `${testDir}/.probe-${Date.now().toString(36)}.txt`;
       const content = `webdav-probe-${Math.random().toString(36).slice(2)}`;
-      const bytes = new TextEncoder().encode(content);
+      const bytes = encodeUtf8(content);
       const put = await this.putObject(name, bytes, { contentType: 'text/plain; charset=utf-8' });
       const rowPut = push('PUT', put, `${bytes.length} B`);
       if (!put.ok) return stop(rowPut);
 
       const got = await this.getObject(name);
-      const gotText = got.ok ? new TextDecoder().decode(got.bytes) : '';
+      const gotText = got.ok ? decodeUtf8(got.bytes) : '';
       const same = got.ok && gotText === content;
       const rowGet = push('GET', { ok: same, status: got.status, code: got.code }, same ? '内容一致' : `内容不一致（${got.bytes?.length || 0} B）`);
       if (!rowGet.ok) {

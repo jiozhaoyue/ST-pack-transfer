@@ -1,6 +1,7 @@
 import * as zip from '../vendor/zip.js';
 import { zipIo } from './zip-io.js';
 import { logger } from './logger.js';
+import { encodeUtf8 } from './codec-utils.js';
 
 /**
  * 源包增强（纯 IO）—— 把一个 zip 的条目**惰性直通**复制到新包，并追加若干内存条目。
@@ -49,7 +50,7 @@ function normalizeEntries(entries) {
     if (seen.has(name)) continue; // 包内重名：只留第一条（与 zip-io 的 written 集合同语义）
     const data = raw.data;
     if (typeof data === 'string') {
-      out.push({ name, data: new TextEncoder().encode(data) });
+      out.push({ name, data: encodeUtf8(data) });
     } else if (data instanceof Uint8Array) {
       out.push({ name, data });
     } else if (data instanceof ArrayBuffer) {

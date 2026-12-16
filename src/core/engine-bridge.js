@@ -42,6 +42,7 @@ import {
 import { readSqlite, createSqliteWriter } from './engine-adapters/sqlite.js';
 import { detectSourceEngine } from './engine-registry.js';
 import { loadSqlJs } from './sqlite-init.js';
+import { decodeUtf8 } from './codec-utils.js';
 
 const encoder = new TextEncoder();
 
@@ -79,13 +80,13 @@ async function scanSource(io, sourcePath) {
       const base = String(entry.fileName).split('/').pop();
       if (base === ENGINE_META_ENTRY) {
         try {
-          meta = parseEngineMeta(new TextDecoder().decode(await entry.read()));
+          meta = parseEngineMeta(decodeUtf8(await entry.read()));
         } catch {
           meta = null;
         }
       } else if (entry.fileName === 'manifest.json') {
         try {
-          manifest = JSON.parse(new TextDecoder().decode(await entry.read()));
+          manifest = JSON.parse(decodeUtf8(await entry.read()));
         } catch {
           manifest = null;
         }
@@ -217,7 +218,7 @@ async function emitConversion({
           entry.skip?.();
           continue;
         }
-        const text = new TextDecoder().decode(await entry.read());
+        const text = decodeUtf8(await entry.read());
         const mapped = fsEntryToRow(rel, text, {
           handle,
           updatedAt: entry.lastModified ? new Date(entry.lastModified).getTime() : 0,

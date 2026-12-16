@@ -12,6 +12,7 @@
  * - 列表**被真截断**（`truncated === true`）⇒ **整次阻断修剪**并如实报错（见下）。
  */
 import { chunkKey, manifestKey, parseManifest } from './transfer-plan.js';
+import { decodeUtf8 } from './codec-utils.js';
 
 export const FULL_KEEP_DEFAULT = 10;
 
@@ -53,8 +54,8 @@ export async function pruneFullSnapshots({ target, prefix = '', keep = FULL_KEEP
     if (!/\.manifest\.json$/i.test(item.key)) continue;
     const base = item.key.slice(0, -'.manifest.json'.length);
     const man = await target.get(item.key);
-    const parsed = man?.ok && man.bytes ? parseManifest(new TextDecoder().decode(man.bytes)) : null;
-    map.set(base, { key: base, createdAt: parsed?.createdAt || item.lastModified || '' });
+    const parsed = man?.ok && man.bytes ? parseManifest(decodeUtf8(man.bytes)) : null;
+    map.set(base, { key: base, createdAt: parsed?.createdAt || item.lastModified || '', parsed });
   }
 
   const sorted = [...map.values()].sort(
@@ -62,8 +63,7 @@ export async function pruneFullSnapshots({ target, prefix = '', keep = FULL_KEEP
   );
   const removed = [];
   for (const item of sorted.slice(limit)) {
-    const man = await target.get(manifestKey(item.key));
-    const parsed = man?.ok && man.bytes ? parseManifest(new TextDecoder().decode(man.bytes)) : null;
+    const parsed = item.parsed;
     if (parsed) {
       for (const chunk of parsed.chunks) await target.remove(chunkKey(item.key, chunk.index));
     }

@@ -330,7 +330,7 @@ wrapWithTutorialGuard(real, { t, notify, labelOf, isReadOnly })
   - 面板头左侧使用「[图标] 数据包 | Git」切页分段，删除重复的纯文字大标题；右侧紧跟「导入 N | 导出 N」，两层并一层消除空白死带；
   - 彻底删除 `勾选操作·外框显示` 占位横栏；全选、反选、清空等批量控件纯粹用于控制卡片复选框；
   - 彻底废除分页栏，所有卡片平铺滑动到底；重设列表时保留容器 `scrollTop`，点击卡片绝不强制回顶。
-- **扫码硬件流即时释放与防崩溃**：扫码窗口关闭或中途取消时立即物理终止所有 MediaStream tracks 并解绑 video.srcObject，支持 AbortSignal、遮罩背景点击与 ESC 按键退出，严格保证仅在扫码时启动摄像头；取流与 `video.play()` 均有有界等待（超时落 `fallback` 并释放轨道），超时/取消后迟到的 `getUserMedia` 流也会被回收；高分辨率流先经轨道级 `applyConstraints` 降档，再统一绘制到 `FRAME_MAX_SIDE=640` 复用的单块画布供原生检测与 jsQR 共用，避免移动端整帧位图分配导致的浏览器闪退；命中结算幂等（`onDetect` 与 `onResult` 双触发只回调一次）。实机守卫：`node tooling/scan-camera-cdp-check.cjs`（无头 Chromium 假摄像头，覆盖桌面/手机/4K 假流/权限拒绝）。
+- **扫码硬件流即时释放与防崩溃**：扫码窗口关闭或中途取消时立即物理终止所有 MediaStream tracks 并解绑 video.srcObject，支持 AbortSignal、遮罩背景点击与 ESC 按键退出，严格保证仅在扫码时启动摄像头；取流与 `video.play()` 均有有界等待（超时落 `fallback` 并释放轨道），超时/取消后迟到的 `getUserMedia` 流也会被回收；摄像头约束双轴 `max=1920`（放行竖屏 720p/1080p、拦 4K/8K），挂流后仅在真实超限（长边 >1920 或 >35fps）时发保持横竖屏方向的 `applyConstraints` 并启用能力支持的 `continuous` 连续自动对焦，正常流不二次协商；绘制统一复用 `FRAME_MAX_SIDE=640` 画布，纯 jsQR 模式固定 640×640（偶帧全画幅居中留黑边、奇帧中心 1:1 裁切，不逐帧重建画布），原生检测模式等比 fit，避免移动端整帧位图分配导致的浏览器闪退；命中结算幂等（`onDetect` 与 `onResult` 双触发只回调一次）。实机守卫：`node tooling/scan-camera-cdp-check.cjs`（无头 Chromium 假摄像头，覆盖桌面/手机/4K 假流/权限拒绝）。
 - **文案与出口规范**：绝对禁止裸字段拼接（如 `zones.allPrefix`）；云端仓库顶部统一采用纯文字指引，移除直接跳转设置按钮。
 - **弹窗与报告界面自适应重构规范（用户明令）**：
   - 打包扩展弹窗：彻底废除 120px 窄网格，采用自适应 `.pack-modal-card` 卡片流（`minmax(250px, 1fr)`）；头部展示单行省略扩展名与状态胶囊标签，底部独占一行放置完整/清单分段切换按钮，杜绝文字与按钮穿模碰撞；弹窗限制最大高度并强制 `overflow-x: hidden`，彻底消除横向滚动条；

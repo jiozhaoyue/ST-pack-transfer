@@ -46,11 +46,17 @@ export const TRANSFER_PHASES = Object.freeze({
 /** base64url 编码（无填充）。浏览器与 Node 共用，避免依赖 Buffer。 */
 export function toBase64Url(bytes) {
   const arr = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
-  let bin = '';
-  for (let i = 0; i < arr.length; i += 1) bin += String.fromCharCode(arr[i]);
-  const b64 = typeof btoa === 'function'
-    ? btoa(bin)
-    : (typeof Buffer !== 'undefined' ? Buffer.from(arr).toString('base64') : '');
+  let b64 = '';
+  if (typeof btoa === 'function') {
+    const CHUNK = 0x8000;
+    const parts = [];
+    for (let i = 0; i < arr.length; i += CHUNK) {
+      parts.push(String.fromCharCode.apply(null, arr.subarray(i, i + CHUNK)));
+    }
+    b64 = btoa(parts.join(''));
+  } else if (typeof Buffer !== 'undefined') {
+    b64 = Buffer.from(arr).toString('base64');
+  }
   return b64.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
@@ -68,12 +74,15 @@ export function fromBase64Url(text) {
   throw new Error('无 base64 解码能力');
 }
 
-const utf8Encode = (s) => (typeof TextEncoder !== 'undefined'
-  ? new TextEncoder().encode(s)
+const SHARED_TEXT_ENCODER = typeof TextEncoder !== 'undefined' ? new TextEncoder() : null;
+const SHARED_TEXT_DECODER = typeof TextDecoder !== 'undefined' ? new TextDecoder() : null;
+
+const utf8Encode = (s) => (SHARED_TEXT_ENCODER
+  ? SHARED_TEXT_ENCODER.encode(s)
   : new Uint8Array(Buffer.from(s, 'utf8')));
 
-const utf8Decode = (b) => (typeof TextDecoder !== 'undefined'
-  ? new TextDecoder().decode(b)
+const utf8Decode = (b) => (SHARED_TEXT_DECODER
+  ? SHARED_TEXT_DECODER.decode(b)
   : Buffer.from(b).toString('utf8'));
 
 /**

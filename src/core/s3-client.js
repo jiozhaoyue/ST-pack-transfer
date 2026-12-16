@@ -17,10 +17,17 @@
 export const DEFAULT_MAX_PAGES = 1000;
 
 const ALGORITHM = 'AWS4-HMAC-SHA256';
+const LIST_CONTENTS_RE = /<Contents>[\s\S]*?<\/Contents>/g;
+const LIST_KEY_RE = /<Key>([\s\S]*?)<\/Key>/;
+const LIST_SIZE_RE = /<Size>([\s\S]*?)<\/Size>/;
+const LIST_LAST_MODIFIED_RE = /<LastModified>([\s\S]*?)<\/LastModified>/;
+const LIST_TRUNCATED_RE = /<IsTruncated>true<\/IsTruncated>/;
+const LIST_NEXT_TOKEN_RE = /<NextContinuationToken>([\s\S]*?)<\/NextContinuationToken>/;
 
 import { sanitizeRelativePath } from './path-safety.js';
-/* Hex 唯一真源：SigV4 的每一步编码都必须与全仓同一份实现逐字符一致。 */
-import { toHex, sha256Hex as sha256HexShared } from './codec-utils.js';
+/* Hex / UTF-8 唯一真源：SigV4 的每一步编码都必须与全仓同一份实现逐字符一致。 */
+import { encodeUtf8, toHex, sha256Hex as sha256HexShared } from './codec-utils.js';
+import { decodeXmlEntities, pickXmlTag } from './xml-utils.js';
 /* 请求级超时唯一真源（含「签名阶段也算超时」的整段竞速）。 */
 import { withTimeout } from './async-utils.js';
 
@@ -64,7 +71,7 @@ export function amzDates(date = new Date()) {
  * 不再在本文件维护第二套 hex 编码。
  */
 async function sha256Hex(crypto, data) {
-  const bytes = typeof data === 'string' ? new TextEncoder().encode(data) : data;
+  const bytes = typeof data === 'string' ? encodeUtf8(data) : data;
   if (crypto?.subtle?.digest) {
     return toHex(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)));
   }
@@ -79,7 +86,7 @@ async function hmac(crypto, keyBytes, data) {
     false,
     ['sign']
   );
-  return new Uint8Array(await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(data)));
+  return new Uint8Array(await crypto.subtle.sign('HMAC', key, encodeUtf8(data)));
 }
 
 /**
@@ -118,7 +125,7 @@ export async function signRequest({
   const scope = `${day}/${region}/s3/aws4_request`;
   const stringToSign = [ALGORITHM, amz, scope, await sha256Hex(crypto, canonicalRequest)].join('\n');
 
-  let signingKey = new TextEncoder().encode(`AWS4${secretAccessKey}`);
+  let signingKey = encodeUtf8(`AWS4${secretAccessKey}`);
   for (const part of [day, region, 's3', 'aws4_request']) {
     signingKey = await hmac(crypto, signingKey, part);
   }
@@ -148,22 +155,22 @@ export function buildBaseUrl(config) {
 
 /** 解析 ListObjectsV2 的 XML（只取 key / size / 时间）。 */
 export function parseListXml(xml) {
+  const raw = String(xml || '');
   const out = [];
-  const blocks = String(xml || '').match(/<Contents>[\s\S]*?<\/Contents>/g) || [];
-  const pick = (block, tag) => {
-    const m = new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`).exec(block);
-    // 实体反转义：对象名里的 `&amp;`（如 "A &amp; B.zip"）必须还原，否则列出的 key 与真实对象不一致。
-    return m ? decodeXmlEntities(m[1]) : '';
-  };
+  const blocks = raw.match(LIST_CONTENTS_RE) || [];
   for (const block of blocks) {
+    const keyM = LIST_KEY_RE.exec(block);
+    const sizeM = LIST_SIZE_RE.exec(block);
+    const modM = LIST_LAST_MODIFIED_RE.exec(block);
+    // 实体反转义：对象名里的 `&amp;`（如 "A &amp; B.zip"）必须还原，否则列出的 key 与真实对象不一致。
     out.push({
-      key: pick(block, 'Key'),
-      size: Number(pick(block, 'Size')) || 0,
-      lastModified: pick(block, 'LastModified'),
+      key: keyM ? decodeXmlEntities(keyM[1]) : '',
+      size: Number(sizeM ? decodeXmlEntities(sizeM[1]) : '') || 0,
+      lastModified: modM ? decodeXmlEntities(modM[1]) : '',
     });
   }
-  const truncated = /<IsTruncated>true<\/IsTruncated>/.test(String(xml || ''));
-  const tokenMatch = /<NextContinuationToken>([\s\S]*?)<\/NextContinuationToken>/.exec(String(xml || ''));
+  const truncated = LIST_TRUNCATED_RE.test(raw);
+  const tokenMatch = LIST_NEXT_TOKEN_RE.exec(raw);
   // 分页 token 会被原样回填进下一次请求的 query：必须反转义，
   // 否则含 `&amp;` 的 token 会被当成参数分隔符，第二页直接 400。
   return { items: out, truncated, nextToken: tokenMatch ? decodeXmlEntities(tokenMatch[1]) : '' };
@@ -346,7 +353,7 @@ export function createS3Client({
         + `<ETag>"${esc(part.etag)}"</ETag></Part>`).join('')
       + '</CompleteMultipartUpload>';
     return request('POST', key, {
-      body: new TextEncoder().encode(body),
+      body: encodeUtf8(body),
       signal,
       query: `?uploadId=${encodeURIComponent(uploadId)}`,
       contentType: 'application/xml',
@@ -476,35 +483,4 @@ export function createS3Client({
       return { ok: true, status: 200, items, pages, truncated: true, nextToken: token };
     },
   };
-}
-
-/**
- * 从 S3 XML 响应取标签值（UploadId 等）。
- *
- * 必须做实体反转义：对象名里的 `&` 在 XML 里是 `&amp;`，直接把原始片段回填进
- * 后续请求（CompleteMultipartUpload 的 UploadId 通常安全，但 Key 会带用户数据）
- * 会拿到未解码文本，或把 `&lt;` 当作标签边界。
- */
-function decodeXmlEntities(text) {
-  return String(text ?? '')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&apos;/g, "'")
-    .replace(/&#(\d+);/g, (whole, code) => {
-      const n = Number(code);
-      return Number.isFinite(n) && n >= 0 && n <= 0x10ffff ? String.fromCodePoint(n) : whole;
-    })
-    .replace(/&#x([0-9a-fA-F]+);/g, (whole, code) => {
-      const n = parseInt(code, 16);
-      return Number.isFinite(n) && n >= 0 && n <= 0x10ffff ? String.fromCodePoint(n) : whole;
-    })
-    // `&amp;` 必须最后解：先解会把 `&amp;lt;` 变成 `<`（双重解码错误）。
-    .replace(/&amp;/g, '&');
-}
-
-/** 从 S3 XML 响应取标签值（UploadId 等）。 */
-function pickXmlTag(xml, tag) {
-  const match = new RegExp(`<${tag}\\b[^>]*>([\\s\\S]*?)</${tag}>`, 'i').exec(String(xml || ''));
-  return match ? decodeXmlEntities(match[1].trim()) : '';
 }

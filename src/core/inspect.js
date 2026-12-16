@@ -582,7 +582,7 @@ export async function inspectPackage(blob, opts = {}) {
   const zip64Locator = eocd.zip64Sentinel || hasZip64Locator(tail, eocdIndex);
 
   // ---- B/C 层：用 tolerant reader 枚举（unsafe 路径不抛）----
-  let reader;
+  let reader = null;
   let rawEntries;
   let readerWarnings = [];
   let readerMeta = {};
@@ -597,127 +597,140 @@ export async function inspectPackage(blob, opts = {}) {
       size: reader.size,
     };
   } catch (err) {
+    if (reader) {
+      try { await reader.close(); } catch { /* 忽略关闭异常 */ }
+      reader = null;
+    }
     report.warnings.push(`ZIP 中央目录解析失败：${err?.message || err}`);
     return applyVerdict(report, INSPECT_VERDICTS.CENTRAL_DIR_CORRUPT);
   }
 
-  const entries = rawEntries.filter((e) => !e.directory);
-  const entryCount = rawEntries.length;
-  report.zip.entryCount = entryCount;
-  report.zip.declaredCount = eocd.totalEntries;
-  report.zip.isZip64 = zip64Locator || entries.some((e) => !!e.zip64);
-  report.zip.isMultiDisk = eocd.diskNo !== 0 || eocd.cdStartDisk !== 0
-    || eocd.entriesThisDisk !== eocd.totalEntries
-    || entries.some((e) => (e.diskNumberStart ?? 0) !== 0);
-  report.zip.centralDirOk = eocd.zip64Sentinel ? true : eocd.totalEntries === entryCount;
-
-  // C 层画像
-  const methods = {};
-  const zeroByteSamples = [];
-  const seen = new Set();
-  const nonUtf8 = { count: 0, sample: [] };
+  let entries;
   let zeroByteCount = 0;
-  let encryptedCount = 0;
-  let unsafePathCount = 0;
-  let duplicateCount = 0;
-  let hasCharacters = false;
-  let hasSettings = false;
-  let hasDataRoot = false;
-  let hasRootManifest = false;
-  let hasConvertDir = false;
-  let dataEntryCount = 0;
-  const allNames = [];
-  for (const entry of entries) {
-    const name = normalizeEntryPath(entry.filename ?? '');
-    allNames.push(name);
-    const methodKey = String(entry.compressionMethod);
-    methods[methodKey] = (methods[methodKey] || 0) + 1;
-    if ((entry.uncompressedSize ?? 0) === 0) {
-      zeroByteCount += 1;
-      if (zeroByteSamples.length < SAMPLE_LIMIT) zeroByteSamples.push(name);
-    }
-    if (entry.encrypted || entry.zipCrypto) encryptedCount += 1;
-    if (!entry.filenameUTF8 && /[^\x00-\x7F]/.test(name)) {
-      nonUtf8.count += 1;
-      if (nonUtf8.sample.length < SAMPLE_LIMIT) nonUtf8.sample.push(name);
-    }
-    if (isUnsafePath(name)) unsafePathCount += 1;
-    if (seen.has(name)) duplicateCount += 1; else seen.add(name);
-    if (name === 'manifest.json') hasRootManifest = true;
-    if (name === '_convert/split-manifest.json') hasConvertDir = true;
-    if (name.startsWith('characters/') || name.startsWith('settings.json')) hasCharacters = true;
-    if (name === 'settings.json') hasSettings = true;
-    if (name.startsWith('data/')) hasDataRoot = true;
-    if (isDataEntry(name)) dataEntryCount += 1;
-  }
-  report.entries = {
-    total: entries.length,
-    zeroByteCount, zeroByteSamples, methods,
-    encryptedCount, unsafePathCount, nonUtf8Names: nonUtf8,
-  };
-
-  // B 层：本地头比对（>2000 条时采样，避免 8683 次 slice 卡住主线程）
-  const localSample = entries.length > 2000 ? entries.slice(0, 200) : entries;
-  const localIssues = [];
-  for (const entry of localSample) {
-    const issue = await localHeaderIssue(blob, entry);
-    if (issue) localIssues.push(`${entry.filename ?? ''}: ${issue}`);
-  }
-  const cdBoundsBad = (eocd.cdOffset + eocd.cdSize > size)
-    || ((readerMeta.directoryOffset ?? 0) + (readerMeta.directoryLength ?? 0) > size);
-  if (cdBoundsBad) report.warnings.push('中央目录偏移/大小越出文件范围');
-  if (localIssues.length) report.warnings.push(`本地头与目录不一致：${localIssues.slice(0, SAMPLE_LIMIT).join('; ')}`);
-  if (encryptedCount) report.warnings.push(`发现 ${encryptedCount} 个加密条目`);
-  if (unsafePathCount) report.warnings.push(`发现 ${unsafePathCount} 个危险路径条目`);
-  if (nonUtf8.count) report.warnings.push(`${nonUtf8.count} 个文件名未标记 UTF-8 且含非 ASCII 字符`);
-  if (duplicateCount) report.warnings.push(`${duplicateCount} 个重复文件名`);
-  for (const w of readerWarnings) {
-    report.warnings.push(`结构告警：${w?.reason || (typeof w === 'string' ? w : 'unknown')}`);
-  }
-
-  // D 层：语义识别（复用 detectFromReader，传入同一批条目的适配器，零额外 I/O）
-  const filename = (blob && typeof blob.name === 'string') ? blob.name : '';
-  const adapter = {
-    async *entries() {
-      for (const entry of entries) {
-        yield {
-          fileName: entry.filename ?? '',
-          read: async () => {
-            if ((entry.uncompressedSize ?? 0) > 1024 * 1024) return new Uint8Array(0);
-            return await entry.getData(new zip.Uint8ArrayWriter());
-          },
-          skip: () => {},
-        };
-      }
-    },
-    async close() {},
-  };
+  let isSplit = false;
+  let isEmpty = true;
+  let cdBoundsBad = false;
+  let localIssues = [];
   let detection = { layout: LAYOUTS.UNKNOWN, evidence: 'detection failed', handle: null };
   try {
-    detection = await detectFromReader(adapter, { filename });
-  } catch (err) {
-    report.warnings.push(`布局识别失败：${err?.message || err}`);
+    entries = rawEntries.filter((e) => !e.directory);
+    const entryCount = rawEntries.length;
+    report.zip.entryCount = entryCount;
+    report.zip.declaredCount = eocd.totalEntries;
+    report.zip.isZip64 = zip64Locator || entries.some((e) => !!e.zip64);
+    report.zip.isMultiDisk = eocd.diskNo !== 0 || eocd.cdStartDisk !== 0
+      || eocd.entriesThisDisk !== eocd.totalEntries
+      || entries.some((e) => (e.diskNumberStart ?? 0) !== 0);
+    report.zip.centralDirOk = eocd.zip64Sentinel ? true : eocd.totalEntries === entryCount;
+
+    // C 层画像
+    const methods = {};
+    const zeroByteSamples = [];
+    const seen = new Set();
+    const nonUtf8 = { count: 0, sample: [] };
+    let encryptedCount = 0;
+    let unsafePathCount = 0;
+    let duplicateCount = 0;
+    let hasCharacters = false;
+    let hasSettings = false;
+    let hasDataRoot = false;
+    let hasRootManifest = false;
+    let hasConvertDir = false;
+    let dataEntryCount = 0;
+    const allNames = [];
+    for (const entry of entries) {
+      const name = normalizeEntryPath(entry.filename ?? '');
+      allNames.push(name);
+      const methodKey = String(entry.compressionMethod);
+      methods[methodKey] = (methods[methodKey] || 0) + 1;
+      if ((entry.uncompressedSize ?? 0) === 0) {
+        zeroByteCount += 1;
+        if (zeroByteSamples.length < SAMPLE_LIMIT) zeroByteSamples.push(name);
+      }
+      if (entry.encrypted || entry.zipCrypto) encryptedCount += 1;
+      if (!entry.filenameUTF8 && /[^\x00-\x7F]/.test(name)) {
+        nonUtf8.count += 1;
+        if (nonUtf8.sample.length < SAMPLE_LIMIT) nonUtf8.sample.push(name);
+      }
+      if (isUnsafePath(name)) unsafePathCount += 1;
+      if (seen.has(name)) duplicateCount += 1; else seen.add(name);
+      if (name === 'manifest.json') hasRootManifest = true;
+      if (name === '_convert/split-manifest.json') hasConvertDir = true;
+      if (name.startsWith('characters/') || name.startsWith('settings.json')) hasCharacters = true;
+      if (name === 'settings.json') hasSettings = true;
+      if (name.startsWith('data/')) hasDataRoot = true;
+      if (isDataEntry(name)) dataEntryCount += 1;
+    }
+    report.entries = {
+      total: entries.length,
+      zeroByteCount, zeroByteSamples, methods,
+      encryptedCount, unsafePathCount, nonUtf8Names: nonUtf8,
+    };
+
+    // B 层：本地头比对（>2000 条时采样，避免 8683 次 slice 卡住主线程）
+    const localSample = entries.length > 2000 ? entries.slice(0, 200) : entries;
+    localIssues = [];
+    for (const entry of localSample) {
+      const issue = await localHeaderIssue(blob, entry);
+      if (issue) localIssues.push(`${entry.filename ?? ''}: ${issue}`);
+    }
+    cdBoundsBad = (eocd.cdOffset + eocd.cdSize > size)
+      || ((readerMeta.directoryOffset ?? 0) + (readerMeta.directoryLength ?? 0) > size);
+    if (cdBoundsBad) report.warnings.push('中央目录偏移/大小越出文件范围');
+    if (localIssues.length) report.warnings.push(`本地头与目录不一致：${localIssues.slice(0, SAMPLE_LIMIT).join('; ')}`);
+    if (encryptedCount) report.warnings.push(`发现 ${encryptedCount} 个加密条目`);
+    if (unsafePathCount) report.warnings.push(`发现 ${unsafePathCount} 个危险路径条目`);
+    if (nonUtf8.count) report.warnings.push(`${nonUtf8.count} 个文件名未标记 UTF-8 且含非 ASCII 字符`);
+    if (duplicateCount) report.warnings.push(`${duplicateCount} 个重复文件名`);
+    for (const w of readerWarnings) {
+      report.warnings.push(`结构告警：${w?.reason || (typeof w === 'string' ? w : 'unknown')}`);
+    }
+
+    // D 层：语义识别（复用 detectFromReader，传入同一批条目的适配器，零额外 I/O）
+    const filename = (blob && typeof blob.name === 'string') ? blob.name : '';
+    const adapter = {
+      async *entries() {
+        for (const entry of entries) {
+          yield {
+            fileName: entry.filename ?? '',
+            read: async () => {
+              if ((entry.uncompressedSize ?? 0) > 1024 * 1024) return new Uint8Array(0);
+              return await entry.getData(new zip.Uint8ArrayWriter());
+            },
+            skip: () => {},
+          };
+        }
+      },
+      async close() {},
+    };
+    try {
+      detection = await detectFromReader(adapter, { filename });
+    } catch (err) {
+      report.warnings.push(`布局识别失败：${err?.message || err}`);
+    }
+    const strippedNames = detection.rootPrefix
+      ? allNames.map((n) => stripPathPrefix(n, detection.rootPrefix))
+      : allNames;
+    const effectiveDataCount = detection.rootPrefix
+      ? strippedNames.filter((n) => isDataEntry(n)).length
+      : dataEntryCount;
+    isSplit = strippedNames.includes('_convert/split-manifest.json');
+    isEmpty = entries.length === 0 || effectiveDataCount === 0;
+    report.layout = {
+      detected: detection.layout,
+      evidence: detection.evidence ? [String(detection.evidence)] : [],
+      isSplit,
+      isEmpty,
+    };
+  } finally {
+    if (reader) {
+      try { await reader.close(); } catch { /* 忽略关闭异常 */ }
+      reader = null;
+    }
   }
-  const strippedNames = detection.rootPrefix
-    ? allNames.map((n) => stripPathPrefix(n, detection.rootPrefix))
-    : allNames;
-  const effectiveDataCount = detection.rootPrefix
-    ? strippedNames.filter((n) => isDataEntry(n)).length
-    : dataEntryCount;
-  const isSplit = strippedNames.includes('_convert/split-manifest.json');
-  const isEmpty = entries.length === 0 || effectiveDataCount === 0;
-  report.layout = {
-    detected: detection.layout,
-    evidence: detection.evidence ? [String(detection.evidence)] : [],
-    isSplit,
-    isEmpty,
-  };
 
   // E 层：可转换性（规划器由调用方注入，本文件不静态依赖 plan-preview）
   const target = TARGET_MAP[opts.targetLayout] || 'st';
-  try {
-    await reader.close();
-  } catch { /* 忽略关闭异常 */ }
   const generatePlan = typeof opts.generatePlan === 'function' ? opts.generatePlan : null;
   const synthesizedAction = opts.actions && typeof opts.actions.SYNTHESIZE === 'string'
     ? opts.actions.SYNTHESIZE

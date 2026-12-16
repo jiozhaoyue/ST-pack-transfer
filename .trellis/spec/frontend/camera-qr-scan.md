@@ -6,12 +6,15 @@
 
 - `getUserMedia` 与 `video.play()` 一律用有界等待（`CAMERA_START_TIMEOUT_MS` / `CAMERA_PLAY_TIMEOUT_MS`），超时走 `onError({ reason: 'busy' })` 并切 `fallback`，不允许永久停在 `starting`。
 - 取消（`AbortSignal`）或超时后，迟到的 `MediaStream` 仍须通过 `track.stop()` 全部回收；`video.srcObject` 必须置空、`pause()` 调用。
-- 约束必须同时带 `ideal` 与 `max`（`width.max=1920`、`height.max=1080`、`frameRate.max=30`）；`OverconstrainedError` 时退回仅 `facingMode` 重试一次，不直接判死。
+- 约束必须同时带 `ideal` 与 `max`（双轴 `width.max=1920`、`height.max=1920`、`frameRate.max=30`）：既拦 4K/8K 流，又不把竖屏 720×1280 / 1080×1920 误杀成 480×640 / 320×240 低分辨率糊屏；`OverconstrainedError` 时退回仅 `facingMode` 重试一次，不直接判死。
 
-## 2. 轨道级降档 + 统一降采样画布
+## 2. 轨道级保护与对焦调优 + 统一降采样画布
 
-- 挂流后先尝试对视频轨 `applyConstraints({ width: { max: 1920 }, height: { max: 1080 }, frameRate: { max: 30 } })`，失败静默忽略。
-- 每帧只绘制一次到复用 canvas，尺寸由 `fitImageSize(width, height, FRAME_MAX_SIDE=640)` 锁定；原生 `BarcodeDetector` 与 `jsQR` 共用这张画布。
+- 挂流后先读 `track.getSettings()`：仅当实际长边超过 `MAX_STREAM_SIDE=1920`、帧率超过 35fps、或驱动未提供尺寸时，才发保持横竖屏方向的降采样约束（竖屏 `width:{ideal:720,max:1080}` / `height:{ideal:1280,max:1920}`，横屏对应；带 `ideal` 与 `max`）；正常 720p / 1080p 流绝不触发二次协商。等待有界并响应 `AbortSignal`，超时/不支持静默保留原流。
+- 读取 `track.getCapabilities()`：若支持 `focusMode: 'continuous'` 且当前未开启，通过 `advanced` 约束启用连续自动对焦；失败或超时静默忽略，不阻塞检测循环。
+- 每帧只绘制一次到复用 canvas，画布边长锁在 `FRAME_MAX_SIDE=640` 以内；原生 `BarcodeDetector` 与 `jsQR` 共用这张画布。
+  - 纯 `jsQR` 模式统一使用固定 640×640 画布：偶帧全画幅等比居中留黑边（覆盖取景任意位置），奇帧中心 1:1 裁切铺满（高密度码保留锐度）；源图短边不足 640 时不裁切，按等比 fit 绘制。不得奇偶帧切换画布尺寸导致逐帧重建缓冲。
+  - 原生检测模式按 `fitImageSize(width, height, 640)` 等比缩放（同一视频尺寸下恒定）。
 - 仅当原生未命中且 `window.jsQR` 已就绪时才调用 `getImageData` 读回像素；不允许每帧按原始 `videoWidth/videoHeight` 全量读回。
 - 检测循环按 `DETECT_INTERVAL_MS = 80` 节流到约 12fps，与分辨率无关。
 

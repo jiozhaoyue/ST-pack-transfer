@@ -14,3 +14,14 @@ export const TARGET_PLATFORMS = Object.freeze([
   { code: 'tt', host: 'tt', name: 'TauriTavern' },
   { code: 'pt', host: 'pt', name: 'PureTavern' },
 ]);
+
+/** 已知宿主码集合（唯一真源，避免各处硬编码 ['st','luker','tt','pt']）。 */
+export const TARGET_HOSTS = Object.freeze(new Set(TARGET_PLATFORMS.map((p) => p.host)));
+
+export function isKnownTargetHost(host) {
+  return TARGET_HOSTS.has(String(host || ''));
+}
+
+export function targetCodeByName(name, fallback = TARGET_PLATFORMS[0].code) {
+  return TARGET_PLATFORMS.find((p) => p.name === name)?.code || fallback;
+}

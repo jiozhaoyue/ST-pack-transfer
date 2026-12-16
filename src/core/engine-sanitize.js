@@ -15,6 +15,7 @@
  */
 import * as zip from '../vendor/zip.js';
 import { zipIo } from './zip-io.js';
+import { decodeUtf8 } from './codec-utils.js';
 
 export const ENGINE_DUMP_ENTRIES = Object.freeze(['_engine_dump.bin', '_engine_meta.json']);
 
@@ -68,7 +69,7 @@ export async function sanitizeEngineDumpForRestore(source, { onProgress } = {}) 
       names.push(entry.fileName);
       if (baseName(entry.fileName) === '_engine_meta.json') {
         try {
-          meta = JSON.parse(new TextDecoder().decode(await entry.read()));
+          meta = JSON.parse(decodeUtf8(await entry.read()));
         } catch {
           meta = null;
         }

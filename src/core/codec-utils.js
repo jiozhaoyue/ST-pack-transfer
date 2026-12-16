@@ -16,6 +16,8 @@
 
 /** UTF-8 解码器：`fatal: false` 保证坏字节不抛，交给上层判空。 */
 const TEXT_DECODER = new TextDecoder('utf-8', { fatal: false });
+/** 复用 UTF-8 编码器单例，避免大包转换热路径逐条新建实例。 */
+const TEXT_ENCODER = new TextEncoder();
 
 /**
  * BOM 安全的 UTF-8 → 文本解码。
@@ -91,7 +93,7 @@ export function encodeJson(value, space = null) {
   const text = space === null || space === undefined
     ? JSON.stringify(value)
     : JSON.stringify(value, null, space);
-  return new TextEncoder().encode(text === undefined ? 'null' : text);
+  return TEXT_ENCODER.encode(text === undefined ? 'null' : text);
 }
 
 /**
@@ -100,7 +102,7 @@ export function encodeJson(value, space = null) {
  * @returns {Uint8Array}
  */
 export function encodeUtf8(text) {
-  return new TextEncoder().encode(typeof text === 'string' ? text : String(text ?? ''));
+  return TEXT_ENCODER.encode(typeof text === 'string' ? text : String(text ?? ''));
 }
 
 /* ── Hex ──────────────────────────────────────────────────────────── */

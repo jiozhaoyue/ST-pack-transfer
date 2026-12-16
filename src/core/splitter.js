@@ -11,6 +11,7 @@
 import { zipIo } from './zip-io.js';
 import * as zip from '../vendor/zip.js';
 import { resolveFilename } from './naming.js';
+import { encodeJson, encodeUtf8 } from './codec-utils.js';
 
 /**
  * `splitArchiveEntries()` 的 **API 默认参数**——仅当调用方不传 `thresholdMB` 时生效。
@@ -122,8 +123,7 @@ export function getEntryPriority(path) {
  * @returns {number[]} 每卷条目数（长度即卷数）
  */
 function planPartBoundaries(sortedEntries, { thresholdBytes, manifestName }) {
-  const encoder = new TextEncoder();
-  const cdBytes = (name) => 46 + encoder.encode(name).length + 9;
+  const cdBytes = (name) => 46 + encodeUtf8(name).length + 9;
   const manifestBytes = cdBytes(manifestName) + 256; // manifest 本体 + 中央目录项（保守）
   const sizeOf = (entry) => {
     const inline = entry.data ?? entry.blob;
@@ -241,8 +241,7 @@ export async function splitArchiveEntries(entries, {
   /* 中央目录预留：**增量维护**（push 条目时累加）——首轮实现是「每条目全量重算
      ΣcdBytesOf(files)」，O(n²) 次 TextEncoder 编码，3003 条小条目实测拖到 30s+（R11 窗口
      超时假红）。单例编码器 + 累加器 ⇒ O(n)。 */
-  const cdTextEncoder = new TextEncoder();
-  const cdBytesOf = (name) => 46 + cdTextEncoder.encode(name).length + 9;
+  const cdBytesOf = (name) => 46 + encodeUtf8(name).length + 9;
   let cdReserveBytes = 22;
   const cdReserve = () => cdReserveBytes;
 
@@ -296,7 +295,7 @@ export async function splitArchiveEntries(entries, {
       generatedAt: new Date().toISOString(),
     };
 
-    const manifestData = new TextEncoder().encode(JSON.stringify(manifest, null, 2));
+    const manifestData = encodeJson(manifest, 2);
     await currentWriter.add('_convert/split-manifest.json', manifestData);
 
     await currentWriter.close();

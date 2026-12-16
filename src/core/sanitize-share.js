@@ -12,6 +12,9 @@
 import { redact } from './logger.js';
 import { containsPemPrivateKey } from './credential-patterns.js';
 
+const TEXT_ENCODER = new TextEncoder();
+const TEXT_DECODER_LOOSE = new TextDecoder('utf-8', { fatal: false });
+
 /** settings.json 允许保留的白名单根键（仅限通用 UI/排版/无密钥常规采样预设） */
 export const SETTINGS_SAFE_WHITE_LIST = Object.freeze(new Set([
   'theme',
@@ -144,25 +147,24 @@ export function isShareRedactableEntry(hubPath) {
  * @returns {Uint8Array} 清洗后的 UTF-8 字节
  */
 export function redactShareTextBytes(content) {
-  const encoder = new TextEncoder();
-  if (typeof content === 'string') return encoder.encode(redact(content));
+  if (typeof content === 'string') return TEXT_ENCODER.encode(redact(content));
   let view = null;
   if (content instanceof Uint8Array) view = content;
   else if (content instanceof ArrayBuffer) view = new Uint8Array(content);
   else if (ArrayBuffer.isView(content)) {
     view = new Uint8Array(content.buffer, content.byteOffset, content.byteLength);
   }
-  if (!view) return encoder.encode('');
+  if (!view) return TEXT_ENCODER.encode('');
 
   let text;
   try {
     // `fatal: false`：坏字节不抛。宁可原样写回（条目仍在、内容可见），也不静默丢条目
-    text = new TextDecoder('utf-8', { fatal: false }).decode(view);
+    text = TEXT_DECODER_LOOSE.decode(view);
   } catch {
     return view;
   }
   const cleaned = redact(text);
-  return cleaned === text ? view : encoder.encode(cleaned);
+  return cleaned === text ? view : TEXT_ENCODER.encode(cleaned);
 }
 
 /** 凭据类文件名（basename 精确匹配） */
@@ -205,7 +207,7 @@ function containsCredential(content) {
     else if (content instanceof ArrayBuffer) view = new Uint8Array(content);
     else view = new Uint8Array(content.buffer, content.byteOffset, content.byteLength);
     // UTF-8 解码后按文本扫描；`fatal: false` 让二进制也能跑完（不必猜内容类型）
-    return scanCredentialText(new TextDecoder('utf-8', { fatal: false }).decode(view));
+    return scanCredentialText(TEXT_DECODER_LOOSE.decode(view));
   }
 
   /**

@@ -294,6 +294,7 @@ export const zipIo = {
       writerTarget.getWritten = () => bytes;
     }
     const writer = new zip.ZipWriter(writerTarget, { level, bufferedWrite });
+    const textEncoder = new TextEncoder();
     const written = new Set();
     /**
      * **正在写入**的条目 —— 背压窗口**只看它**。
@@ -402,7 +403,7 @@ export const zipIo = {
          * 所以此前没暴露；这里显式收口，免得下一个调用方踩同一个坑。
          */
         const bytes = typeof data === 'string'
-          ? new TextEncoder().encode(data)
+          ? textEncoder.encode(data)
           : new Uint8Array(data);
         noteStore(name, bytes.byteLength);
         const isFirst = claimFirst();

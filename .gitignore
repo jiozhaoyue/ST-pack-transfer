@@ -120,3 +120,6 @@ CLAUDE.md.bak
 
 # 文档站截图中间留档目录（正式截图在 docs/public/assets/shots/）
 docs-screenshots/
+
+# MCP 工具本地回收目录（含快照状态，不入库）
+/.mcp-trash/

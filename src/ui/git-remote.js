@@ -4,6 +4,7 @@
  * 有界等待：每个请求都带 AbortController + 超时，失败返回原因码而不是抛错；
  * 调用方一律按「未提供」降级，不伪造数据。
  */
+import { decodeUtf8 } from '../core/codec-utils.js';
 import {
   branchesEndpoint,
   commitsEndpoint,
@@ -248,7 +249,7 @@ export function createGitRemote({
          `response.json()/text()` 会按头解码导致中文全碎。这里一律取字节流**强制 UTF-8** 解码，
          不信 Content-Type 的 charset。 */
       const bytes = await response.arrayBuffer().catch(() => null);
-      const text = bytes === null ? '' : new TextDecoder('utf-8').decode(bytes);
+      const text = bytes === null ? '' : decodeUtf8(bytes);
       let data;
       if (as === 'json') {
         try { data = text ? JSON.parse(text) : null; } catch { data = null; }

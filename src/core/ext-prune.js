@@ -1,6 +1,7 @@
 import * as zip from '../vendor/zip.js';
 import { zipIo } from './zip-io.js';
 import { logger } from './logger.js';
+import { decodeUtf8 } from './codec-utils.js';
 
 /**
  * 包内扩展清理（**只做减法**，2026-11-15 用户裁定）——
@@ -68,7 +69,7 @@ export async function prunePackageExtensions(source, names, { compressionLevel =
     for await (const entry of reader.entries()) {
       const name = String(entry.fileName || '').replace(/\\/g, '/');
       if (name === MANIFEST_ENTRY) {
-        manifestRaw = new TextDecoder().decode(await entry.read());
+        manifestRaw = decodeUtf8(await entry.read());
         continue;
       }
       if (isRemovedExtensionFile(name, lowered)) {

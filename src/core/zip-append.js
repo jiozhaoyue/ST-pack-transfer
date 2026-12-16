@@ -22,6 +22,7 @@ const U16_MAX = 0xffff;
 const U32_MAX = 0xffffffff;
 
 let crcTable = null;
+const TEXT_ENCODER = new TextEncoder();
 
 function getCrcTable() {
   if (crcTable) return crcTable;
@@ -192,7 +193,7 @@ function buildZip64Trailer({ z64Offset, entries, cdSize, cdOffset }) {
  * }}
  */
 export function planZipAppend(tailBytes, fileSize, entry) {
-  const nameBytes = new TextEncoder().encode(entry.name);
+  const nameBytes = TEXT_ENCODER.encode(entry.name);
   const data = entry.data;
   if (!nameBytes.length || nameBytes.length > U16_MAX) {
     throw new Error('ZIP 追加条目名长度非法');

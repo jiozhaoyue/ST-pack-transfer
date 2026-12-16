@@ -4,6 +4,7 @@
  */
 
 import { logger } from '../core/logger.js';
+import { decodeUtf8 } from '../core/codec-utils.js';
 import { zipIo, readZipEntryManifest } from '../core/zip-io.js';
 import { buildTargetManifest } from '../core/target-inventory.js';
 import * as zip from '../vendor/zip.js';
@@ -2429,7 +2430,7 @@ async function maybeOpenExtensionInstaller(zipBlob) {
       for await (const entry of reader.entries()) {
         const entryName = String(entry.fileName || '').replace(/\\/g, '/');
         if (entryName === '_convert/extensions-manifest.json') {
-          const text = new TextDecoder().decode(await entry.read());
+          const text = decodeUtf8(await entry.read());
           const manifest = JSON.parse(text);
           const entries = normalizeManifestEntries(manifest);
           if (entries.length > 0) {
@@ -3328,7 +3329,7 @@ export async function detectDeltaArchive(blob) {
         continue;
       }
       const bytes = await entry.read();
-      const text = typeof bytes === 'string' ? bytes : new TextDecoder().decode(bytes);
+      const text = decodeUtf8(bytes);
       const manifest = JSON.parse(text);
       return manifest && typeof manifest === 'object' ? manifest : null;
     }

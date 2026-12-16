@@ -7,7 +7,7 @@
 import { zipIo } from './zip-io.js';
 import * as zip from '../vendor/zip.js';
 import { logger } from './logger.js';
-import { sha256Hex } from './codec-utils.js';
+import { encodeJson, sha256Hex } from './codec-utils.js';
 
 /**
  * @typedef {object} DeltaEntryInfo
@@ -296,7 +296,7 @@ export async function generateDeltaArchive(baseArchive, targetArchive, options =
       },
     };
 
-    const manifestBytes = new TextEncoder().encode(JSON.stringify(manifest, null, 2));
+    const manifestBytes = encodeJson(manifest, 2);
     await writer.add('_delta_manifest.json', manifestBytes);
 
     await writer.close();

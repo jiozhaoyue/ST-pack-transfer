@@ -31,6 +31,7 @@
  * `thumbnails/`、`vectors/`（派生缓存）、`backups/`（历史快照）。
  */
 
+import { decodeUtf8, encodeUtf8, toBase64 } from '../core/codec-utils.js';
 import {
   ST_DATA_KINDS,
   ST_ENDPOINTS,
@@ -66,8 +67,6 @@ const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 /** ST `/api/images/upload` 只接受这些格式（`src/constants.js:528` MEDIA_EXTENSIONS 子集）。 */
 const IMAGE_FORMATS = new Set(['bmp', 'png', 'jpg', 'jpeg', 'webp', 'gif', 'avif']);
-
-const TEXT_DECODER = new TextDecoder();
 
 /* ────────────────────────── 小工具（纯函数，便于单测） ────────────────────────── */
 
@@ -157,7 +156,7 @@ async function toText(data) {
   let bytes = data;
   if (data instanceof ArrayBuffer) bytes = new Uint8Array(data);
   if (bytes && ArrayBuffer.isView(bytes)) {
-    return TEXT_DECODER.decode(bytes);
+    return decodeUtf8(bytes);
   }
   return String(data);
 }
@@ -176,22 +175,13 @@ async function toBytes(data) {
   if (ArrayBuffer.isView(data)) {
     return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
   }
-  if (typeof data === 'string') return new TextEncoder().encode(data);
+  if (typeof data === 'string') return encodeUtf8(data);
   return new Uint8Array(0);
 }
 
-/** Uint8Array → base64（分块，避免大图 `String.fromCharCode(...)` 爆栈）。 */
+/** Uint8Array → base64（复用 codec-utils 单源实现，零 Buffer/btoa 依赖）。 */
 function bytesToBase64(bytes) {
-  const chunk = 0x8000;
-  let binary = '';
-  for (let i = 0; i < bytes.length; i += chunk) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
-  }
-  if (typeof btoa === 'function') return btoa(binary);
-  // Node / 测试环境兜底（浏览器分支优先，避免打包器注入 node:buffer）。
-  const g = globalThis;
-  if (g.Buffer) return g.Buffer.from(bytes).toString('base64');
-  throw new Error('当前环境缺少 base64 编码能力');
+  return toBase64(bytes);
 }
 
 /** 读响应体为 JSON；非 JSON / 空体返回 null（不抛，交由调用方判成败）。 */

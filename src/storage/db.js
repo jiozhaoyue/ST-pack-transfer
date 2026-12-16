@@ -88,6 +88,7 @@ function normalizeRecord(record) {
 }
 
 let dbInstance = null;
+let dbOpenPromise = null;
 
 /**
  * 检查当前环境是否支持 IndexedDB
@@ -98,14 +99,15 @@ export function isStorageSupported() {
 }
 
 /**
- * 打开或获取数据库单例连接
+ * 打开或获取数据库单例连接（并发调用共享同一在途 open Promise，避免启动阶段打开重复连接）
  * @returns {Promise<IDBDatabase|null>}
  */
 export async function openDb() {
   if (!isStorageSupported()) return null;
   if (dbInstance) return dbInstance;
+  if (dbOpenPromise) return dbOpenPromise;
 
-  return new Promise((resolve, reject) => {
+  dbOpenPromise = new Promise((resolve, reject) => {
     const request = window.indexedDB.open(DB_NAME, DB_VERSION);
 
     request.onupgradeneeded = (event) => {
@@ -199,10 +201,14 @@ export async function openDb() {
       }, 10_000);
     };
     const prevSuccess = request.onsuccess;
-    request.onsuccess = (ev) => { clearBlockedTimer(); prevSuccess.call(request, ev); };
+    request.onsuccess = (ev) => { clearBlockedTimer(); dbOpenPromise = null; prevSuccess.call(request, ev); };
     const prevError = request.onerror;
-    request.onerror = (ev) => { clearBlockedTimer(); prevError.call(request, ev); };
+    request.onerror = (ev) => { clearBlockedTimer(); dbOpenPromise = null; prevError.call(request, ev); };
+  }).catch((err) => {
+    dbOpenPromise = null;
+    throw err;
   });
+  return dbOpenPromise;
 }
 
 /**

@@ -23,6 +23,8 @@ import {
 } from './src/storage/db.js';
 import { buildChartTree, fmtMB, splitLimitOf } from './src/core/chart-model.js';
 import { DEFAULT_FILENAME_TEMPLATE, TARGET_PLATFORMS, resolveFilename, namedBlob } from './src/core/naming.js';
+import { targetCodeByName } from './src/data/target-platforms.js';
+import { decodeUtf8 } from './src/core/codec-utils.js';
 import { trustedStaticMarkup, escapeHtml } from './src/ui/escape.js';
 import { getWorkbenchHtml } from './src/ui/workbench-template.js';
 import { createWorkbenchView, destroyViewObservers } from './src/ui/workbench-view.js';
@@ -147,7 +149,7 @@ const HOST_LABEL = new Proxy({}, {
 });
 
 function targetCodeOf(name) {
-  return TARGET_PLATFORMS.find((p) => p.name === name)?.code || 'st';
+  return targetCodeByName(name);
 }
 
 /**
@@ -802,7 +804,7 @@ async function main(root) {
       for await (const entry of reader.entries()) {
         const entryName = String(entry.fileName || '').replace(/\\/g, '/');
         if (entryName === '_convert/extensions-manifest.json') {
-          const text = new TextDecoder().decode(await entry.read());
+          const text = decodeUtf8(await entry.read());
           return normalizeManifestEntries(JSON.parse(text));
         }
         try { entry.skip?.(); } catch { /* 目录条目 / 已跳过 */ }
@@ -823,7 +825,7 @@ async function main(root) {
       for await (const entry of reader.entries()) {
         const entryName = String(entry.fileName || '').replace(/\\/g, '/');
         if (entryName === '_convert/split-manifest.json') {
-          const text = new TextDecoder().decode(await entry.read());
+          const text = decodeUtf8(await entry.read());
           const data = JSON.parse(text);
           return data && data.splitId ? data : null;
         }

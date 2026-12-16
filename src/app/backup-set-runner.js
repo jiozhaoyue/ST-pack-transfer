@@ -43,8 +43,10 @@ import {
 const INDEX_FILE = 'index.json';
 const REGISTRY_FILE = 'sets/index.json';
 
-const decode = (bytes) => new TextDecoder().decode(bytes);
-const encode = (text) => new TextEncoder().encode(text);
+const TEXT_DECODER = new TextDecoder();
+const TEXT_ENCODER = new TextEncoder();
+const decode = (bytes) => TEXT_DECODER.decode(bytes);
+const encode = (text) => TEXT_ENCODER.encode(text);
 const jsonBytes = (value) => encode(JSON.stringify(value));
 
 /**

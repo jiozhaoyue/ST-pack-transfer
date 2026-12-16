@@ -24,9 +24,44 @@ const VIEWPORTS = [
     args: ['--disable-dev-shm-usage', '--no-sandbox', '--disable-gpu'],
   });
 
-  // 测试本地端口 3040
+  // 优先连接外部指定的 PORT（默认 3040）；若未监听则就地启临时静态服测实时源码，避免 chrome-error 导航竞态与陈旧离线文件
+  const repoRoot = path.resolve(__dirname, '..');
   const port = process.env.PORT || 3040;
-  const baseUrl = `http://localhost:${port}/`;
+  let baseUrl = `http://localhost:${port}/`;
+  let ephemeralServer = null;
+
+  const isReachable = await new Promise((resolve) => {
+    const req = http.get(baseUrl, { timeout: 1000 }, (res) => { res.resume(); resolve(true); });
+    req.on('error', () => resolve(false));
+    req.on('timeout', () => { req.destroy(); resolve(false); });
+  });
+
+  if (!isReachable) {
+    const MIME = {
+      '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8',
+      '.mjs': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
+      '.json': 'application/json; charset=utf-8', '.svg': 'image/svg+xml',
+      '.png': 'image/png', '.ico': 'image/x-icon', '.woff2': 'font/woff2',
+    };
+    ephemeralServer = http.createServer((req, res) => {
+      let cleanPath;
+      try {
+        cleanPath = decodeURIComponent((req.url || '/').split('?')[0]);
+      } catch {
+        res.writeHead(400); res.end('Bad request'); return;
+      }
+      const rel = cleanPath === '/' ? 'index.html' : cleanPath.replace(/^\/+/, '');
+      const full = path.resolve(repoRoot, rel);
+      if ((full !== repoRoot && !full.startsWith(repoRoot + path.sep))
+        || !fs.existsSync(full) || fs.statSync(full).isDirectory()) {
+        res.writeHead(404); res.end('Not found'); return;
+      }
+      res.writeHead(200, { 'Content-Type': MIME[path.extname(full)] || 'application/octet-stream' });
+      fs.createReadStream(full).pipe(res);
+    });
+    await new Promise((resolve) => ephemeralServer.listen(0, '127.0.0.1', resolve));
+    baseUrl = `http://127.0.0.1:${ephemeralServer.address().port}/`;
+  }
 
   let totalCheckedRows = 0;
   const report = {};
@@ -37,18 +72,7 @@ const VIEWPORTS = [
       const errors = [];
       page.on('pageerror', (e) => errors.push(String(e)));
 
-      // 访问单文件离线或本地 Web 页面
-      try {
-        await page.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: 8000 });
-      } catch (err) {
-        // 如果 3040 没跑，则尝试访问内置 demo 或打包的 offline html
-        const offlinePath = path.resolve(__dirname, '..', 'download', 'ST-pack-transfer-offline.html');
-        if (fs.existsSync(offlinePath)) {
-          await page.goto('file://' + offlinePath, { waitUntil: 'domcontentloaded', timeout: 8000 });
-        } else {
-          throw new Error(`无法连接 ${baseUrl} 且未找到离线单文件 HTML: ${err.message}`);
-        }
-      }
+      await page.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: 8000 });
 
       await page.waitForSelector('#app.app-container', { timeout: 8000 });
 
@@ -229,6 +253,7 @@ const VIEWPORTS = [
     console.log(JSON.stringify(report, null, 2));
   } finally {
     await browser.close();
+    if (ephemeralServer) await new Promise((r) => ephemeralServer.close(r));
   }
 })().catch((err) => {
   console.error('\n❌ [CDP 响应式断言未通过]:', err.message);

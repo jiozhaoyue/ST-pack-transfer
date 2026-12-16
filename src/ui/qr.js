@@ -256,19 +256,23 @@ export function fitImageSize(width, height, maxSide = IMAGE_MAX_SIDE) {
 export const FRAME_MAX_SIDE = 640;
 
 /**
+ * 摄像头轨道长边硬上限：既防 4K/8K 流把移动端标签页撑爆，
+ * 又不把竖屏 720×1280 / 1080×1920 误杀成 480×640 / 320×240 糊屏。
+ */
+const MAX_STREAM_SIDE = 1920;
+
+/**
  * 摄像头请求约束。
  *
- * 一味要 `ideal` 会在某些机型上选到最高分辨率；同时明确给出 `width/height ideal`
- * 与 `max` 上限、`frameRate ideal/max`，让浏览器选出「够辨认二维码但显存/内存友好」的轨道。
- * `max` 是硬上限：手机若不遵守 ideal 仍返回 4K/8K 流，视频解码与画布都会把标签页撑爆
- * （用户实测现象：一打开摄像头浏览器直接闪退）。遇到只支持更高规格的机型时由
- * `scan()` 内的 OverconstrainedError 重试退到仅 `facingMode`，不会卡死。
- * `facingMode: 'environment'` 保留（扫别人的码用后置）。
+ * 竖屏手机（Android WebView / Camera2）上报的轨道维度可能是 720×1280 或 1080×1920；
+ * 此前 `height: { max: 1080 }` 会直接拒掉竖屏 720p/1080p，导致浏览器回退到 480×640 甚至
+ * 320×240 低分辨率糊屏。改为双轴 `max: MAX_STREAM_SIDE`（1920）：横竖屏 720p/1080p 均放行，
+ * 4K/8K 仍被拦截；遇到只支持更高规格的机型由 `scan()` 的 OverconstrainedError 重试兜底。
  */
 const CAMERA_CONSTRAINTS = Object.freeze({
   facingMode: { ideal: 'environment' },
-  width: { ideal: 1280, max: 1920 },
-  height: { ideal: 720, max: 1080 },
+  width: { ideal: 1280, max: MAX_STREAM_SIDE },
+  height: { ideal: 720, max: MAX_STREAM_SIDE },
   frameRate: { ideal: 30, max: 30 },
 });
 
@@ -285,22 +289,55 @@ function stopStreamTracks(stream) {
 }
 
 /**
- * 轨道级降分辨率兜底：部分移动端内核对 `getUserMedia` 的 `max` 约束不生效，
- * 仍会返回 4K 流。拿到流后再对视频轨 `applyConstraints({ width: { max }, height: { max } })`，
- * 让浏览器在解码侧直接缩放；不支持 applyConstraints 或拒绝时静默忽略（后续画布仍会降采样）。
- * 必须走有界等待：驱动挂起时 `applyConstraints` 可能永不让步，不能把整个 `scan()`
- * 卡在挂流之前——否则控制器拿不到 stopScan，取消后已获取的轨道无人 stop。
+ * 轨道级分辨率与连续对焦调优（替代原先无条件破坏性降分辨率）：
+ * 1. 先读 `track.getSettings()`：仅当实际流超过 `MAX_STREAM_SIDE`（如忽略约束仍返回 4K/8K）
+ *    或帧率过高（>35fps）、或驱动未提供尺寸信息时，才发带 `ideal` 且保持横竖屏方向的降采样约束；
+ *    已经是 720p/1080p 的正常流绝不触发二次协商，避免 Android WebView 掉分辨率或重置对焦。
+ * 2. 检查 `track.getCapabilities()`：若支持连续自动对焦（`focusMode: 'continuous'`）且当前未开启，
+ *    通过 `advanced` 约束启用连续对焦，避免多摄/Camera2 停在失焦态。
+ * 3. 全程有界等待 + 响应取消，驱动不支持或超时时静默保留原流。
  */
-async function downscaleStreamTracks(stream, signal) {
+async function tuneStreamTracks(stream, signal) {
   const track = stream?.getVideoTracks?.()?.[0] || null;
   if (!track || typeof track.applyConstraints !== 'function') return;
+
+  let settings = null;
   try {
-    await waitWithCancel(track.applyConstraints({
-      width: { max: 1920 },
-      height: { max: 1080 },
-      frameRate: { max: 30 },
-    }), { timeoutMs: CAMERA_PLAY_TIMEOUT_MS, signal });
-  } catch { /* 超时/取消/机型不支持：保持原流，画布侧继续降采样 */ }
+    if (typeof track.getSettings === 'function') settings = track.getSettings() || null;
+  } catch { settings = null; }
+
+  const width = Number(settings?.width) || 0;
+  const height = Number(settings?.height) || 0;
+  const fps = Number(settings?.frameRate) || 0;
+  const hasDims = width > 0 && height > 0;
+  const exceedsSize = hasDims && Math.max(width, height) > MAX_STREAM_SIDE;
+  const exceedsFps = fps > 35;
+
+  if (!hasDims || exceedsSize || exceedsFps) {
+    const isPortrait = hasDims && height > width;
+    const resizeConstraints = isPortrait
+      ? { width: { ideal: 720, max: 1080 }, height: { ideal: 1280, max: MAX_STREAM_SIDE }, frameRate: { ideal: 30, max: 30 } }
+      : { width: { ideal: 1280, max: MAX_STREAM_SIDE }, height: { ideal: 720, max: hasDims ? 1080 : MAX_STREAM_SIDE }, frameRate: { ideal: 30, max: 30 } };
+    try {
+      await waitWithCancel(track.applyConstraints(resizeConstraints), { timeoutMs: CAMERA_PLAY_TIMEOUT_MS, signal });
+    } catch { /* 超时/取消/机型不支持：保持原流，画布侧继续降采样 */ }
+  }
+
+  if (signal?.aborted) return;
+
+  let caps = null;
+  try {
+    if (typeof track.getCapabilities === 'function') caps = track.getCapabilities() || null;
+  } catch { caps = null; }
+
+  if (Array.isArray(caps?.focusMode) && caps.focusMode.includes('continuous') && settings?.focusMode !== 'continuous') {
+    try {
+      await waitWithCancel(
+        track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }),
+        { timeoutMs: 2000, signal },
+      );
+    } catch { /* 驱动不支持连续对焦约束时静默忽略 */ }
+  }
 }
 
 /**
@@ -620,9 +657,10 @@ export async function scan({ video, canvas, onResult, onError, onDetect, signal 
     return () => {};
   }
 
-  /* 轨道级降分辨率兜底（在挂流/播放之前）：部分移动端忽略 max 约束仍返回 4K 流。
-     有界等待 + 响应取消；取消时立即停轨道，不能让 applyConstraints 挂起拖死整个 scan()。 */
-  await downscaleStreamTracks(stream, signal);
+  /* 轨道级分辨率保护与连续对焦调优（在挂流/播放之前）：
+     只对真实超限（>1920 长边）流做保方向降采样，避免对正常 720p/1080p 触发二次协商糊屏，
+     并按能力开启 continuous 自动对焦。 */
+  await tuneStreamTracks(stream, signal);
   if (signal?.aborted) {
     stopStreamTracks(stream);
     try { video.srcObject = null; } catch { /* 只读 stub */ }
@@ -710,12 +748,22 @@ export async function scan({ video, canvas, onResult, onError, onDetect, signal 
    * 峰值内存从 ~50MB/帧降到 ~1.6MB/帧，且复用同一画布，只在 jsQR 兜底时按需读回像素。
    */
   let frameCtx = null;
-  const drawFrame = () => {
+  let frameIndex = 0;
+  const drawFrame = (preferCenterCrop = false) => {
     if (!canvas) return null;
     const width = video.videoWidth;
     const height = video.videoHeight;
     if (!width || !height) return null;
-    const fit = fitImageSize(width, height, FRAME_MAX_SIDE);
+    const minSide = Math.min(width, height);
+    /* 纯 jsQR 模式（无原生 BarcodeDetector）启用「偶帧全画幅 + 奇帧中心 1:1 裁切」：
+       两者统一锁在同一张 FRAME_MAX_SIDE×FRAME_MAX_SIDE 画布上，避免逐帧改 canvas 尺寸
+       触发缓冲区重分配；全画幅按比例居中绘制、四周留黑边，中心裁切直接铺满整张画布。
+       原生检测模式不裁切，沿用等比 fit 尺寸（同一视频尺寸下恒定，不抖动）。 */
+    const dualMode = !nativeDetector && minSide > FRAME_MAX_SIDE;
+    const useCrop = preferCenterCrop && dualMode;
+    const fit = dualMode
+      ? { width: FRAME_MAX_SIDE, height: FRAME_MAX_SIDE }
+      : fitImageSize(width, height, FRAME_MAX_SIDE);
     if (!fit.width || !fit.height) return null;
     if (canvas.width !== fit.width || canvas.height !== fit.height) {
       canvas.width = fit.width;
@@ -727,7 +775,25 @@ export async function scan({ video, canvas, onResult, onError, onDetect, signal 
       if (!frameCtx) return null;
     }
     try {
-      frameCtx.drawImage(video, 0, 0, fit.width, fit.height);
+      if (useCrop) {
+        /* 中心 1:1 裁切：对应取景框区域，为 Android WebView (纯 jsQR) 识别高密度取件码保留原始锐度。 */
+        const sx = Math.floor((width - FRAME_MAX_SIDE) / 2);
+        const sy = Math.floor((height - FRAME_MAX_SIDE) / 2);
+        frameCtx.drawImage(video, sx, sy, FRAME_MAX_SIDE, FRAME_MAX_SIDE, 0, 0, fit.width, fit.height);
+      } else if (dualMode) {
+        /* 全画幅等比缩放到方形画布内居中：保留完整取景，不改变画布尺寸/不引入形变。 */
+        const scale = Math.min(FRAME_MAX_SIDE / width, FRAME_MAX_SIDE / height);
+        const dw = Math.max(1, Math.round(width * scale));
+        const dh = Math.max(1, Math.round(height * scale));
+        const dx = Math.floor((FRAME_MAX_SIDE - dw) / 2);
+        const dy = Math.floor((FRAME_MAX_SIDE - dh) / 2);
+        if (typeof frameCtx.clearRect === 'function') {
+          frameCtx.clearRect(0, 0, FRAME_MAX_SIDE, FRAME_MAX_SIDE);
+        }
+        frameCtx.drawImage(video, dx, dy, dw, dh);
+      } else {
+        frameCtx.drawImage(video, 0, 0, fit.width, fit.height);
+      }
       return { width: fit.width, height: fit.height };
     } catch {
       return null;
@@ -790,8 +856,10 @@ export async function scan({ video, canvas, onResult, onError, onDetect, signal 
       ticking = true;
       let raw = '';
       try {
-        /* 只绘制一次：原生检测消费降采样 canvas；仅 jsQR 兜底时才 getImageData 读回。 */
-        const fit = drawFrame();
+        /* 偶帧全画幅缩放（覆盖取景任意位置），奇帧在纯 jsQR 模式下做 1:1 中心裁切（高密码更锐利）。 */
+        const preferCenterCrop = !nativeDetector && (frameIndex % 2 === 1);
+        frameIndex += 1;
+        const fit = drawFrame(preferCenterCrop);
         if (nativeDetector) {
           raw = await tryNativeFrame(fit && canvas ? canvas : video);
         }

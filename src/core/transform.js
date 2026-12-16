@@ -1053,11 +1053,11 @@ export async function convert(sourcePath, targetPath, {
         if (!dryRun) {
           const rawBytes = await readEntry(entry);
           rawText = rawBytes
-            ? (typeof rawBytes === 'string' ? rawBytes : new TextDecoder('utf-8').decode(rawBytes))
+            ? (typeof rawBytes === 'string' ? rawBytes : JSON_DECODER.decode(rawBytes))
             : '{}';
         }
         const sanitizedJson = sanitizeSettingsJson(rawText);
-        const buf = new TextEncoder().encode(sanitizedJson);
+        const buf = JSON_ENCODER.encode(sanitizedJson);
         if (!dryRun) await writer.add(outPath, buf);
         report.copied(routed.hubPath, buf.byteLength);
         continue;

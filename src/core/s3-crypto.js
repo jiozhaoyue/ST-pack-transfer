@@ -5,7 +5,9 @@
  * 只在浏览器/Node 的 WebCrypto 上实现；不可用时由调用方降级为「不加密上传」并明确告知。
  */
 
-const MAGIC = new TextEncoder().encode('SPT1');
+import { encodeUtf8, toHex as bytesToHex } from './codec-utils.js';
+
+const MAGIC = encodeUtf8('SPT1');
 export const SALT_LEN = 16;
 export const IV_LEN = 12;
 export const ITERATIONS = 120000;
@@ -14,7 +16,7 @@ export const ITERATIONS = 120000;
    且与 `sha256Hex` 的输出格式天然一致）。此处保留既有导出名，避免改动调用点
    （`s3-client.js` / `backup-set-runner.js` / `transfer-runner.js` 均按
    `bytesToHex` 引用）。混用两套实现曾是 6 处独立轮子之一（2026-12-06 审计 A-4）。 */
-export { toHex as bytesToHex } from './codec-utils.js';
+export { bytesToHex };
 
 export function hasWebCrypto(crypto = globalThis.crypto) {
   return !!(crypto && crypto.subtle);
@@ -31,7 +33,7 @@ export function isEncrypted(bytes) {
 async function deriveKey(crypto, passphrase, salt) {
   const base = await crypto.subtle.importKey(
     'raw',
-    new TextEncoder().encode(String(passphrase)),
+    encodeUtf8(String(passphrase)),
     'PBKDF2',
     false,
     ['deriveKey']

@@ -10,7 +10,7 @@
  * 本模块只做纯逻辑与网络调用，不碰 DOM；redirectUri / baseUrl 由调用方传入。
  */
 
-import { toHex } from './codec-utils.js';
+import { encodeUtf8, toHex } from './codec-utils.js';
 
 const trimBase = (base) => {
   let b = String(base || '').trim().replace(/\/+$/, '');
@@ -112,7 +112,7 @@ export async function makePkce() {
   const verifier = randomToken(32);
   if (!globalThis.crypto?.subtle) return { verifier, challenge: '' };
   try {
-    const digest = await globalThis.crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier));
+    const digest = await globalThis.crypto.subtle.digest('SHA-256', encodeUtf8(verifier));
     return { verifier, challenge: base64url(new Uint8Array(digest)) };
   } catch {
     return { verifier, challenge: '' };

@@ -12,6 +12,7 @@
  */
 import * as zip from '../vendor/zip.js';
 import { zipIo } from './zip-io.js';
+import { decodeUtf8, encodeJson } from './codec-utils.js';
 
 export const CONTAINER_MANIFEST = 'manifest.json';
 export const CONTAINER_DIR = '_private/';
@@ -71,7 +72,7 @@ export async function packPrivateContainer(entries = [], meta = {}) {
   );
   const target = new zip.BlobWriter('application/zip');
   const writer = await zipIo.createWriter(target, { level: Number(meta.compressionLevel) || 5 });
-  await writer.add(CONTAINER_MANIFEST, new TextEncoder().encode(JSON.stringify(manifest, null, 2)));
+  await writer.add(CONTAINER_MANIFEST, encodeJson(manifest, 2));
   for (const entry of entries) {
     const path = String(entry.path || '').replace(/^\/+/, '');
     if (!path) continue;
@@ -96,7 +97,7 @@ export async function readPrivateContainer(source) {
     for await (const entry of reader.entries()) {
       if (entry.fileName === CONTAINER_MANIFEST) {
         try {
-          manifest = JSON.parse(new TextDecoder().decode(await entry.read()));
+          manifest = JSON.parse(decodeUtf8(await entry.read()));
         } catch {
           manifest = null;
         }
