@@ -61,7 +61,7 @@
 
 | 触发词 | 必读规范 | 铁律 |
 | --- | --- | --- |
-| 提交 / 推送 / 暂存区 / 最新 / 查远端 / fetch / pull / 落后远端 | `guides/iron-rules.md` 第 13、31 条 | 13、31 |
+| 提交 / 推送 / 暂存区 | `guides/iron-rules.md` 第 13、31 条 | 13、31 |
 | 硬编码 / 魔法数字 / 常量 / i18n | `frontend/i18n-and-settings.md` | 34 |
 | 绝对路径 / 脱敏 | `guides/public-repo-security.md` | 35 |
 | 规则 / 规范 / 注入 / 铁律 | 本目录 `iron-rules.md` | 18、19 |
