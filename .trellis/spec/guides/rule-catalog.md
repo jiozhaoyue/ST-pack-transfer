@@ -1,6 +1,6 @@
 # 规则目录（Rule Catalog）· 工程规则唯一真源
 
-**版本** v1.1.0 ｜ **生效** <DATE> ｜ **条数** 31 / 上限 31
+**版本** v1.1.1 ｜ **生效** <DATE> ｜ **条数** 31 / 上限 31
 
 配套文件：**`rule-details.md`**（95 条技术细则，逐条挂到下列规则并附原文证据）。
 
@@ -123,11 +123,11 @@
 
 ### R-12 Git 纪律
 
-`git add <显式路径>`，禁止 `-A` / `-u` / `git add .`。
+开工前必须先 `git fetch origin` 并 `git pull --ff-only` 核对远端，确认本地与 `origin/main` 同步且无未提交改动；落后或分叉不得开工，更不得 `push --force` 覆盖远端。
 
-提交前 `git diff --staged --name-only` 必须恰等于本次清单，出现计划外文件立即中止。完成即推 origin，禁推 upstream。仓库脚本内不得出现 `git add -A`。
+提交用 `git add <显式路径>`，禁止 `-A` / `-u` / `git add .`；提交前 `git diff --staged --name-only` 必须恰等于本次清单，出现计划外文件立即中止。推送前再 `git fetch` 复查远端无新提交，推送后核对本地与 `origin` 指向同一提交；完成即推 `origin`，禁推 upstream。仓库脚本内不得出现 `git add -A`。规则真源只写 `.trellis/spec/guides/`，`.workbuddy/memory/` 仅会话记录、不入库、不算规则交付。
 
-`校验：no-git-add-all`
+`校验：no-git-add-all + 人工（D-102 远端最新核对）`
 
 ---
 
@@ -318,6 +318,7 @@ web / 手机 / 竖屏三种形态下：功能按钮必须全部显示、不得�
 | R-11 | docs-sync | 自动 |
 | R-11 | kb-single-source | 自动（KB 真源 ↔ 代码 ↔ 站点数据零漂移） |
 | R-12 | no-git-add-all | 自动 |
+| R-12 | — | 人工（D-102 远端最新核对：开工/推送前 `git fetch` + 推送后核对 `origin`） |
 | R-13 | — | 人工 |
 | R-14 | — | 人工 |
 | R-15 | — | 人工 |
@@ -372,5 +373,6 @@ web / 手机 / 竖屏三种形态下：功能按钮必须全部显示、不得�
 
 | 版本 | 日期 | 变更 |
 | --- | --- | --- |
+| v1.1.1 | <DATE> | 扩写 R-12 Git 纪律并追加 D-102：开工与推送前必须 `git fetch`/`git pull --ff-only` 查远端保证本地最新，推送后核对 `origin`；规则只回流 `.trellis/spec/guides/`。 |
 | v1.1.0 | <DATE> | 补 6 条旧规则完全缺失的门类：R-25 性能预算、R-26 宿主原生优先、R-27 全平台一致、R-28 教程隔离、R-29 安装来源唯一、R-30 失败不静默。同步产出 `rule-details.md`（82 条技术细则，逐条挂规则 + 原文证据）。 |
 | v1.0.0 | <DATE> | 首版。由 `AGENTS.md`（876 行 / 36 条 / 含 7 处内部重复与 2 个重复标题）+ `CLAUDE.md`（491 条去重行中 383 行重复，78%）+ `GEMINI.md` / `copilot-instructions.md` / `.cursor/rules` 三处复制同一铁律 收敛为 24 条单一真源，并配套 14 个自动校验。 |

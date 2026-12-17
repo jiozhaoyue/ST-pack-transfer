@@ -6,12 +6,13 @@
 
 - `getUserMedia` 与 `video.play()` 一律用有界等待（`CAMERA_START_TIMEOUT_MS` / `CAMERA_PLAY_TIMEOUT_MS`），超时走 `onError({ reason: 'busy' })` 并切 `fallback`，不允许永久停在 `starting`。
 - 取消（`AbortSignal`）或超时后，迟到的 `MediaStream` 仍须通过 `track.stop()` 全部回收；`video.srcObject` 必须置空、`pause()` 调用。
-- 约束只带 `ideal` 偏好（`facingMode: 'environment'`、`width.ideal=1280`、`height.ideal=720`、`frameRate.ideal=30`），**不设 `max` 硬上限、不拦截 4K/8K**：硬上限会误杀竖屏 720×1280 / 1080×1920 并剥夺高分辨率机型的选择权；`OverconstrainedError` 时退回仅 `facingMode` 重试一次，不直接判死。
+- 约束只带 `ideal` 偏好（`facingMode: 'environment'`、`width.ideal=1920`、`height.ideal=1080`、`frameRate.ideal=30`），**不设 `max` 硬上限、不拦截 4K/8K**：硬上限会误杀竖屏 720×1280 / 1080×1920 并剥夺高分辨率机型的选择权；`OverconstrainedError` 时退回仅 `facingMode` 重试一次，不直接判死。
+- 挂流后若 `enumerateDevices()` 的 label 可读（如 `camera2 0, facing back`），必须识别并排除超广角/广角/微距/景深/长焦等定焦副摄：当前落到副摄或存在明确主摄标签时，停掉旧流并以 `deviceId: { exact }` 重开主摄；标签为空不猜测；主摄切流失败恢复默认后置流。判据：`pickMainRearCamera(devices, current)` 纯函数单测。
 
-## 2. 轨道级对焦调优 + 统一降采样画布
+## 2. 轨道级清晰度调优 + 统一降采样画布
 
-- 挂流后**不得对分辨率/帧率发二次降采样 `applyConstraints`**（不拦截 4K/8K，也不对竖屏正常流强制降档）；防内存峰值只靠绘制侧统一把帧缩到 `FRAME_MAX_SIDE=640` 复用画布。
-- 读取 `track.getCapabilities()`：若支持 `focusMode: 'continuous'` 且当前未开启，通过 `advanced` 约束启用连续自动对焦；失败或超时静默忽略，不阻塞检测循环。
+- 挂流后**不得对分辨率/帧率发任何降采样 `applyConstraints`**（不拦截 4K/8K，也不对竖屏正常流强制降档）；已是 1080p 及以上的流不发分辨率约束。仅当实际长边低于 `CAMERA_TARGET_LONG_SIDE=1920`（480p/720p）且能力允许时，按当前横竖屏方向发一次只带 `ideal` 的向上协商约束（1080p 级别，不设 `min`/`max`）；失败或超时静默保留原流。防内存峰值只靠绘制侧统一把帧缩到 `FRAME_MAX_SIDE=640` 复用画布。
+- 连续自动对焦：能力表支持 `focusMode: 'continuous'` 或能力表缺失（Android WebView 常见）且当前未开启时均须尝试；先 `applyConstraints({ advanced: [{ focusMode: 'continuous' }] })`，被拒再试顶层 `{ focusMode: 'continuous' }`；能力表明确不含 `continuous` 时跳过。每次尝试有界等待并响应 `AbortSignal`，失败静默忽略，不阻塞检测循环。
 - 每帧只绘制一次到复用 canvas，画布边长锁在 `FRAME_MAX_SIDE=640` 以内；原生 `BarcodeDetector` 与 `jsQR` 共用这张画布。
   - 纯 `jsQR` 模式统一使用固定 640×640 画布：偶帧全画幅等比居中留黑边（覆盖取景任意位置），奇帧中心 1:1 裁切铺满（高密度码保留锐度）；源图短边不足 640 时不裁切，按等比 fit 绘制。不得奇偶帧切换画布尺寸导致逐帧重建缓冲。
   - 原生检测模式按 `fitImageSize(width, height, 640)` 等比缩放（同一视频尺寸下恒定）。

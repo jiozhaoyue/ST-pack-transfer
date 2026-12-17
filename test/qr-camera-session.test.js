@@ -12,7 +12,7 @@
  * 本文件只用桩精确验证纯会话逻辑，不声称验证真实摄像头。
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { scan, FRAME_MAX_SIDE, CAMERA_START_TIMEOUT_MS, CAMERA_PLAY_TIMEOUT_MS } from '../src/ui/qr.js';
+import { scan, FRAME_MAX_SIDE, CAMERA_START_TIMEOUT_MS, CAMERA_PLAY_TIMEOUT_MS, CAMERA_TARGET_LONG_SIDE, pickMainRearCamera, buildResolutionUpgrade } from '../src/ui/qr.js';
 import { nativeDecodeReady, isUnsafeNativeBarcodeEnv } from '../src/ui/qr.js';
 import { installMinimalDom, makeElement } from './helpers/minimal-dom.js';
 import { localeOf } from '../src/i18n/index.js';
@@ -210,11 +210,13 @@ describe('高分辨率流降采样与命中闭环', () => {
     expect(canvas.__ctx.drawImage).toHaveBeenCalledWith(video, 0, 80, 640, 480);
     expect(canvas.__ctx.getImageData).toHaveBeenCalledWith(0, 0, 640, 640);
 
-    /* 不拦截 4K/8K：不得对轨道发降分辨率约束；流已释放。 */
-    expect(track.applyConstraints).not.toHaveBeenCalled();
+    /* 不拦截 4K/8K、不做降采样：不得出现带 width/height 的分辨率约束；仅允许尝试连续对焦约束。 */
+    expect(track.applyConstraints).not.toHaveBeenCalledWith(expect.objectContaining({ width: expect.anything() }));
+    expect(track.applyConstraints).toHaveBeenCalledTimes(1);
+    expect(track.applyConstraints).toHaveBeenCalledWith({ advanced: [{ focusMode: 'continuous' }] });
     const sent = globalThis.navigator.mediaDevices.getUserMedia.mock.calls[0][0];
-    expect(sent.video.width).toEqual({ ideal: 1280 });
-    expect(sent.video.height).toEqual({ ideal: 720 });
+    expect(sent.video.width).toEqual({ ideal: 1920 });
+    expect(sent.video.height).toEqual({ ideal: 1080 });
     expect(track.stop).toHaveBeenCalled();
     expect(video.srcObject).toBeNull();
     expect(video.pause).toHaveBeenCalled();
@@ -369,7 +371,7 @@ describe('Android / WebView 原生 BarcodeDetector 闪退防护（2026-12-15 com
     });
   });
 
-  it('竖屏 4K (2160×3840) 轨道不被硬拦截/降采样：约束无 max，不调用 applyConstraints', async () => {
+  it('竖屏 4K (2160×3840) 轨道不被硬拦截/降采样：约束无 max，不调用分辨率 applyConstraints', async () => {
     const { stream, track } = makeStream();
     track.getSettings = vi.fn(() => ({ width: 2160, height: 3840, frameRate: 30 }));
     globalThis.navigator.mediaDevices.getUserMedia = vi.fn(async () => stream);
@@ -382,10 +384,118 @@ describe('Android / WebView 原生 BarcodeDetector 闪退防护（2026-12-15 com
 
     expect(onResult).toHaveBeenCalledTimes(1);
     const constraints = globalThis.navigator.mediaDevices.getUserMedia.mock.calls[0][0].video;
-    expect(constraints.width).toEqual({ ideal: 1280 });
-    expect(constraints.height).toEqual({ ideal: 720 });
+    expect(constraints.width).toEqual({ ideal: 1920 });
+    expect(constraints.height).toEqual({ ideal: 1080 });
     expect(constraints.frameRate).toEqual({ ideal: 30 });
-    expect(track.applyConstraints).not.toHaveBeenCalled();
+    expect(track.applyConstraints).not.toHaveBeenCalledWith(expect.objectContaining({ width: expect.anything() }));
+    expect(track.applyConstraints).toHaveBeenCalledTimes(1);
+    expect(track.applyConstraints).toHaveBeenCalledWith({ advanced: [{ focusMode: 'continuous' }] });
     expect(track.stop).toHaveBeenCalled();
+  });
+
+  it('低分辨率 640×480 轨道向上协商到 1080p 级别（只带 ideal、不设 max）', async () => {
+    const { stream, track } = makeStream();
+    track.getSettings = vi.fn(() => ({ width: 640, height: 480, frameRate: 30, focusMode: 'continuous' }));
+    track.getCapabilities = vi.fn(() => ({
+      width: { max: 4096 },
+      height: { max: 3072 },
+      focusMode: ['manual', 'continuous'],
+    }));
+    const apply = vi.fn(async () => {});
+    track.applyConstraints = apply;
+    globalThis.navigator.mediaDevices.getUserMedia = vi.fn(async () => stream);
+    const video = makeVideo({ videoWidth: 640, videoHeight: 480 });
+    const canvas = makeCanvas();
+    const onResult = vi.fn();
+
+    await scan({ video, canvas, onResult });
+    await flush(6);
+
+    expect(onResult).toHaveBeenCalledTimes(1);
+    expect(apply).toHaveBeenCalledTimes(1);
+    expect(apply).toHaveBeenCalledWith({ width: { ideal: 1920 }, height: { ideal: 1440 } });
+  });
+
+  it('能力表缺失 focusMode 时仍乐观尝试连续对焦，advanced 失败回退顶层写法', async () => {
+    const { stream, track } = makeStream();
+    track.getSettings = vi.fn(() => ({ width: 1080, height: 1920, frameRate: 30 }));
+    track.getCapabilities = vi.fn(() => ({ width: { max: 1920 }, height: { max: 3840 } }));
+    const apply = vi.fn(async (constraints) => {
+      if (constraints.advanced) throw new Error('NotSupportedError');
+    });
+    track.applyConstraints = apply;
+    globalThis.navigator.mediaDevices.getUserMedia = vi.fn(async () => stream);
+    const video = makeVideo({ videoWidth: 1080, videoHeight: 1920 });
+    const canvas = makeCanvas();
+    const onResult = vi.fn();
+
+    await scan({ video, canvas, onResult });
+    await flush(6);
+
+    expect(onResult).toHaveBeenCalledTimes(1);
+    expect(apply).toHaveBeenCalledTimes(2);
+    expect(apply.mock.calls[0][0]).toEqual({ advanced: [{ focusMode: 'continuous' }] });
+    expect(apply.mock.calls[1][0]).toEqual({ focusMode: 'continuous' });
+  });
+
+  it('首轮流落到广角副摄时切回后置主摄（camera2 0）并停掉旧轨道', async () => {
+    const secondary = makeStream();
+    secondary.track.label = 'camera2 2, facing back';
+    secondary.track.getSettings = vi.fn(() => ({ deviceId: 'dev-wide', width: 1080, height: 1920 }));
+    secondary.track.getCapabilities = vi.fn(() => ({ focusMode: ['continuous'] }));
+    const main = makeStream();
+    main.track.label = 'camera2 0, facing back';
+    main.track.getSettings = vi.fn(() => ({ deviceId: 'dev-main', width: 1080, height: 1920, focusMode: 'continuous' }));
+    main.track.getCapabilities = vi.fn(() => ({ focusMode: ['continuous'] }));
+
+    const gum = vi.fn()
+      .mockResolvedValueOnce(secondary.stream)
+      .mockResolvedValueOnce(main.stream);
+    globalThis.navigator.mediaDevices.getUserMedia = gum;
+    globalThis.navigator.mediaDevices.enumerateDevices = vi.fn(async () => [
+      { kind: 'videoinput', deviceId: 'dev-main', label: 'camera2 0, facing back' },
+      { kind: 'videoinput', deviceId: 'dev-wide', label: 'camera2 2, facing back (ultra-wide)' },
+    ]);
+    const video = makeVideo({ videoWidth: 1080, videoHeight: 1920 });
+    const canvas = makeCanvas();
+    const onResult = vi.fn();
+
+    await scan({ video, canvas, onResult });
+    await flush(6);
+
+    expect(gum).toHaveBeenCalledTimes(2);
+    expect(gum.mock.calls[1][0].video.deviceId).toEqual({ exact: 'dev-main' });
+    expect(secondary.track.stop).toHaveBeenCalled();
+    expect(main.track.stop).toHaveBeenCalled();
+    expect(onResult).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('主摄选择与分辨率升级纯函数', () => {
+  it('副摄标签排除并优先 camera2 0；标签为空/已是主摄时不切换', () => {
+    const devices = [
+      { kind: 'videoinput', deviceId: 'wide', label: 'camera2 2, facing back (ultra-wide)' },
+      { kind: 'videoinput', deviceId: 'main', label: 'camera2 0, facing back' },
+      { kind: 'videoinput', deviceId: 'macro', label: 'camera2 3, facing back (macro)' },
+    ];
+    expect(pickMainRearCamera(devices, { deviceId: 'wide', label: 'camera2 2, facing back (ultra-wide)' })).toBe('main');
+    expect(pickMainRearCamera(devices, { deviceId: 'main', label: 'camera2 0, facing back' })).toBe('');
+    expect(pickMainRearCamera(devices, { deviceId: '', label: 'camera2 2, facing back' })).toBe('main');
+    expect(pickMainRearCamera([], {})).toBe('');
+    expect(pickMainRearCamera([
+      { kind: 'videoinput', deviceId: 'a', label: '' },
+      { kind: 'videoinput', deviceId: 'b', label: '' },
+    ], { deviceId: 'a', label: '' })).toBe('');
+  });
+
+  it('低分辨率流按方向升到目标长边，1080p 及以上返回 null 不做降采样', () => {
+    expect(buildResolutionUpgrade({ width: 720, height: 1280 }, { width: { max: 1920 }, height: { max: 3840 } }))
+      .toEqual({ width: { ideal: 1080 }, height: { ideal: 1920 } });
+    expect(buildResolutionUpgrade({ width: 640, height: 480 }, { width: { max: 4096 }, height: { max: 3072 } }))
+      .toEqual({ width: { ideal: 1920 }, height: { ideal: 1440 } });
+    expect(buildResolutionUpgrade({ width: 1080, height: 1920 }, { width: { max: 1920 }, height: { max: 3840 } })).toBeNull();
+    expect(buildResolutionUpgrade({ width: 2160, height: 3840 }, { width: { max: 4096 }, height: { max: 4096 } })).toBeNull();
+    expect(buildResolutionUpgrade(null, null)).toBeNull();
+    expect(CAMERA_TARGET_LONG_SIDE).toBe(1920);
   });
 });

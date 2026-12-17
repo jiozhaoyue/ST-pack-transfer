@@ -258,18 +258,88 @@ export const FRAME_MAX_SIDE = 640;
 /**
  * 摄像头请求约束。
  *
- * 竖屏手机（Android WebView / Camera2）上报的轨道维度可能是 720×1280 或 1080×1920；
- * `ideal` 仅作为浏览器择优偏好，**不设 `max` 硬上限、不拦截 4K/8K**——硬上限既会误杀
- * 竖屏流，也会剥夺高分辨率机型的选择权。真正的内存保护在绘制侧：无论轨道分辨率多大，
- * 都统一缩放到 `FRAME_MAX_SIDE=640` 复用画布再解码。遇到不支持约束的机型由 `scan()`
- * 的 OverconstrainedError 重试兜底。
+ * 手机多摄机型（华为/小米/三星等）在 Android WebView 下仅给 `facingMode: environment`
+ * 或偏低 `ideal` 时，约束选择器可能落到超广角/微距等定焦副摄（预览糊、近距扫码必糊）。
+ * 这里把 `ideal` 抬到 1080p 级别促使选择主摄，但**只带 `ideal`、不设 `max` 硬上限**：
+ * 4K/8K 流不被拦截，也不会因竖屏/低端机过约束直接失败；`OverconstrainedError` 时由
+ * `scan()` 退回仅 `facingMode` 重试。真正的内存保护在绘制侧：无论流多大都缩到
+ * `FRAME_MAX_SIDE=640` 复用画布再解码。
  */
 const CAMERA_CONSTRAINTS = Object.freeze({
   facingMode: { ideal: 'environment' },
-  width: { ideal: 1280 },
-  height: { ideal: 720 },
+  width: { ideal: 1920 },
+  height: { ideal: 1080 },
   frameRate: { ideal: 30 },
 });
+
+/** 低分辨率流向上协商的目标长边（只升不降；已有 ≥ 此值的流不触发任何分辨率约束）。 */
+export const CAMERA_TARGET_LONG_SIDE = 1920;
+
+/** 副摄标签特征：广角/超广角/微距/景深/长焦/单色等定焦或低质镜头。 */
+const SECONDARY_LENS_PATTERN = /(ultra[\s-]?wide|wide[\s-]?angle|ultrawide|macro|depth|tele(?:photo)?|mono(?:chrome)?|fisheye|periscope|广角|超广角|微距|景深|长焦|黑白)/i;
+/** 主摄标签特征：Android Chromium 常见 `camera2 0, facing back`，以及 main/primary/主摄。 */
+const MAIN_LENS_PATTERN = /(camera2?\s*0\b|\bmain\b|\bprimary\b|back[^,]*\b0\b|主摄|主摄像头)/i;
+/** 后置标签特征（中文/英文 WebView 均有）。 */
+const BACK_LENS_PATTERN = /(facing\s*back|\bback\b|environment|rear|后置|后摄|背面)/i;
+
+/**
+ * 从设备列表里挑出后置主摄 deviceId（纯函数，便于单测）。
+ *
+ * 仅在证据充分时返回可切换目标，避免把正常主摄误切成别的后置镜头：
+ * - 当前标签明显是副摄（广角/微距/景深等）→ 切到主摄（优先 `camera2 0`/main/主摄）；
+ * - 存在明确主摄标签且当前不是它 → 切到主摄；
+ * - 标签为空（未授权/不可读）或无任何后置标记 → 返回空串，不做猜测。
+ */
+export function pickMainRearCamera(devices, current = {}) {
+  const list = Array.isArray(devices) ? devices : [];
+  const cameras = list.filter((d) => d
+    && d.kind === 'videoinput'
+    && typeof d.deviceId === 'string'
+    && d.deviceId.length > 0
+    && typeof d.label === 'string'
+    && d.label.trim().length > 0);
+  if (cameras.length <= 1) return '';
+  const currentId = String(current?.deviceId || '');
+  const currentLabel = String(current?.label || '').toLowerCase();
+  const back = cameras.filter((d) => BACK_LENS_PATTERN.test(d.label.toLowerCase()));
+  if (!back.length) return '';
+
+  const isSecondary = (d) => SECONDARY_LENS_PATTERN.test(d.label.toLowerCase());
+  const main = back.find((d) => MAIN_LENS_PATTERN.test(d.label.toLowerCase()) && !isSecondary(d)) || null;
+  const currentIsSecondary = Boolean(currentLabel) && SECONDARY_LENS_PATTERN.test(currentLabel);
+  if (!main && !currentIsSecondary) return '';
+  const target = main || back.find((d) => !isSecondary(d)) || null;
+  if (!target) return '';
+  if (currentId && target.deviceId === currentId) return '';
+  if (currentLabel && target.label.toLowerCase() === currentLabel) return '';
+  if (currentLabel && MAIN_LENS_PATTERN.test(currentLabel) && !currentIsSecondary) return '';
+  return target.deviceId;
+}
+
+/**
+ * 低分辨率轨道向上协商约束（纯函数，便于单测）。
+ *
+ * 手机全屏取景在 720p/480p 流下会被高 DPI 屏放大成糊屏；当实际长边低于
+ * `CAMERA_TARGET_LONG_SIDE` 时，按当前横竖屏方向与能力上限推导一个更高的 `ideal`
+ * 尺寸（只带 ideal，不设 min/max）；已是 1080p/4K 及以上的流返回 `null`，**绝不降采样**。
+ */
+export function buildResolutionUpgrade(settings, caps) {
+  const width = Math.round(Number(settings?.width) || 0);
+  const height = Math.round(Number(settings?.height) || 0);
+  if (width <= 0 || height <= 0) return null;
+  const longSide = Math.max(width, height);
+  if (longSide >= CAMERA_TARGET_LONG_SIDE) return null;
+  let scale = CAMERA_TARGET_LONG_SIDE / longSide;
+  const capW = Number(caps?.width?.max) || 0;
+  const capH = Number(caps?.height?.max) || 0;
+  if (capW > 0) scale = Math.min(scale, capW / width);
+  if (capH > 0) scale = Math.min(scale, capH / height);
+  const targetW = Math.floor((width * scale) / 2) * 2;
+  const targetH = Math.floor((height * scale) / 2) * 2;
+  if (targetW <= 0 || targetH <= 0) return null;
+  if (targetW <= width && targetH <= height) return null;
+  return { width: { ideal: targetW }, height: { ideal: targetH } };
+}
 
 /** 摄像头取流、预览播放与解码库加载的有界等待上限：权限弹窗/驱动卡死必须有界退出。 */
 export const CAMERA_START_TIMEOUT_MS = 15000;
@@ -284,34 +354,106 @@ function stopStreamTracks(stream) {
 }
 
 /**
- * 轨道级连续对焦调优：**不对分辨率/帧率做二次降采样约束**（不拦截 4K/8K，也不误伤
- * 竖屏 720p/1080p 正常流）。仅检查 `track.getCapabilities()`：若支持连续自动对焦
- * （`focusMode: 'continuous'`）且当前未开启，通过 `advanced` 约束启用连续对焦，
- * 避免多摄/Camera2 停在失焦态；全程有界等待 + 响应取消，驱动不支持或超时静默保留原流。
+ * 轨道级清晰度调优：
+ * 1. 仅在当前流长边不足 `CAMERA_TARGET_LONG_SIDE`（480p/720p）且能力允许时，发一次
+ *    保持横竖屏方向的向上协商 `ideal` 约束（1080p 级别）；已是 1080p/4K/8K 的流绝不发
+ *    分辨率约束、不做任何降采样（防内存峰值仍由绘制侧统一 640 画布承担）。
+ * 2. 连续自动对焦：Android WebView 的能力表经常不暴露 `focusMode`，但仍接受
+ *    `applyConstraints`。因此能力表缺失时也乐观尝试，先 `advanced` 再顶层写法；
+ *    能力表明确不支持 continuous 时跳过。全程有界等待 + 响应取消，失败静默保留原流。
  */
 async function tuneStreamTracks(stream, signal) {
   const track = stream?.getVideoTracks?.()?.[0] || null;
   if (!track || typeof track.applyConstraints !== 'function') return;
 
-  let settings = null;
-  try {
-    if (typeof track.getSettings === 'function') settings = track.getSettings() || null;
-  } catch { settings = null; }
-
-  if (signal?.aborted) return;
-
+  const readSettings = () => {
+    try {
+      return typeof track.getSettings === 'function' ? (track.getSettings() || null) : null;
+    } catch {
+      return null;
+    }
+  };
+  let settings = readSettings();
   let caps = null;
   try {
     if (typeof track.getCapabilities === 'function') caps = track.getCapabilities() || null;
   } catch { caps = null; }
 
-  if (Array.isArray(caps?.focusMode) && caps.focusMode.includes('continuous') && settings?.focusMode !== 'continuous') {
+  if (signal?.aborted) return;
+
+  /* 1. 低分辨率向上协商（只升不降；失败/超时保留原流） */
+  const upgrade = buildResolutionUpgrade(settings, caps);
+  if (upgrade) {
     try {
-      await waitWithCancel(
-        track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }),
-        { timeoutMs: 2000, signal },
-      );
-    } catch { /* 驱动不支持连续对焦约束时静默忽略 */ }
+      await waitWithCancel(track.applyConstraints(upgrade), { timeoutMs: 2000, signal });
+      settings = readSettings() || settings;
+    } catch { /* 驱动不支持/超时：保留原分辨率 */ }
+  }
+  if (signal?.aborted) return;
+
+  /* 2. 连续自动对焦（能力表缺失也尝试；明确无 continuous 则跳过） */
+  const modes = Array.isArray(caps?.focusMode) ? caps.focusMode : null;
+  const mayContinuous = !modes || modes.includes('continuous');
+  if (mayContinuous && settings?.focusMode !== 'continuous') {
+    const attempts = [
+      { advanced: [{ focusMode: 'continuous' }] },
+      { focusMode: 'continuous' },
+    ];
+    for (const constraints of attempts) {
+      if (signal?.aborted) return;
+      try {
+        await waitWithCancel(track.applyConstraints(constraints), { timeoutMs: 2000, signal });
+        break;
+      } catch { /* 尝试下一种写法；都失败则静默保留原对焦行为 */ }
+    }
+  }
+}
+
+/**
+ * 读取可用的视频输入设备（有界等待，枚举失败/超时返回空数组）。
+ * 权限授予前 label 为空，授权后 Android WebView 通常返回 `camera2 0, facing back` 等。
+ */
+async function listVideoInputs(signal) {
+  const md = typeof navigator !== 'undefined' ? navigator.mediaDevices : null;
+  if (typeof md?.enumerateDevices !== 'function') return [];
+  try {
+    const devices = await waitWithCancel(md.enumerateDevices(), { timeoutMs: 3000, signal });
+    return Array.isArray(devices) ? devices : [];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * 若首轮流落到广角/微距等定焦副摄，停掉它并切回后置主摄；
+ * 切换失败/超时则恢复默认后置流，不让用户停在无画面状态。
+ * 取消（AbortError）向上抛出，由调用方统一收口。
+ */
+async function preferMainCameraStream(stream, signal) {
+  const track = stream?.getVideoTracks?.()?.[0] || null;
+  if (!track) return stream;
+  let current = { deviceId: '', label: typeof track.label === 'string' ? track.label : '' };
+  try {
+    if (typeof track.getSettings === 'function') {
+      const s = track.getSettings() || {};
+      current = { deviceId: String(s.deviceId || ''), label: current.label };
+    }
+  } catch { /* 只读 stub */ }
+  const preferredId = pickMainRearCamera(await listVideoInputs(signal), current);
+  if (!preferredId) return stream;
+  if (signal?.aborted) {
+    const err = new Error('aborted');
+    err.name = 'AbortError';
+    throw err;
+  }
+
+  stopStreamTracks(stream);
+  try {
+    return await requestCameraStream({ ...CAMERA_CONSTRAINTS, deviceId: { exact: preferredId } }, signal);
+  } catch (err) {
+    if (err?.name === 'AbortError') throw err;
+    /* 主摄被占用/切换失败：恢复默认后置流（仍带 ideal 约束，不设硬上限） */
+    return requestCameraStream(CAMERA_CONSTRAINTS, signal);
   }
 }
 
@@ -597,7 +739,7 @@ export async function scan({ video, canvas, onResult, onError, onDetect, signal 
   }
   let stream = null;
   try {
-    /* 先用带 max 上限的约束；个别机型只认高规格（OverconstrainedError）时退回仅 facingMode，
+    /* 先用 1080p ideal 的主摄友好约束；个别机型不认约束（OverconstrainedError）时退回仅 facingMode，
        不让用户落进“永远开不了相机”的死路。迟到流由 requestCameraStream 统一回收。 */
     stream = await requestCameraStream(CAMERA_CONSTRAINTS, signal);
   } catch (err) {
@@ -632,9 +774,29 @@ export async function scan({ video, canvas, onResult, onError, onDetect, signal 
     return () => {};
   }
 
-  /* 轨道级分辨率保护与连续对焦调优（在挂流/播放之前）：
-     只对真实超限（>1920 长边）流做保方向降采样，避免对正常 720p/1080p 触发二次协商糊屏，
-     并按能力开启 continuous 自动对焦。 */
+  /* 多摄手机（华为/小米/三星等）：WebView 可能默认打开广角/微距定焦副摄导致画面发糊。
+     权限授予后按设备 label 识别并切回后置主摄；失败恢复默认流，不中断扫码。 */
+  try {
+    stream = await preferMainCameraStream(stream, signal);
+  } catch (err) {
+    stopStreamTracks(stream);
+    if (signal?.aborted || err?.name === 'AbortError') return () => {};
+    if (err?.name === 'TimeoutError') {
+      onError?.(t('qr.cameraTimeout'), { reason: 'busy', detail: 'camera start timeout' });
+      return () => {};
+    }
+    const info = classifyCameraError(err);
+    onError?.(t('qr.cameraFailed', { msg: info.detail || t('qr.permissionDenied') }), info);
+    return () => {};
+  }
+  if (signal?.aborted) {
+    stopStreamTracks(stream);
+    try { video.srcObject = null; } catch { /* 只读 stub */ }
+    return () => {};
+  }
+
+  /* 轨道级清晰度调优（在挂流/播放之前）：低分辨率流向上协商到 1080p 级别、
+     已是高分辨率的流不降采样；并按能力/乐观兜底开启 continuous 连续自动对焦。 */
   await tuneStreamTracks(stream, signal);
   if (signal?.aborted) {
     stopStreamTracks(stream);
