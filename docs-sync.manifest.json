@@ -38,14 +38,14 @@
     "docs/public/queue-and-logs.md": "9c1fca558e224a531f7bb0fa0193b4d0729d3713e8c2a46c142956e6d2ed2c2d",
     "docs/public/restore.en.md": "b289b6a723381942bd109a35791ad6f3b01a1df614fffa67a166a45be0192b25",
     "docs/public/restore.md": "efdd135105e352ad4a36f8fa99e9b200082b7302774da6bc5b67eda890edff70",
-    "docs/public/search.json": "1111fc6f2d7b70df06f4aed92c06c1955668fb48f659a5f8f09363088459aa6f",
+    "docs/public/search.json": "11134969e281e125e2b57a464ddf4b50da5828111a548f6e58acd4ee3f15395d",
     "docs/public/storage.en.md": "b1a9b1225f687a8ffd0c82930d5679a5b851d14e3c9cfe60c4d728a50f620946",
     "docs/public/storage.md": "724c03853183a3fc54a9102d57d28da878319df854727aa0f652c11f3962e18d",
     "docs/public/style.css": "f5cd38dcf7c31c4e1c0d365c87047e4d1ee1e937a460aa4136f2efce3c4ac18c",
     "docs/public/testing.en.md": "f0efdf5f07d57959a6338ac4e5338f7b9728b2071ff1f31c46228c75bb4ed50c",
     "docs/public/testing.md": "1a9c69c9fc05820631736d98a55f9efcea1f0c49d9b3fb02110950eaee9ddc71",
-    "docs/public/transfer.en.md": "1791f7f4f2bb0a7f05e6ff549474d3490beda930a2dc2524ac427d44d0ccf9e8",
-    "docs/public/transfer.md": "6fea27a1467ae6ef665c21aac50cd43b9af43f77d7ed1dd5171e5577d7900667",
+    "docs/public/transfer.en.md": "79ea5513a3bbabb67fcedd9e11bd5f35909d310b35a977969407823102f458d6",
+    "docs/public/transfer.md": "3974ac2ab60873c06d9f9430b81739e85bb9b6238d2f0ce472e819ee3f42eeb6",
     "docs/public/tutorial.en.md": "f05a79718cf3e9712b4dbd38e3dc86d70f20d9e3c1d754b55caba6ae1da01d48",
     "docs/public/tutorial.md": "2b576784b52b17c99270e161ab3e87b5278a2c013ad8edaf3e50cacc3a6eb627"
   },
@@ -103,8 +103,8 @@
       "zh": "docs/public/transfer.md",
       "en": "docs/public/transfer.en.md",
       "translation": "required",
-      "sourceHash": "6fea27a1467ae6ef665c21aac50cd43b9af43f77d7ed1dd5171e5577d7900667",
-      "translationHash": "1791f7f4f2bb0a7f05e6ff549474d3490beda930a2dc2524ac427d44d0ccf9e8"
+      "sourceHash": "3974ac2ab60873c06d9f9430b81739e85bb9b6238d2f0ce472e819ee3f42eeb6",
+      "translationHash": "79ea5513a3bbabb67fcedd9e11bd5f35909d310b35a977969407823102f458d6"
     },
     {
       "zh": "docs/public/storage.md",

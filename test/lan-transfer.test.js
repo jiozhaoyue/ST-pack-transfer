@@ -26,6 +26,7 @@ import {
   formatRate,
   fromBase64Url,
   probeDirectCapability,
+  probeDirectEnvironment,
   progressPercent,
   readSignalPayload,
   toBase64Url,
@@ -300,14 +301,25 @@ describe('直连能力探测', () => {
     expect(r.detail).toContain('HTTPS');
   });
 
-  it('无 WebRTC 明确不可直连，并给出替代通道', () => {
+  it('非安全上下文且 RTC 不可见时仍优先报安全上下文（Chromium [SecureContext] 隐藏 RTC）', () => {
+    const r = probeDirectCapability({ isSecureContext: false, hasRTC: false });
+    expect(r.direct).toBe(false);
+    expect(r.route).toBe('insecure-context');
+    expect(r.code).toBe('LAN_INSECURE_CONTEXT');
+    expect(r.reason).toBe('当前地址不是安全上下文');
+  });
+
+  it('无 WebRTC 明确不可直连，并给出替代通道与换浏览器指引', () => {
     const r = probeDirectCapability({ isSecureContext: true, hasRTC: false });
     expect(r.direct).toBe(false);
     expect(r.reason).toContain('不支持直连');
     expect(r.route).toBe('no-rtc');
     expect(r.code).toBe('LAN_NO_RTC');
-    expect(r.actions.map((a) => a.id)).toEqual(expect.arrayContaining(['switch-cloud', 'switch-qr']));
+    expect(r.actions.map((a) => a.id)).toEqual(
+      expect.arrayContaining(['use-webrtc-browser', 'switch-cloud', 'switch-qr']),
+    );
     expect(r.detail).toContain('云端');
+    expect(r.detail).toContain('Chrome');
   });
 
   it('安全上下文 + 有 WebRTC 才可直连（无出路清单）', () => {
@@ -315,6 +327,25 @@ describe('直连能力探测', () => {
       .toEqual({
         direct: true, reason: '', code: '', route: '', actions: [], detail: '',
       });
+  });
+
+  it('环境探测返回 secure/hasRtc/rtcError/origin/userAgent 供日志排障', () => {
+    expect(probeDirectEnvironment({
+      isSecureContext: true,
+      hasRTC: false,
+      rtcError: 'SecurityError',
+      origin: 'https://127.0.0.1:8443',
+      userAgent: 'TestAgent/1',
+    })).toEqual({
+      secure: true,
+      hasRtc: false,
+      rtcError: 'SecurityError',
+      origin: 'https://127.0.0.1:8443',
+      userAgent: 'TestAgent/1',
+    });
+    expect(probeDirectEnvironment({ isSecureContext: false, hasRTC: true })).toMatchObject({
+      secure: false, hasRtc: true, rtcError: '',
+    });
   });
 });
 

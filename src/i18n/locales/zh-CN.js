@@ -1684,6 +1684,7 @@ export default {
   'lan.log.answerGenerated': '对等回执码已生成',
   'lan.log.connectingPeer': '正在与对端建立长连接...',
   'lan.log.connectFailed': '连接失败: {msg}',
+  'lan.log.directUnavailable': '局域网直连不可用：{reason}（code={code} secure={secure} rtc={rtc} origin={origin} ua={ua}）',
   'lan.toast.peerReady': '局域网对等长连接已就绪',
   'lan.toast.pastePeerCode': '请先粘贴对端的互联码，或点生成/扫码',
   'lan.toast.answerGenerated': '回执码已生成，请交给发起端',

@@ -192,5 +192,22 @@ describe('peerSend', () => {
     expect(view.toasts).toContain(cap.reason);
     expect(view.toasts).not.toContain(t('lan.toast.tasksQueued', { n: files.length }));
     expect(view.toasts).not.toContain(t('lan.toast.selectPacksToSend'));
+    /* 挂载即写 WARN 诊断日志，含稳定 code 与环境事实，用户不再看到「日志里什么都没有」。 */
+    const warn = view.logs.find(([level, msg]) => level === 'WARN' && msg.includes('LAN_INSECURE_CONTEXT'));
+    expect(warn).toBeTruthy();
+    expect(warn[1]).toContain('secure=0');
+    expect(warn[1]).toContain('rtc=1');
+  });
+
+  it('HTTPS 下缺少 RTCPeerConnection 时落 no-rtc，并在日志写明 LAN_NO_RTC 诊断', async () => {
+    delete globalThis.RTCPeerConnection;
+    const view = makeView();
+    const panel = mountLanTransferPanel({ view, getSendTargets: async () => [] });
+    expect(typeof panel.peerSend).toBe('function');
+    const warn = view.logs.find(([level, msg]) => level === 'WARN' && msg.includes('LAN_NO_RTC'));
+    expect(warn).toBeTruthy();
+    expect(warn[1]).toContain('secure=1');
+    expect(warn[1]).toContain('rtc=0');
+    expect(view.state.send.phase).toContain('不支持直连');
   });
 });

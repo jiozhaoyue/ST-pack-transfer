@@ -1674,6 +1674,7 @@ export default {
   'lan.log.answerGenerated': 'Peer answer code generated',
   'lan.log.connectingPeer': 'Establishing persistent connection with peer...',
   'lan.log.connectFailed': 'Failed to connect: {msg}',
+  'lan.log.directUnavailable': 'LAN direct unavailable: {reason} (code={code} secure={secure} rtc={rtc} origin={origin} ua={ua})',
   'lan.toast.peerReady': 'LAN peer persistent connection ready',
   'lan.toast.pastePeerCode': 'Paste the peer link code first, or click generate/scan',
   'lan.toast.answerGenerated': 'Answer code generated; give it to the initiator',

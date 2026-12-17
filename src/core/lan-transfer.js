@@ -434,11 +434,57 @@ export function verifyTransfer(source = {}, received = {}) {
 }
 
 /**
+ * 采集直连所需的环境事实（纯逻辑 + 防御性读取，便于测试注入与日志诊断）。
+ *
+ * `hasRtc` 不只看 `typeof RTCPeerConnection`：还实际构造一次空 PC，区分
+ * 「全局不存在」与「构造被策略/扩展拒绝」。`rtcError` 记录失败原因供日志排查。
+ */
+export function probeDirectEnvironment(env = {}) {
+  const secure = env.isSecureContext !== undefined
+    ? Boolean(env.isSecureContext)
+    : (typeof window !== 'undefined' && Boolean(window.isSecureContext));
+  let hasRtc = false;
+  let rtcError = '';
+  if (env.hasRTC !== undefined) {
+    hasRtc = Boolean(env.hasRTC);
+    rtcError = hasRtc ? '' : String(env.rtcError || 'injected');
+  } else if (typeof RTCPeerConnection !== 'function') {
+    hasRtc = false;
+    rtcError = 'undefined';
+  } else {
+    try {
+      const pc = new RTCPeerConnection({ iceServers: [] });
+      try { pc.close(); } catch { /* 关闭失败不影响可用性判定 */ }
+      hasRtc = true;
+    } catch (err) {
+      hasRtc = false;
+      rtcError = String(err?.name || err?.message || err || 'construct-failed');
+    }
+  }
+  let origin = '';
+  try {
+    if (env.origin !== undefined) origin = String(env.origin);
+    else if (typeof location !== 'undefined') origin = String(location.origin || '');
+  } catch { origin = ''; }
+  let userAgent = '';
+  try {
+    if (env.userAgent !== undefined) userAgent = String(env.userAgent);
+    else if (typeof navigator !== 'undefined') userAgent = String(navigator.userAgent || '');
+  } catch { userAgent = ''; }
+  return { secure, hasRtc, rtcError, origin, userAgent };
+}
+
+/**
  * 当前环境能否直连，以及**连不上时怎么办**。
  *
  * WebRTC 要求**安全上下文**：`https` 或 `localhost` 可用；
  * 用 `http://<局域网IP>` 访问酒馆时**不是**安全上下文，`RTCPeerConnection` 会被拒。
  * 这条不是猜测——浏览器规范如此，且必须**如实告诉用户**，不能假装能连。
+ *
+ * 判定顺序：**先判安全上下文，再判 WebRTC**。Chromium 对非安全上下文按
+ * `[SecureContext]` 隐藏 `RTCPeerConnection`（`typeof` 直接是 undefined），
+ * 若先判 RTC 会把「非安全上下文」误报成「本浏览器不支持直连」，盖掉真正的
+ * 原因与出路（2026-12-18 用户 8443 排障实测）。
  *
  * ⚠️ 2026-12-08 实机截图反馈（主人明令）：旧实现只返回「当前地址不是安全上下文」
  * 这类**纯状态**，用户看完仍然不知道该做什么。现在每条不可用结论都必须带：
@@ -456,27 +502,9 @@ export function verifyTransfer(source = {}, received = {}) {
  *   actions: Array<{id: string, kind: string, target?: string}>, detail: string}}
  */
 export function probeDirectCapability(env = {}) {
-  const secure = env.isSecureContext !== undefined
-    ? env.isSecureContext
-    : (typeof window !== 'undefined' && Boolean(window.isSecureContext));
-  const hasRtc = env.hasRTC !== undefined
-    ? env.hasRTC
-    : (typeof RTCPeerConnection === 'function');
+  const info = probeDirectEnvironment(env);
 
-  if (!hasRtc) {
-    return {
-      direct: false,
-      reason: '本浏览器不支持直连',
-      code: 'LAN_NO_RTC',
-      route: 'no-rtc',
-      actions: [
-        { id: 'switch-cloud', kind: 'switch', target: 'cloud' },
-        { id: 'switch-qr', kind: 'switch', target: 'qr' },
-      ],
-      detail: '改用云端仓库或相册图片扫码传输',
-    };
-  }
-  if (!secure) {
+  if (!info.secure) {
     return {
       direct: false,
       reason: '当前地址不是安全上下文',
@@ -490,6 +518,20 @@ export function probeDirectCapability(env = {}) {
         { id: 'switch-qr', kind: 'switch', target: 'qr' },
       ],
       detail: '改用 localhost 或 HTTPS 打开，或放行此地址，或改走云端仓库与相册扫码',
+    };
+  }
+  if (!info.hasRtc) {
+    return {
+      direct: false,
+      reason: '本浏览器不支持直连',
+      code: 'LAN_NO_RTC',
+      route: 'no-rtc',
+      actions: [
+        { id: 'use-webrtc-browser', kind: 'how-to', target: 'webrtc-browser' },
+        { id: 'switch-cloud', kind: 'switch', target: 'cloud' },
+        { id: 'switch-qr', kind: 'switch', target: 'qr' },
+      ],
+      detail: '当前内核缺少 WebRTC，请改用 Chrome / Edge / Firefox 打开，或改走云端仓库与相册扫码传输',
     };
   }
   return {

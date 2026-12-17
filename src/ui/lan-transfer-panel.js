@@ -25,6 +25,7 @@ import {
   formatBytes,
   formatRate,
   probeDirectCapability,
+  probeDirectEnvironment,
   progressPercent,
   readSignalPayload,
   verifyTransfer,
@@ -407,7 +408,8 @@ function durationText(ms) {
 export function mountLanTransferPanel({ view, getSendTargets = null, onReceive = null } = {}) {
   if (!view || typeof document === 'undefined') return null;
 
-  const capability = probeDirectCapability();
+  const directEnv = probeDirectEnvironment();
+  const capability = probeDirectCapability({ isSecureContext: directEnv.secure, hasRTC: directEnv.hasRtc });
   const setSend = (patch) => view.setLan({ send: patch });
   const setRecv = (patch) => view.setLan({ recv: patch });
   const toast = (msg) => view.toast(msg);
@@ -525,6 +527,16 @@ export function mountLanTransferPanel({ view, getSendTargets = null, onReceive =
   });
 
   if (!capability.direct) {
+    /* 直连不可用不再静默：挂载即写一条诊断日志，记录稳定 code 与环境事实
+       （secure / rtc / origin / UA），用户排障时能在日志面板与导出日志里看到。 */
+    log('WARN', t('lan.log.directUnavailable', {
+      reason: capability.reason,
+      code: capability.code || '-',
+      secure: directEnv.secure ? '1' : '0',
+      rtc: directEnv.hasRtc ? '1' : '0',
+      origin: directEnv.origin || '-',
+      ua: (directEnv.userAgent || '-').slice(0, 160),
+    }));
     /* 页面初始态就把「怎么办」写在面板上，而不是等用户点了才弹一句原因。
        面板 phase 短、detail 承载做法（core 的 detail 已是四条出路的短句）。 */
     setSend({ phase: capability.reason, detail: capability.detail || t('lan.hintManual'), error: false });

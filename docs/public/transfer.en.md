@@ -54,7 +54,8 @@ The QR scanner uses two fully offline decoding paths with no external servers:
 | Loopback address | ✅ | ✅ | ✅ | Fully supported |
 | `http://192.168.x.x` (LAN IP) | ❌ | ❌ (hard-disabled by browser) | ✅ | Use photo / album scan or put HTTPS in front |
 | Mobile APK / native WebView shell (custom backend URL) | Shell-dependent | ✅ if camera permission granted | ✅ | Bypasses browser LAN block; falls back to album if ungranted |
-| Luker desktop (Tauri local shell) | ✅ | ✅ | ✅ | Local desktop window provides a secure context |
+| Luker desktop (Tauri local shell, Windows / macOS) | ✅ | ✅ | ✅ | System WebView2 / WKWebView provides WebRTC; fully supported |
+| Luker desktop (Tauri Linux / WebKitGTK engine) | ✅ | Engine-dependent | ✅ | WebKitGTK does not expose `RTCPeerConnection` to pages, so LAN direct reports "this browser does not support direct connection"; open the same HTTPS address in Chrome / Edge / Firefox, or use cloud / album scanning |
 | PureTavern Pages front-end (`https://`) | ✅ | ✅ | ✅ | Fully supported |
 
 ## Cloud backup: S3-compatible object storage
@@ -119,3 +120,57 @@ Four ways out, pick one:
 When you hit this message in the UI, use **`?` help** for the exact condition or **Docs** to come back to this
 section; **Show log** pins the stage and error code if you want to confirm exactly which step was blocked.
 </div>
+
+## LAN transfer environment matrix (self-signed HTTPS, remote tunnels and virtual LANs)
+
+### Two-step check: secure context first, then WebRTC
+
+1. **Secure context** `window.isSecureContext`: browsers trust only **HTTPS** (including pages reached after clicking "Advanced → Proceed" on a self-signed certificate warning) and the **loopback address**. `http://<LAN-IP>:<port>` is not trusted.
+2. **WebRTC available**: `typeof RTCPeerConnection === 'function'` and the constructor succeeds. In a non-secure context Chromium hides the interface per `[SecureContext]`, so the plugin checks the secure context first and reports "this address is not a secure context" (`LAN_INSECURE_CONTEXT`); only when the context is secure but the API is still missing or throws does it report "this browser does not support direct connection" (`LAN_NO_RTC`).
+
+### Scenario matrix
+
+| Scenario | Example | Secure context | P2P direct | How to get full support / notes |
+| --- | --- | --- | --- | --- |
+| Local loopback HTTP | `http://<loopback-host-or-address>:<port>` | ✅ (browser loopback exemption) | ✅ | Fully supported; if the Luker container only publishes the HTTPS port, use the HTTPS entry below |
+| Local loopback HTTPS (trusted or self-signed) | `https://<loopback-host>:<https-port>` | ✅ (trusted cert, or after "Advanced → Proceed") | ✅ | Fully supported; import the self-signed CA into the system or browser trust store to avoid repeated warnings |
+| LAN HTTPS (trusted certificate) | `https://<internal-hostname>:<port>` | ✅ | ✅ | Fully supported (both peers must be reachable on the same L2 subnet or the same virtual LAN) |
+| LAN HTTPS (self-signed / name mismatch) | `https://<LAN-IP>:<port>` | Browser stops at the certificate warning; ✅ after "Advanced → Proceed" | ✅ (after proceeding) | Fully supported; while the error page is shown the plugin never loads. Prefer a certificate whose SAN matches the hostname or a trusted internal CA |
+| LAN HTTP | `http://<LAN-IP>:<port>` | ❌ | ❌ (API hidden) | Browser hard limit; no front-end workaround. Put HTTPS / a trusted reverse proxy in front; or add the origin in Chromium's `chrome://flags/#unsafely-treat-insecure-origin-as-secure` (Edge uses the same flag at `edge://flags`) and restart; for the local machine only, forward the remote port over SSH to loopback; otherwise fall back to cloud or album scanning |
+| Remote tunnel (Cloudflare Tunnel / frp / ngrok providing HTTPS) | `https://<tunnel-domain>` | ✅ | Data path depends on both peers | A tunnel only makes the page HTTPS-trusted and remotely reachable; it does **not** relay transfer data and signalling is still manual QR / paste. This plugin uses no public STUN / TURN: direct works when both peers can reach each other on the same LAN or the same virtual LAN; across NAT / the public internet it usually fails — self-host TURN (not wired yet) or use cloud / USB transfer |
+| Virtual LAN (Tailscale, ZeroTier, WireGuard, OpenVPN) | HTTPS overlay hostname | ✅ once HTTPS is configured | Usually ✅ | Tailscale works with a MagicDNS hostname plus HTTPS certificates / `tailscale serve`; ZeroTier / WireGuard need their own trusted TLS (`http://<overlay-IP>` is still not a secure context). Without camera / microphone permission the browser may emit only mDNS `.local` candidates that cannot be resolved across subnets, so grant the scanner camera permission first; allow UDP/ICMP on the overlay and verify routing between peers |
+| Mobile APK / native WebView shell | HTTPS page inside the shell | ✅ (HTTPS) | Engine-dependent | Use the two-step console check; if the engine lacks WebRTC, open the same HTTPS address in an external Chrome / Edge / Firefox, or use album scanning / cloud |
+| Desktop Tauri shell (Linux / WebKitGTK) | Built-in window loading an HTTPS page | ✅ | ❌ | WebKitGTK does not expose `RTCPeerConnection` to pages; open the same HTTPS address in Chrome / Edge / Firefox |
+
+### Check the log first
+
+If direct transfer is unavailable, mounting the LAN panel writes one `WARN` log entry in this shape:
+
+```text
+LAN direct unavailable: <reason> (code=LAN_INSECURE_CONTEXT|LAN_NO_RTC secure=1/0 rtc=1/0 origin=<origin> ua=<user agent>)
+```
+
+| Code | Meaning | Next step |
+| --- | --- | --- |
+| `LAN_INSECURE_CONTEXT` | `isSecureContext=false`: the origin is not trusted (HTTP LAN IP, or still on the certificate warning page) | Follow the four ways out above: trusted HTTPS certificate, browser origin allowlist, loopback / SSH forwarding, cloud or album scanning |
+| `LAN_NO_RTC` | Secure context is fine, but `RTCPeerConnection` is missing or construction failed (`rtc=0`) | Switch to Chrome / Edge / Firefox; leave the WebKitGTK / Tauri built-in shell; disable extensions that block WebRTC; check `edge://policy` / `chrome://policy` and launch flags; otherwise use cloud or album scanning |
+
+Verify both steps directly in the browser DevTools Console:
+
+```js
+({ secure: window.isSecureContext, rtc: typeof RTCPeerConnection })
+```
+
+## Local self-signed HTTPS (Docker / HTTPS port) troubleshooting
+
+Local Docker deployments of Luker commonly expose a self-signed HTTPS port (for example mapped to host `8443`). Check in this order:
+
+1. **Confirm the scheme**: the URL must be `https://`; the same port normally speaks TLS only, so plain `http://` fails.
+2. **Handle the certificate warning**: on first visit the browser shows a privacy warning. Click "Advanced → Proceed" for a temporary trusted page, or import the self-signed CA into the system / browser trust store and restart the browser to remove the warning permanently.
+3. **Check certificate coverage**: the subject and SAN must cover the hostname you open. Opening a bare LAN IP often mismatches the certificate name (you can still proceed, but a hostname or a certificate with that IP in its SAN is recommended).
+4. **Container check**: confirm the Docker deployment mounts the certificate directory and maps the host HTTPS port to the container HTTPS port, then restart the container.
+5. **Console check**: run `({ secure, rtc })` from above in the page Console.
+   - `secure` is `false`: you are still on the certificate warning page or the origin is not HTTPS / loopback; follow the four secure-context ways out.
+   - `secure` is `true` but `rtc` is not `function`: the engine does not expose WebRTC. Linux Edge / Chrome / Firefox support it; if you are inside a Linux Tauri (WebKitGTK) built-in shell, open the same HTTPS address in the system browser; also check privacy extensions that block WebRTC and browser policy / launch flags.
+6. **Read plugin logs**: search the log panel or exported log for `LAN_INSECURE_CONTEXT` or `LAN_NO_RTC` and compare `secure=0/1`, `rtc=0/1`, `origin`, `ua`. For any other code, continue with the panel's `?` help / Docs / Show log guides.
+7. **Page loads but transfer fails**: the secure-context and WebRTC checks passed, so the issue is the network path. Verify both peers are on the same router / Wi-Fi / virtual LAN, AP isolation is off, firewalls allow UDP, and that camera permission was granted when crossing a virtual LAN so usable ICE candidates are exposed.

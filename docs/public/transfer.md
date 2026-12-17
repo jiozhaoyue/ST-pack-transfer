@@ -53,7 +53,8 @@ alt_lang: en
 | 本机回环地址访问 | ✅ | ✅ | ✅ | 完整可用 |
 | `http://192.168.x.x`（局域网 IP） | ❌ | ❌（浏览器硬禁用） | ✅ | 实时取景被拒，走拍照 / 相册扫码或改配 HTTPS |
 | 手机 APK / 原生 WebView 壳（自填后端 URL） | 依壳配置 | 壳授相机权限即 ✅ | ✅ | 脱离浏览器限制；壳未授权限时自动降级相册扫码 |
-| Luker 桌面端（Tauri 本机壳） | ✅ | ✅ | ✅ | 本机窗口安全上下文完整可用 |
+| Luker 桌面端（Tauri 本机壳，Windows / macOS） | ✅ | ✅ | ✅ | 系统 WebView2 / WKWebView 提供 WebRTC，完整可用 |
+| Luker 桌面端（Tauri Linux / WebKitGTK 内核） | ✅ | 依内核 | ✅ | WebKitGTK 不向网页暴露 `RTCPeerConnection`，局域网直连会报「本浏览器不支持直连」；请改用 Chrome / Edge / Firefox 打开同一 HTTPS 地址，或走云端 / 相册扫码 |
 | PureTavern 纯前端 Pages 部署（`https://`） | ✅ | ✅ | ✅ | 完整可用 |
 
 ## 云端备份：S3 兼容对象存储
@@ -117,3 +118,57 @@ alt_lang: en
 在界面上遇到这条提示时，直接点提示里的「`?` 帮助」看判定条件，或点「文档站」回到本节；
 想确认到底哪一步被拦，点「看日志」即可定位到具体阶段与错误码。
 </div>
+
+## 局域网传输环境矩阵（含自签 HTTPS、远程隧道与虚拟局域网）
+
+### 两步判定：先看安全上下文，再看 WebRTC
+
+1. **安全上下文** `window.isSecureContext`：浏览器只把 **HTTPS**（含自签证书点击「继续前往」后进入的页面）与**本机回环地址**视为受信来源；`http://<局域网IP>:<端口>` 不是。
+2. **WebRTC 可用**：`typeof RTCPeerConnection === 'function'` 且能成功构造。非安全上下文下 Chromium 会按 `[SecureContext]` 直接隐藏该接口，因此插件先判安全上下文，报「当前地址不是安全上下文」（错误码 `LAN_INSECURE_CONTEXT`）；只有安全上下文下仍缺失或构造抛错，才报「本浏览器不支持直连」（错误码 `LAN_NO_RTC`）。
+
+### 场景支持矩阵
+
+| 场景 | 访问方式示例 | 安全上下文 | 点对点直连 | 如何完整支持 / 说明 |
+| --- | --- | --- | --- | --- |
+| 本机回环 HTTP | `http://<回环主机名或回环地址>:<端口>` | ✅（浏览器对回环的天然豁免） | ✅ | 完整支持；Luker 容器若只发布 HTTPS 端口，请改走下面的 HTTPS 入口 |
+| 本机回环 HTTPS（受信或自签） | `https://<回环主机名>:<HTTPS端口>` | ✅（信任证书或浏览器点「高级 → 继续前往」后） | ✅ | 完整支持；建议把自签 CA 导入系统或浏览器受信根，避免每次告警 |
+| 局域网 HTTPS（受信证书） | `https://<内网域名或主机>:<端口>` | ✅ | ✅ | 完整支持（两端需同一二层网段或同一虚拟局域网可达） |
+| 局域网 HTTPS（自签证书 / 证书名称不匹配） | `https://<局域网IP>:<端口>` | 浏览器先停证书警告页；点「高级 → 继续前往」后为 ✅ | ✅（继续访问后） | 完整支持；未继续访问时停在错误页，插件不会加载；建议用带正确 SAN 的证书或受信内网 CA |
+| 局域网 HTTP | `http://<局域网IP>:<端口>` | ❌ | ❌（接口被浏览器隐藏） | 浏览器硬限制，前端无法绕过。改用 HTTPS 反向代理 / 受信证书；或在 Chromium 系浏览器打开 `chrome://flags/#unsafely-treat-insecure-origin-as-secure`（Edge 同项在 `edge://flags`）填入来源并重启；仅本机可 SSH 端口转发到回环；否则走云端或相册扫码兜底 |
+| 远程隧道（Cloudflare Tunnel / frp / ngrok 等提供 HTTPS） | `https://<隧道域名>` | ✅ | 数据面取决于两端网络 | 隧道只解决「页面 HTTPS 受信」与远程访问，**不中继传输数据**，信令仍是手工扫码 / 粘贴。本插件不接公网 STUN / TURN：两端在同一局域网或同一虚拟局域网内可达时直连可用；跨公网 / 不同 NAT 通常连不上，需自建 TURN 中继（尚未接线）或改用云端 / U 盘搬运 |
+| 虚拟局域网（Tailscale、ZeroTier、WireGuard、OpenVPN 等） | HTTPS 覆盖网域名 | 配好 HTTPS 后 ✅ | 通常 ✅ | Tailscale 可直接用 MagicDNS 域名配合 HTTPS 证书 / `tailscale serve`；ZeroTier / WireGuard 需自备受信 TLS（`http://<覆盖网IP>` 仍不是安全上下文）。无相机 / 麦克风授权时浏览器可能只发 mDNS `.local` 候选，跨网段无法解析，请先授权扫码取景权限；同时放行覆盖网 UDP/ICMP，并确认两端路由互通 |
+| 移动端 APK / 原生 WebView 壳 | 壳内加载 HTTPS 页面 | ✅（HTTPS） | 依内核 | 用控制台两步判定确认；内核缺失 WebRTC 时换外部 Chrome / Edge / Firefox 打开同一 HTTPS 地址，或走相册扫码 / 云端 |
+| 桌面 Tauri 壳（Linux / WebKitGTK） | 内置窗口打开 HTTPS 页面 | ✅ | ❌ | WebKitGTK 未向网页暴露 `RTCPeerConnection`；请改用 Chrome / Edge / Firefox 打开同一 HTTPS 地址 |
+
+### 排障先看日志
+
+局域网面板挂载时若不可直连，会写入一条 `WARN` 日志，格式如下：
+
+```text
+局域网直连不可用：<原因>（code=LAN_INSECURE_CONTEXT|LAN_NO_RTC secure=1/0 rtc=1/0 origin=<来源> ua=<浏览器标识>）
+```
+
+| 错误码 | 含义 | 下一步 |
+| --- | --- | --- |
+| `LAN_INSECURE_CONTEXT` | `isSecureContext=false`：当前来源不是受信上下文（HTTP 局域网 IP，或证书警告页未继续） | 按上一节四条出路处理：HTTPS 受信证书、浏览器白名单、回环 / SSH 转发、云端或相册扫码兜底 |
+| `LAN_NO_RTC` | 安全上下文正常，但 `RTCPeerConnection` 不存在或构造失败（`rtc=0`） | 换 Chrome / Edge / Firefox；退出 WebKitGTK / Tauri 内置壳；停用拦截 WebRTC 的扩展；检查 `edge://policy` / `chrome://policy` 与启动参数；仍不可用则走云端或相册扫码 |
+
+在浏览器开发者工具 Console 中可直接复核两步判定：
+
+```js
+({ secure: window.isSecureContext, rtc: typeof RTCPeerConnection })
+```
+
+## 本地自签 HTTPS（Docker / HTTPS 端口）排错步骤
+
+本地 Docker 部署 Luker 时常用自签证书把 HTTPS 端口（例如映射到宿主 `8443`）暴露出来；按以下顺序排查：
+
+1. **确认协议**：访问地址必须是 `https://`，同一端口通常只提供 TLS；用 `http://` 访问会失败。
+2. **处理证书警告页**：首次访问会看到「您的连接不是私密连接」。点「高级 → 继续前往」即可临时进入受信页面；或在系统 / 浏览器受信根中导入这张自签 CA 后重启浏览器，永久消除告警。
+3. **核对证书覆盖范围**：证书主体与 SAN 必须覆盖当前访问的主机名；用裸局域网 IP 访问常见证书名称不匹配（仍可点「继续前往」，但更推荐统一用域名访问，或签发带该 IP 的证书）。
+4. **容器检查**：确认 Docker 部署挂载了证书目录与 HTTPS 端口映射（宿主机端口 → 容器 HTTPS 端口）一致；容器重启后再访问。
+5. **控制台复核**：在页面 Console 执行上面的 `({ secure, rtc })`。
+   - `secure` 为 `false`：仍停留在证书警告页或来源不是 HTTPS / 回环，按「当前地址不是安全上下文」四条处理。
+   - `secure` 为 `true` 但 `rtc` 不是 `function`：当前内核未暴露 WebRTC。Linux Edge / Chrome / Firefox 本身支持；若你用的是 Linux Tauri（WebKitGTK）内置壳，请改用系统浏览器打开同一 HTTPS 地址；同时检查是否安装了拦截 WebRTC 的隐私扩展，或浏览器策略 / 启动参数禁用了 WebRTC。
+6. **看插件日志**：在日志面板或导出的日志中搜索 `LAN_INSECURE_CONTEXT` 或 `LAN_NO_RTC`，对照 `secure=0/1`、`rtc=0/1`、`origin`、`ua` 定位；若日志里出现的是其他错误码，按面板「`?` 帮助 / 文档站 / 看日志」三联引导继续查。
+7. **页面能开但传输连不上**：说明安全上下文与 WebRTC 判定已通过，问题在网络路径。检查两端是否在同一路由器 / 同一 Wi-Fi / 同一虚拟局域网，路由器是否开启 AP 隔离，防火墙是否放行 UDP，以及跨虚拟局域网时是否正确授权扫码取景权限以暴露可用 ICE 候选。
