@@ -3892,8 +3892,12 @@ function downloadTextFile(name, text){
   try {
     const blob=new Blob([String(text||'')],{type:'text/plain;charset=utf-8'});
     const url=URL.createObjectURL(blob);
-    const a=document.createElement('a'); a.href=url; a.download=name; a.click();
-    setTimeout(()=>URL.revokeObjectURL(url),1000);
+    const a=document.createElement('a');
+    a.href=url; a.download=name; a.rel='noopener'; a.style.display='none';
+    document.body.appendChild(a); // dom-scope:allow 下载锚点：临时 <a> 必须挂进文档 click() 才会触发下载，随后清理
+    a.click();
+    setTimeout(()=>{ try { a.remove(); } catch { /* 已移除 */ } },1000);
+    setTimeout(()=>URL.revokeObjectURL(url),60_000);
   } catch { toast(t('extmgr.exportFailed')); }
 }
 
@@ -6571,6 +6575,21 @@ async function copyDiagnostic(text) {
   const content = String(text || '');
   if (!content) { toast(t('toast.copyFailed')); return false; }
   if (!navigator.clipboard || typeof navigator.clipboard.writeText !== 'function') {
+    try {
+      if (typeof document !== 'undefined' && typeof document.execCommand === 'function') {
+        const ta = document.createElement('textarea');
+        ta.value = content;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        ta.style.pointerEvents = 'none';
+        document.body.appendChild(ta); // dom-scope:allow 非安全上下文复制兜底：临时 textarea 选区复制后立即移除
+        ta.select();
+        const ok = document.execCommand('copy');
+        ta.remove();
+        if (ok) { toast(t('toast.diagCopied')); return true; }
+      }
+    } catch { /* 回退失败则走提示 */ }
     toast(t('toast.copyFailed'));
     return false;
   }
@@ -7310,8 +7329,12 @@ async function cloudDownload(key) {
   const a = document.createElement('a');
   a.href = url;
   a.download = name;
+  a.rel = 'noopener';
+  a.style.display = 'none';
+  document.body.appendChild(a); // dom-scope:allow 下载锚点：临时 <a> 必须挂进文档 click() 才会触发下载，随后清理
   a.click();
-  setTimeout(() => URL.revokeObjectURL(url), 5000);
+  setTimeout(() => { try { a.remove(); } catch { /* 已移除 */ } }, 1000);
+  setTimeout(() => URL.revokeObjectURL(url), 120_000);
   C.status = t('cloud.downloaded', { name });
   act?.done(t('cloud.downloaded', { name }));
   renderCloud();
@@ -8032,6 +8055,7 @@ function openModal(title,desc,extraHtml,actions,opts={}){
 function closeModal(){
   const dlg=confirmDialogEl();
   if(!dlg) return;
+  dlg.classList.remove('is-error-modal');
   const closeBtn=document.getElementById('modal-close');
   if(closeBtn) closeBtn.hidden=false;
   const extraBox=document.getElementById('modal-extra');
@@ -8040,6 +8064,118 @@ function closeModal(){
   else dlg.removeAttribute('open');
   const acts=document.getElementById('modal-actions');
   if(acts) acts.innerHTML='';
+}
+
+function buildErrorDiagnosticBundle(opts = {}){
+  const appVer = (typeof document !== 'undefined' && document.getElementById('app-version')?.textContent) || '';
+  const vp = (typeof window !== 'undefined') ? `${window.innerWidth || 0}x${window.innerHeight || 0}` : 'headless';
+  const proto = (typeof location !== 'undefined' && location.protocol) ? location.protocol : '';
+  const ua = (typeof navigator !== 'undefined' && navigator.userAgent) ? String(navigator.userAgent).slice(0, 220) : '';
+  const headLines = [
+    '[ST-pack-transfer ERROR REPORT]',
+    `Time: ${new Date().toISOString()}`,
+    appVer ? `Version: ${appVer}` : '',
+    `Host: ${state.host || 'unknown'} | Mode: ${state.mode || 'unknown'} | Locale: ${getLocale()}`,
+    `Viewport: ${vp} | Protocol: ${proto}`,
+    ua ? `UA: ${ua}` : '',
+    opts.stage ? `Stage: ${opts.stage}` : '',
+    opts.errorCode ? `Code: ${opts.errorCode}` : '',
+    opts.correlationId ? `CorrelationId: ${opts.correlationId}` : '',
+    opts.entry ? `Entry: ${opts.entry}` : '',
+    opts.msg ? `Message: ${opts.msg}` : '',
+    opts.hint ? `Hint: ${opts.hint}` : '',
+    opts.detail ? `Detail: ${opts.detail}` : '',
+  ].filter(Boolean);
+  let rawLogs = '';
+  try {
+    const exported = typeof logger.exportText === 'function' ? logger.exportText() : logText();
+    const lines = String(exported || '').split('\n');
+    rawLogs = lines.slice(-80).join('\n').trim();
+  } catch { /* 日志不可读时保留摘要 */ }
+  const full = rawLogs ? `${headLines.join('\n')}\n\n--- RECENT REDACTED LOGS ---\n${rawLogs}` : headLines.join('\n');
+  return typeof logger.redact === 'function' ? logger.redact(full) : full;
+}
+
+function errorModalChannelsHtml(){
+  const list = Array.isArray(feedbackChannels.channels) ? feedbackChannels.channels : [];
+  const items = [];
+  for (const ch of list) {
+    const url = String(ch?.url || '');
+    if (!isSafeHttpUrl(url)) continue;
+    const label = hasKey(ch?.labelKey) ? t(ch.labelKey) : '';
+    if (!label) continue;
+    const title = hasKey(ch?.summaryKey) ? t(ch.summaryKey) : '';
+    items.push('<a class="btn em-channel-link" href="'+escapeHtml(url)+'" target="_blank" rel="noopener noreferrer"'
+      +' data-fbchannel="'+escapeHtml(String(ch?.id || ''))+'" title="'+escapeHtml(title)+'">'
+      +escapeHtml(label)+'</a>');
+  }
+  items.push('<button type="button" class="btn em-channel-issue" data-em-issue="1">'
+    +escapeHtml(tt('log.feedbackIssue', 'issue.submit'))+'</button>');
+  return items.join('');
+}
+
+let lastErrorModalAt = 0;
+function showErrorModal(opts = {}){
+  if (tutorialOverlayOpen()) return false;
+  const dlg = confirmDialogEl();
+  if (!dlg) return false;
+  const now = Date.now();
+  // 防连环异常在 1.5s 内把用户正在复制的报错弹窗冲掉
+  if (dlg.open && dlg.classList.contains('is-error-modal') && (now - lastErrorModalAt) < 1500) {
+    return false;
+  }
+  lastErrorModalAt = now;
+  const msg = String(opts?.msg || t('taskq.failUnknown')).trim();
+  const hint = String(opts?.hint || '').trim();
+  const corr = String(opts?.correlationId || '').trim();
+  const bundle = buildErrorDiagnosticBundle(opts);
+  const bodyHtml = '<div class="em-wrap">'
+    +'<div class="em-policy" role="alert">'
+      +'<strong class="em-policy-title">'+escapeHtml(t('errorModal.policyTitle'))+'</strong>'
+      +'<p class="em-policy-body">'+escapeHtml(t('errorModal.policyBody'))+'</p>'
+    +'</div>'
+    +(hint ? '<div class="em-hint">'+escapeHtml(hint)+'</div>' : '')
+    +'<div class="em-section-head">'+escapeHtml(t('errorModal.envHeading'))+'</div>'
+    +'<pre class="em-preview" tabindex="0">'+escapeHtml(bundle)+'</pre>'
+    +'<div class="em-channels-wrap">'
+      +'<span class="em-channels-lead">'+escapeHtml(t('errorModal.channelsLead'))+'</span>'
+      +'<div class="em-channels">'+errorModalChannelsHtml()+'</div>'
+    +'</div>'
+  +'</div>';
+
+  const copyBtn = document.createElement('button');
+  copyBtn.type = 'button';
+  copyBtn.className = 'btn accent em-copy-btn';
+  copyBtn.textContent = t('errorModal.copyAll');
+  copyBtn.addEventListener('click', async () => {
+    const ok = await copyDiagnostic(bundle);
+    if (ok) copyBtn.textContent = t('errorModal.copied');
+  });
+
+  const actionsList = [
+    { node: copyBtn },
+    { label: t('errorModal.downloadLog'), onClick: () => exportLog() },
+  ];
+  if (corr) {
+    actionsList.push({
+      label: t('errorModal.viewLog'),
+      onClick: () => {
+        closeModal();
+        focusLogByCorrelation(corr);
+      },
+    });
+  }
+  actionsList.push({ label: t('errorModal.close'), onClick: () => closeModal() });
+
+  openModal(t('errorModal.title'), msg, [bodyHtml], actionsList, { bodyClass: 'em-dialog-body' });
+  dlg.classList.add('is-error-modal');
+  const issueBtn = dlg.querySelector('[data-em-issue="1"]');
+  issueBtn?.addEventListener('click', () => {
+    closeModal();
+    if (typeof actions.openIssueReporter === 'function') actions.openIssueReporter();
+    else showPane('settings');
+  });
+  return true;
 }
 function openTrafficModal(onConfirm, { enabled = true, onNever, onCancel } = {}){
   if(!enabled || state.noTrafficPrompt){ onConfirm(); return; }
@@ -10456,15 +10592,24 @@ void refreshHostIdentity();
     /** 按关联 ID 定位日志（供根控制器与 E2E 断言复用）。 */
     focusLogByCorrelation,
     clearLogFocus,
-    /** 富结构提示（原因 + 怎么办 + 三联引导），根控制器可直接调用。 */
-    notifyFailure(opts){ showRichToast({
-      level:'error',
-      msg:String(opts?.msg||''),
-      hint:String(opts?.hint||''),
-      helpTopic:String(opts?.helpTopic||'log'),
-      docSlug:String(opts?.docSlug||'queue-and-logs'),
-      correlationId:String(opts?.correlationId||''),
-    }); },
+    showErrorModal,
+    /** 富结构提示（原因 + 怎么办 + 三联引导）+ 异常大弹窗（提醒复制日志与环境再提问）。 */
+    notifyFailure(opts){
+      const payload = {
+        level:'error',
+        msg:String(opts?.msg||''),
+        hint:String(opts?.hint||''),
+        stage:String(opts?.stage||''),
+        errorCode:String(opts?.errorCode||''),
+        entry:String(opts?.entry||''),
+        detail:String(opts?.detail||''),
+        helpTopic:String(opts?.helpTopic||'log'),
+        docSlug:String(opts?.docSlug||'queue-and-logs'),
+        correlationId:String(opts?.correlationId||''),
+      };
+      showRichToast(payload);
+      if (opts?.silentModal !== true) showErrorModal(payload);
+    },
   };
 }
 

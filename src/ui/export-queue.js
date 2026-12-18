@@ -22,17 +22,49 @@ import { t } from '../i18n/index.js';
 import { formatBytes } from '../core/format-model.js';
 export { formatBytes } from '../core/format-model.js';
 
-export function triggerBlobDownload(blob, name) {
+function mimeForDownloadName(name) {
+  const lower = String(name || '').toLowerCase();
+  if (lower.endsWith('.zip')) return 'application/zip';
+  if (lower.endsWith('.json')) return 'application/json;charset=utf-8';
+  if (lower.endsWith('.md')) return 'text/markdown;charset=utf-8';
+  if (lower.endsWith('.txt') || lower.endsWith('.log')) return 'text/plain;charset=utf-8';
+  return 'application/octet-stream';
+}
+
+export function triggerBlobDownload(blob, name, { allowEmpty = false } = {}) {
+  if (!blob || typeof blob.size !== 'number') {
+    return { ok: false, reason: 'missing-blob', size: 0 };
+  }
+  if (!allowEmpty && blob.size <= 0) {
+    return { ok: false, reason: 'empty-blob', size: 0 };
+  }
   // Node/Vitest 降级：无 DOM 时跳过浏览器下载动作（状态机路径仍被单测覆盖）
-  if (typeof document === 'undefined') return;
-  const url = URL.createObjectURL(blob);
+  if (typeof document === 'undefined') {
+    return { ok: true, reason: 'headless-skip', size: blob.size };
+  }
+  // OPFS File 句柄常带空 MIME，零拷贝包一层明确类型，避免部分移动端浏览器/WebView 忽略下载
+  const payload = blob.type ? blob : new Blob([blob], { type: mimeForDownloadName(name) });
+  const url = URL.createObjectURL(payload);
   const a = document.createElement('a');
   a.href = url;
-  a.download = name;
-  document.body.appendChild(a); // dom-scope:allow 下载锚点：临时 <a> 必须挂进文档 click() 才会触发下载，紧随其后即 removeChild
-  a.click();
-  document.body.removeChild(a);
-  setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  a.download = String(name || 'download.bin');
+  a.rel = 'noopener';
+  a.style.display = 'none';
+  document.body.appendChild(a); // dom-scope:allow 下载锚点：临时 <a> 必须挂进文档 click() 才会触发下载，紧随其后清理
+  try {
+    a.click();
+  } finally {
+    // 延迟 1s 移除节点，兼容异步读取锚点属性的移动端 WebView，同时避免 DOM 残留
+    setTimeout(() => {
+      try {
+        if (a.parentNode) a.parentNode.removeChild(a);
+      } catch { /* 已移除 */ }
+    }, 1000);
+    setTimeout(() => {
+      try { URL.revokeObjectURL(url); } catch { /* 已释放 */ }
+    }, 120_000);
+  }
+  return { ok: true, reason: 'download', size: payload.size };
 }
 
 /**

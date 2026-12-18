@@ -95,7 +95,7 @@ import { createTransferRunner } from './src/app/transfer-runner.js';
 import { uploadBackupSet, updateSetRegistry } from './src/app/backup-set-runner.js';
 import { openEntrySession, safeSegment, timestampName, isDeltaArchiveName } from './src/core/backup-set.js';
 import { pruneFullSnapshots } from './src/core/transfer-prune.js';
-import { ExportQueue } from './src/ui/export-queue.js';
+import { ExportQueue, triggerBlobDownload } from './src/ui/export-queue.js';
 import { APP_VERSION } from './src/core/app-version.js';
 import {
   fetchCloudCommits, fullChangelog, markSeenVersion, paginateChangelog, readSeenVersion, recentChangelog, shouldShowChangelog,
@@ -225,6 +225,8 @@ let unsubscribeLogger = null;
 let unsubscribeLocaleChange = null;
 /** 全边界运行时捕获的卸载函数（window.error / unhandledrejection）。 */
 let uninstallGlobalErrorCapture = null;
+/** 全局异常弹窗通知钩子（view 初始化后挂载，disposeMain 清理）。 */
+let globalErrorNotifyHook = null;
 
 /**
  * 生成一次性的关联 ID（任务 / 请求 / 运行时异常共用同一形态）。
@@ -289,10 +291,11 @@ function installGlobalErrorCapture() {
         : String(event?.message || event?.error?.message || event?.error || 'unknown runtime error');
       const stack = String(event?.error?.stack || '');
       if (isDuplicate(fingerprint('runtime', message, stack))) return;
+      const correlationId = newCorrelationId('rt');
       logger.error(message, {
         errorCode: 'UNHANDLED_RUNTIME',
         stage: 'unknown',
-        correlationId: newCorrelationId('rt'),
+        correlationId,
         source: String(event?.filename || (isResource ? (target?.src || target?.href) : '') || ''),
         lineno: Number(event?.lineno) || 0,
         colno: Number(event?.colno) || 0,
@@ -306,6 +309,15 @@ function installGlobalErrorCapture() {
           message,
         },
       });
+      if (!isResource) {
+        globalErrorNotifyHook?.({
+          msg: message,
+          errorCode: 'UNHANDLED_RUNTIME',
+          stage: 'unknown',
+          correlationId,
+          detail: stack || message,
+        });
+      }
     } catch { /* 捕获器自身异常绝不能再外泄（会形成 error 事件死循环） */ }
   };
 
@@ -315,10 +327,11 @@ function installGlobalErrorCapture() {
       const message = String(reason?.message || reason || 'unhandled promise rejection');
       const stack = String(reason?.stack || '');
       if (isDuplicate(fingerprint('rejection', message, stack))) return;
+      const correlationId = newCorrelationId('rj');
       logger.error(message, {
         errorCode: 'UNHANDLED_REJECTION',
         stage: 'unknown',
-        correlationId: newCorrelationId('rj'),
+        correlationId,
         entryName: String(reason?.entryName || ''),
         stack,
         causeChain: reason?.cause ? String(reason.cause?.message || reason.cause) : '',
@@ -328,6 +341,13 @@ function installGlobalErrorCapture() {
           code: String(reason?.code || ''),
           message,
         },
+      });
+      globalErrorNotifyHook?.({
+        msg: message,
+        errorCode: 'UNHANDLED_REJECTION',
+        stage: 'unknown',
+        correlationId,
+        detail: stack || message,
       });
     } catch { /* 同上：绝不二次抛出 */ }
   };
@@ -547,10 +567,30 @@ async function main(root) {
         syncQueue();
       },
       fail(err) {
+        const correlationId = job.correlationId || newCorrelationId('act');
+        const msg = String(err?.message || err || t('taskq.failUnknown'));
+        job.correlationId = correlationId;
         job.status = 'failed';
         job.finishedAt = Date.now();
-        job.error = String(err?.message || err || '');
+        job.error = msg;
+        job.errorStage = String(job.type || 'task');
+        job.errorCode = String(err?.code || err?.name || 'ACTIVITY_FAILED');
+        job.errorReason = msg;
+        job.errorDetail = String(err?.stack || msg);
+        logger.error(`${job.label}: ${msg}`, {
+          errorCode: job.errorCode,
+          stage: job.errorStage,
+          correlationId,
+          detail: job.errorDetail,
+        });
         syncQueue();
+        view?.notifyFailure?.({
+          msg: `${job.label}: ${msg}`,
+          stage: job.errorStage,
+          errorCode: job.errorCode,
+          correlationId,
+          detail: job.errorDetail,
+        });
       },
     };
   }
@@ -1000,10 +1040,11 @@ async function main(root) {
   }
 
   function downloadBlob(blob, name) {
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url; a.download = name; a.click();
-    setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    const res = triggerBlobDownload(blob, name);
+    if (!res?.ok) {
+      throw new Error(`download-${res?.reason || 'failed'}: ${String(name || '')}`);
+    }
+    return res;
   }
 
   function saveJsonDownload(data, name) {
@@ -1451,25 +1492,57 @@ async function main(root) {
   }
 
   async function downloadSelected(ids) {
+    const list = Array.isArray(ids) ? ids.filter(Boolean) : [];
+    if (!list.length) {
+      view.toast(t('toast.selectPackFirst'));
+      return;
+    }
     const act = recordActivity({
       type: 'download',
-      label: t('taskq.labelDownload', { n: ids.length }),
+      label: t('taskq.labelDownload', { n: list.length }),
     });
     let count = 0;
+    let lastName = '';
+    const missing = [];
+    const toDelete = [];
     try {
-      for (const id of ids) {
+      for (let i = 0; i < list.length; i += 1) {
+        const id = list[i];
         const pkg = pkgById(id);
+        if (!pkg) { missing.push(String(id)); continue; }
         const blob = await blobOf(pkg);
-        if (!blob) continue;
+        if (!blob || !blob.size) { missing.push(pkg.name || String(id)); continue; }
         downloadBlob(blob, pkg.name);
         count += 1;
-        act.update((count / Math.max(1, ids.length)) * 100, pkg.name);
-        if (settings.deleteAfterExport) {
-          try { await deleteFile(id); } catch { /* 已不存在 */ }
+        lastName = pkg.name;
+        act.update((count / Math.max(1, list.length)) * 100, pkg.name);
+        logger.info(t('toast.downloaded', { name: pkg.name }));
+        if (settings.deleteAfterExport) toDelete.push(id);
+        // 多包连续下载时错开 250ms，避免浏览器把第 2 个起的下载当作弹窗拦截
+        if (list.length > 1 && i < list.length - 1) {
+          await new Promise((r) => setTimeout(r, 250));
         }
       }
-      if (settings.deleteAfterExport && count) await syncPackages();
-      act.done();
+      if (count === 0) {
+        throw new Error(t('toast.downloadMissingBlob', { names: missing.join(', ') || '-' }));
+      }
+      if (toDelete.length) {
+        // 延迟 2.5s 再清理 OPFS/IDB 底层文件，避免浏览器尚未打开下载流即被删除导致 0B/中断
+        setTimeout(async () => {
+          for (const delId of toDelete) {
+            try { await deleteFile(delId); } catch { /* 已不存在 */ }
+          }
+          try { await syncPackages(); } catch { /* 页面可能已卸载 */ }
+        }, 2500);
+      }
+      act.done(lastName);
+      if (missing.length) {
+        const warnMsg = t('toast.downloadPartialMissing', { ok: count, miss: missing.length });
+        logger.warn(warnMsg);
+        view.toast(warnMsg);
+      } else {
+        view.toast(t('toast.downloadStarted'));
+      }
     } catch (err) {
       act.fail(err);
       logger.warn(t('toast.downloadFailed', { msg: err?.message || err }));
@@ -4437,11 +4510,13 @@ async function main(root) {
   /* 显式命名的观测接缝（E2E 用）：与 `window.__stZipConverterDebug` 同一纪律——
      只暴露**只读**的视图入口，不暴露 token / 路径 / 内部状态对象本身；
      已存在同名对象时不覆盖（宿主或别的扩展可能占用）。 */
+  globalErrorNotifyHook = (opts) => { try { view.notifyFailure?.(opts); } catch { /* 忽略 */ } };
   try {
     if (typeof window !== 'undefined' && !Object.prototype.hasOwnProperty.call(window, '__stptViewForTest')) {
       window.__stptViewForTest = Object.freeze({
         setTaskQueue: (items) => view.setTaskQueue(items),
         notifyFailure: (opts) => view.notifyFailure?.(opts),
+        showErrorModal: (opts) => view.showErrorModal?.(opts),
         focusLogByCorrelation: (id) => view.focusLogByCorrelation?.(id),
         clearLogFocus: () => view.clearLogFocus?.(),
         getFeedbackChannels: () => view.getFeedbackChannels?.(),
