@@ -639,3 +639,321 @@ export function formatCompareSummary(result, t) {
   const base = parts.join(t('updCenter.commitSeparator'));
   return r.truncated ? `${base}${t('updCenter.compareTruncated', { n: Number(r.limit) || 0 })}` : base;
 }
+
+
+/* ────────────────── 状态文案清洗（根治检查更新空腔与异常换行） ────────────────── */
+
+/**
+ * 单行状态/原因文案清洗：去除首尾空白、折叠多余换行与缩进，杜绝模板字符串缩进撑出空腔。
+ * @param {unknown} raw
+ * @returns {string}
+ */
+export function sanitizeStatusText(raw) {
+  return String(raw ?? '')
+    .replace(/\r\n?/g, '\n')
+    .replace(/[\t ]*\n+[\t ]*/g, ' ')
+    .replace(/[ \t]{2,}/g, ' ')
+    .trim();
+}
+
+/**
+ * 多行详情文本（错误详情 / 发布说明）清洗：去掉首尾空行，将连续 3+ 换行压为单空行。
+ * @param {unknown} raw
+ * @returns {string}
+ */
+export function sanitizeMultilineText(raw) {
+  const lines = String(raw ?? '')
+    .replace(/\r\n?/g, '\n')
+    .split('\n')
+    .map((line) => line.trimEnd());
+  const out = [];
+  let blankRun = 0;
+  for (const line of lines) {
+    if (!line.trim()) {
+      blankRun += 1;
+      if (out.length > 0 && blankRun <= 1) out.push('');
+    } else {
+      blankRun = 0;
+      out.push(line);
+    }
+  }
+  while (out.length > 0 && !out[out.length - 1].trim()) out.pop();
+  return out.join('\n').trim();
+}
+
+/* ────────────────── 三档轨道真实评估（对齐 Luker Release Rings） ────────────────── */
+
+/**
+ * 从发布列表（GitHub Releases / Tags）中按指定轨道挑选最高 SemVer 发布。
+ *
+ * - `release`: 仅接受非 draft、非 prerelease 且无 pre-release 后缀的正式版
+ * - `prerelease`: 接受非 draft 的正式版及 RC/Beta 预发布（排除 dev/nightly/alpha）
+ * - `dev`: 本函数不用于 dev（dev 追踪主分支最新提交）
+ *
+ * @param {Array<{tagName?:string, tag_name?:string, version?:string, prerelease?:boolean, draft?:boolean, publishedAt?:string, published_at?:string, body?:string, releaseNotes?:string, htmlUrl?:string, html_url?:string, commitSha?:string}>} releases
+ * @param {'release'|'prerelease'|'dev'} ring
+ * @returns {{tagName:string, version:string, prerelease:boolean, publishedAt:string, releaseNotes:string, htmlUrl:string, commitSha:string}|null}
+ */
+export function selectReleaseForRing(releases, ring = 'release') {
+  const normalizedRing = normalizeRing(ring) || 'release';
+  const list = Array.isArray(releases) ? releases : [];
+  let best = null;
+  for (const item of list) {
+    if (!item || typeof item !== 'object') continue;
+    if (item.draft === true) continue;
+    const tagName = String(item.tagName || item.tag_name || '').trim();
+    if (!tagName || !parseSemverLikeVersion(tagName)) continue;
+    if (normalizedRing === 'release' && item.prerelease === true) continue;
+    if (!belongsToRing(tagName, normalizedRing)) continue;
+    if (!best || compareSemver(tagName, best.tagName) > 0) {
+      best = {
+        tagName,
+        version: tagName.replace(/^v/i, ''),
+        prerelease: Boolean(item.prerelease || isPrerelease(tagName)),
+        publishedAt: String(item.publishedAt || item.published_at || '').trim().slice(0, 10),
+        releaseNotes: sanitizeMultilineText(item.releaseNotes ?? item.body ?? ''),
+        htmlUrl: String(item.htmlUrl || item.html_url || '').trim(),
+        commitSha: String(item.commitSha || item.target_commitish || '').trim(),
+      };
+    }
+  }
+  return best;
+}
+
+/**
+ * 根据所选轨道（release / prerelease / dev）评估真实更新状态与目标 ref。
+ *
+ * 与旧版仅比较主分支 HEAD 不同：
+ * - `release` / `prerelease`：按 SemVer 比对当前版本与目标轨道最高 Release Tag，
+ *   产出精确的 `targetRef = tagName`，并支持 `align_to_tag` / `ahead_of_ring` 切回。
+ * - `dev`：按宿主 Git HEAD 或云端提交比对开发分支最新提交，产出 `targetRef = branch || 'main'`。
+ *
+ * @param {object} input
+ * @param {'release'|'prerelease'|'dev'} [input.ring='release']
+ * @param {string} [input.localVersion='']
+ * @param {string} [input.localCommit='']
+ * @param {boolean} [input.isDevBuild=false]
+ * @param {{currentBranchName?:string, currentCommitHash?:string, isUpToDate?:boolean, remoteCommitHash?:string, remoteUrl?:string}|null} [input.gitVersion]
+ * @param {Array<object>} [input.branches]
+ * @param {Array<object>} [input.releases]
+ * @param {Array<{sha:string}>|null} [input.localCommits]
+ * @param {Array<{sha:string}>|null} [input.cloudCommits]
+ * @param {object|null} [input.compareState]
+ * @param {string} [input.defaultBranch='main']
+ * @param {string} [input.repoUrl='https://github.com/jiozhaoyue/ST-pack-transfer']
+ */
+export function evaluateRingUpdate(input = {}) {
+  const ring = normalizeRing(input.ring) || 'release';
+  const localVersion = String(input.localVersion || '').trim();
+  const gitVersion = input.gitVersion && typeof input.gitVersion === 'object' ? input.gitVersion : null;
+  const branch = String(gitVersion?.currentBranchName || '').trim();
+  const defaultBranch = String(input.defaultBranch || 'main').trim() || 'main';
+  const localRev = String(gitVersion?.currentCommitHash || input.localCommit || input.localCommits?.[0]?.sha || '').trim().slice(0, 8);
+  const remoteUrl = String(gitVersion?.remoteUrl || input.repoUrl || 'https://github.com/jiozhaoyue/ST-pack-transfer')
+    .trim()
+    .replace(/\/+$/, '')
+    .replace(/\.git$/i, '');
+
+  const current = {
+    version: localVersion,
+    tag: localVersion ? `v${localVersion.replace(/^v/i, '')}` : '',
+    revision: localRev,
+    branch,
+  };
+
+  /* ── 1. Dev 轨道：追踪开发分支最新提交 ── */
+  if (ring === 'dev') {
+    if (gitVersion && gitVersion.currentCommitHash) {
+      const described = describeUpdateStatus({
+        version: gitVersion,
+        branches: input.branches || [],
+        localVersion,
+        ring: 'dev',
+      });
+      const detached = !branch || branch === 'HEAD';
+      const targetBranch = (!detached && branch) ? branch : defaultBranch;
+      const target = described.target
+        ? { ...described.target, targetRef: targetBranch }
+        : { version: '', tag: '', revision: '', targetRef: targetBranch, htmlUrl: remoteUrl };
+      if (detached && described.status === 'up_to_date') {
+        return {
+          ...described,
+          ring: 'dev',
+          current,
+          target,
+          status: 'can_switch_target',
+          reason: 'reattach_branch',
+          actionable: true,
+        };
+      }
+      return {
+        ...described,
+        ring: 'dev',
+        current,
+        target,
+      };
+    }
+
+    const cloudRev = String(input.cloudCommits?.[0]?.sha || '').trim().slice(0, 8);
+    const cmp = input.compareState || null;
+    if (cmp && !cmp.incompleteLocal) {
+      const behind = Number(cmp.behind || 0);
+      const status = behind > 0 ? 'update_available' : 'up_to_date';
+      const target = cloudRev
+        ? {
+          version: '',
+          tag: '',
+          revision: cloudRev,
+          targetRef: defaultBranch,
+          compareUrl: buildCompareUrl(remoteUrl, localRev, cloudRev),
+          htmlUrl: `${remoteUrl}/commits/${encodeURIComponent(defaultBranch)}`,
+        }
+        : null;
+      return {
+        ring: 'dev',
+        localVersion,
+        branch: branch || defaultBranch,
+        current,
+        target,
+        branches: input.branches || [],
+        status,
+        transition: buildTransition({ ring: 'dev', current, target, status }),
+        actionable: behind > 0,
+        reason: behind > 0 ? 'cloud-behind' : 'cloud-up-to-date',
+      };
+    }
+
+    const fallbackTarget = cloudRev
+      ? {
+        version: '',
+        tag: '',
+        revision: cloudRev,
+        targetRef: defaultBranch,
+        compareUrl: buildCompareUrl(remoteUrl, localRev, cloudRev),
+        htmlUrl: `${remoteUrl}/commits/${encodeURIComponent(defaultBranch)}`,
+      }
+      : { version: '', tag: '', revision: '', targetRef: defaultBranch, htmlUrl: `${remoteUrl}/commits/${encodeURIComponent(defaultBranch)}` };
+    return {
+      ring: 'dev',
+      localVersion,
+      branch: branch || defaultBranch,
+      current,
+      target: fallbackTarget,
+      branches: input.branches || [],
+      status: 'revision_unknown',
+      transition: buildTransition({ ring: 'dev', current, target: fallbackTarget, status: 'revision_unknown' }),
+      actionable: false,
+      reason: cmp?.incompleteReason || 'no-host-endpoint',
+    };
+  }
+
+  /* ── 2. Stable (release) / RC (prerelease) 轨道：按 SemVer Release Tag 判定 ── */
+  const picked = selectReleaseForRing(input.releases, ring);
+  if (!picked) {
+    return {
+      ring,
+      localVersion,
+      branch,
+      current,
+      target: { version: '', tag: '', tagName: '', revision: '', targetRef: '', htmlUrl: `${remoteUrl}/releases` },
+      branches: input.branches || [],
+      status: 'revision_unknown',
+      transition: current.tag || current.version || '',
+      actionable: false,
+      reason: 'no-release-in-ring',
+    };
+  }
+
+  const target = {
+    version: picked.version,
+    tag: picked.tagName,
+    tagName: picked.tagName,
+    revision: picked.commitSha.slice(0, 8),
+    publishedAt: picked.publishedAt,
+    releaseNotes: picked.releaseNotes,
+    htmlUrl: picked.htmlUrl || `${remoteUrl}/releases/tag/${encodeURIComponent(picked.tagName)}`,
+    targetRef: picked.tagName,
+  };
+
+  if (!parseSemverLikeVersion(localVersion)) {
+    return {
+      ring,
+      localVersion,
+      branch,
+      current,
+      target,
+      branches: input.branches || [],
+      status: 'revision_unknown',
+      transition: buildTransition({ ring, current, target, status: 'revision_unknown' }),
+      actionable: true,
+      reason: 'history-lost',
+    };
+  }
+
+  const cmp = compareSemver(target.version, localVersion);
+  let status = 'up_to_date';
+  let reason = 'up_to_date';
+  let actionable = false;
+
+  if (cmp > 0) {
+    status = 'update_available';
+    reason = 'newer_release';
+    actionable = true;
+  } else if (cmp < 0) {
+    status = 'can_switch_target';
+    reason = 'ahead_of_ring';
+    actionable = true;
+  } else {
+    /* 同版本号时，若当前运行在未发布的 dev 提交上，允许精确对齐到发布 Tag（对齐 Luker align_to_tag）。 */
+    const onDevCommits = Boolean(input.isDevBuild)
+      || Boolean(picked.commitSha && localRev && !sameCommit(localRev, picked.commitSha));
+    if (onDevCommits) {
+      status = 'can_switch_target';
+      reason = 'align_to_tag';
+      actionable = true;
+    } else {
+      status = 'up_to_date';
+      reason = 'up_to_date';
+      actionable = false;
+    }
+  }
+
+  return {
+    ring,
+    localVersion,
+    branch,
+    current,
+    target,
+    branches: input.branches || [],
+    status,
+    transition: buildTransition({ ring, current, target, status }),
+    actionable,
+    reason,
+  };
+}
+
+/**
+ * 主操作按钮元数据（对齐 Luker `getPrimaryActionMeta()`）。
+ *
+ * @param {object} state
+ * @returns {{labelKey:string, params?:object, kind:'update'|'switch'|'recheck'}}
+ */
+export function primaryActionMeta(state = {}) {
+  const status = String(state.status || '');
+  const reason = String(state.reason || '');
+  const targetTag = String(state.target?.tagName || state.target?.tag || '').trim();
+
+  if (status === 'can_switch_target') {
+    if (reason === 'reattach_branch') {
+      return { labelKey: 'updCenter.switchToDev', kind: 'switch' };
+    }
+    if (targetTag) {
+      return { labelKey: 'updCenter.switchToVersion', params: { version: targetTag }, kind: 'switch' };
+    }
+    return { labelKey: 'updCenter.switchVersion', kind: 'switch' };
+  }
+  if (status === 'update_available') {
+    return { labelKey: 'updCenter.updateNow', kind: 'update' };
+  }
+  return { labelKey: 'updCenter.recheck', kind: 'recheck' };
+}

@@ -96,14 +96,15 @@ import { uploadBackupSet, updateSetRegistry } from './src/app/backup-set-runner.
 import { openEntrySession, safeSegment, timestampName, isDeltaArchiveName } from './src/core/backup-set.js';
 import { pruneFullSnapshots } from './src/core/transfer-prune.js';
 import { ExportQueue, triggerBlobDownload } from './src/ui/export-queue.js';
-import { APP_VERSION } from './src/core/app-version.js';
+import { APP_COMMIT, APP_VERSION, APP_VERSION_KIND } from './src/core/app-version.js';
 import {
-  fetchCloudCommits, fullChangelog, markSeenVersion, paginateChangelog, readSeenVersion, recentChangelog, shouldShowChangelog,
+  fetchCloudCommits, fetchCloudReleases, fullChangelog, markSeenVersion, paginateChangelog, readSeenVersion, recentChangelog, shouldShowChangelog,
 } from './src/core/changelog.js';
 /* 更新中心纯逻辑（移植自 Luker update-center.js / semver.js，来源见 THIRD-PARTY-NOTICES.md）。 */
 import {
-  UPDATE_RINGS, CLOUD_COMPARE_LIMIT, compareCommits, describeUpdateStatus, footerLinkMeta,
-  formatCompareSummary, headerDescriptor, normalizeRing, secondaryActionLabel, supportsNativeUpdate,
+  UPDATE_RINGS, CLOUD_COMPARE_LIMIT, compareCommits, describeUpdateStatus, evaluateRingUpdate, footerLinkMeta,
+  formatCompareSummary, headerDescriptor, normalizeRing, primaryActionMeta, sanitizeMultilineText,
+  sanitizeStatusText, secondaryActionLabel, supportsNativeUpdate,
 } from './src/core/update-check.js';
 import { reportToHuman } from './src/core/report.js';
 import { TaskManager, memoryAdapter } from './src/core/task-manager.js';
@@ -3340,9 +3341,12 @@ async function main(root) {
        更新的执行**一律**走 updateInstalledExtension()（插件内统一更新通道），
        本面板不直接调用宿主 /api/extensions/update。 */
     let ring = normalizeRing(settings?.updateRing) || 'release';
-    let updateState = { status: 'checking', transition: '', branches: [], target: null, branch: '' };
+    let updateState = { status: 'checking', transition: '', branches: [], target: null, branch: '', errorDetail: '' };
     let compareState = null;
+    let cloudReleases = null;
+    let cachedHostGit = null;
     let updateBusy = false;
+    let checkSeq = 0;
 
     /**
      * 渲染更新日志行。
@@ -3379,23 +3383,6 @@ async function main(root) {
     }
 
     function buildHeaderHtml() {
-      /* 版本通道选择器（三档，对齐 Luker update-center 的 ring 下拉）。
-         切通道只影响「检查口径」，不触发任何更新动作。 */
-      const ringOptions = UPDATE_RINGS.map((r) => {
-        const labelKey = r === 'release'
-          ? 'updCenter.ringRelease'
-          : (r === 'prerelease' ? 'updCenter.ringPrerelease' : 'updCenter.ringDev');
-        return '<option value="' + r + '"' + (r === ring ? ' selected' : '') + '>'
-          + escapeText(t(labelKey)) + '</option>';
-      }).join('');
-
-      const ringBar = '<div class="upd-ring-bar">'
-        + '<label class="upd-ring-label" for="upd-ring">'
-        + escapeText(t('updCenter.channel')) + '</label>'
-        + '<select id="upd-ring" class="upd-ring-select">' + ringOptions + '</select>'
-        + '<span class="upd-ring-hint">' + escapeText(t('updCenter.ringHint')) + '</span>'
-        + '</div>';
-
       return '<div class="changelog-toolbar">'
         + '<div class="segmented" id="changelog-source-tabs">'
           + '<button type="button" class="seg-btn' + (source === 'local' ? ' active' : '') + '" data-cl-source="local">' + escapeText(t('changelog.sourceLocal')) + '</button>'
@@ -3408,42 +3395,132 @@ async function main(root) {
           + '<input type="checkbox" id="changelog-release-only"' + (releaseOnly ? ' checked' : '') + '> '
           + escapeText(t('changelog.releaseOnly'))
         + '</label>'
-      + '</div>'
-      + ringBar;
+      + '</div>';
+    }
+
+    function ringLabelKey(r) {
+      if (r === 'release') return 'updCenter.ringRelease';
+      if (r === 'prerelease') return 'updCenter.ringPrerelease';
+      return 'updCenter.ringDev';
+    }
+
+    function headIconClass(status) {
+      switch (status) {
+        case 'checking':
+        case 'running':
+          return 'fa-solid fa-spinner fa-spin';
+        case 'update_available':
+          return 'fa-solid fa-arrow-up';
+        case 'can_switch_target':
+          return 'fa-solid fa-arrows-rotate';
+        case 'up_to_date':
+        case 'completed':
+          return 'fa-solid fa-check';
+        case 'error':
+          return 'fa-solid fa-triangle-exclamation';
+        default:
+          return 'fa-solid fa-circle-info';
+      }
     }
 
     /**
-     * 更新状态区块（顶栏之下）。
-     *
-     * 信息层级严格按 Luker update-center 的顺序：
-     * 页头状态（标题 + 语义色）→ 当前/目标对比 → 领先落后对比 → 主/次按钮 → 跳转链接。
+     * 更新状态区块（顶栏之下，对标 Luker update-center.js 信息层级）：
+     * 1. 页头：状态徽章 + 状态标题 + 当前→目标过渡徽标 + 三段式轨道切换（Stable / RC / Dev）
+     * 2. 环境条：当前宿主形态 + 版本/分支/短SHA + 手动「检查更新」按钮
+     * 3. 提示条/折叠错误详情（严禁渲染空容器与未清洗换行）
+     * 4. 发布说明卡（Stable / RC）或提交领先落后摘要（Dev）
+     * 5. 动作行：主按钮（随轨道与状态自适应）+ 次按钮（稍后）+ 外部跳转链接
      */
     function buildUpdateBlockHtml() {
       const head = headerDescriptor(updateState.status);
-      const toneClass = head.tone ? ' is-' + head.tone : '';
+      const toneClass = head.tone
+        ? ' is-' + head.tone
+        : ((updateState.status === 'up_to_date' || updateState.status === 'completed') ? ' is-ok' : '');
       const suppressIncompleteCompare = Boolean(
         compareState?.incompleteLocal
         && updateState.status === 'up_to_date'
         && updateState.reason === 'host-says-up-to-date',
       );
-      const compareLine = (compareState && !suppressIncompleteCompare)
-        ? escapeText(formatCompareSummary(compareState, t))
+      const compareLine = (ring === 'dev' && compareState && !suppressIncompleteCompare)
+        ? sanitizeStatusText(formatCompareSummary(compareState, t))
         : '';
       const secondary = secondaryActionLabel(updateState.status);
+      const primaryMeta = primaryActionMeta(updateState);
       const link = footerLinkMeta({
         ring,
         target: updateState.target || {},
       });
 
-      /* 状态说明：历史丢失 / 远端缺失 / 无宿主端点都要如实告知，不得留空让人误判为已最新。 */
       let reasonLine = '';
       if (updateState.status === 'revision_unknown') {
         if (updateState.reason === 'history-lost') reasonLine = t('updCenter.historyLost');
         else if (updateState.reason === 'no-host-endpoint') reasonLine = t('updCenter.noHostEndpoint');
         else if (updateState.reason === 'local-shallow-clone') reasonLine = t('updCenter.localShallowClone');
         else if (updateState.reason === 'cloud-truncated') reasonLine = t('updCenter.cloudTruncated');
+        else if (updateState.reason === 'no-release-in-ring') reasonLine = t('updCenter.noReleaseInRing');
         else reasonLine = t('updCenter.noRemote');
+      } else if (updateState.status === 'can_switch_target') {
+        if (updateState.reason === 'align_to_tag') reasonLine = t('updCenter.alignToTag');
+        else if (updateState.reason === 'ahead_of_ring') reasonLine = t('updCenter.aheadOfRing');
+        else if (updateState.reason === 'reattach_branch') reasonLine = t('updCenter.reattachBranch');
       }
+      reasonLine = sanitizeStatusText(reasonLine);
+      const errorDetail = updateState.status === 'error'
+        ? sanitizeMultilineText(updateState.errorDetail || updateState.reason || '')
+        : '';
+
+      const ringTabsHtml = '<div class="segmented upd-ring-tabs" id="upd-ring" role="radiogroup" aria-label="'
+        + escapeText(t('updCenter.channel')) + '">'
+        + UPDATE_RINGS.map((r) => '<button type="button" class="seg-btn' + (r === ring ? ' active' : '')
+          + '" data-upd-ring="' + r + '" aria-checked="' + (r === ring ? 'true' : 'false') + '"'
+          + (updateBusy ? ' disabled' : '') + '>'
+          + escapeText(t(ringLabelKey(r))) + '</button>').join('')
+        + '</div>';
+
+      const envShell = host.isPlugin
+        ? (getHostLabel?.(host.platform) || t('updCenter.envHost'))
+        : t('updCenter.envStandalone');
+      const localRev = String(updateState.current?.revision || APP_COMMIT || localCommits?.[0]?.sha || '').slice(0, 8);
+      const identityParts = [
+        APP_VERSION ? (/^\d+\.\d+/.test(APP_VERSION) ? 'v' + APP_VERSION : APP_VERSION) : '',
+        updateState.branch || '',
+        localRev && localRev !== APP_VERSION ? localRev : '',
+      ].filter(Boolean);
+
+      const envStripHtml = '<div class="upd-env-strip">'
+        + '<span class="upd-env-shell">' + escapeText(envShell) + '</span>'
+        + (identityParts.length
+          ? '<span class="upd-env-identity">' + escapeText(identityParts.join(' · ')) + '</span>'
+          : '')
+        + '<button type="button" class="btn upd-check-inline" id="upd-recheck"'
+          + (updateBusy || updateState.status === 'checking' ? ' disabled' : '') + '>'
+          + escapeText(t(updateState.status === 'checking' ? 'updCenter.checking' : 'updCenter.check'))
+        + '</button>'
+        + '</div>';
+
+      let releaseCardHtml = '';
+      if (ring !== 'dev' && updateState.target && (updateState.target.tagName || updateState.target.version)) {
+        const tagLabel = updateState.target.tagName || ('v' + updateState.target.version);
+        const pubDate = sanitizeStatusText(updateState.target.publishedAt || '');
+        const notes = sanitizeMultilineText(updateState.target.releaseNotes || '');
+        const notesPreview = notes.length > 420 ? notes.slice(0, 420).trimEnd() + '…' : notes;
+        releaseCardHtml = '<div class="upd-release-card">'
+          + '<div class="upd-release-head">'
+            + '<span class="upd-release-tag">' + escapeText(tagLabel) + '</span>'
+            + (pubDate ? '<span class="upd-release-date">' + escapeText(pubDate) + '</span>' : '')
+          + '</div>'
+          + (notesPreview
+            ? '<div class="upd-release-notes">' + escapeText(notesPreview) + '</div>'
+            : '<div class="upd-release-empty">' + escapeText(t('updCenter.noReleaseNotes')) + '</div>')
+          + '</div>';
+      }
+
+      const errorDetailsHtml = errorDetail
+        ? '<details class="upd-error-details">'
+            + '<summary>' + escapeText(t('updCenter.errorDetails')) + '</summary>'
+            + '<pre class="upd-error-detail">' + escapeText(errorDetail) + '</pre>'
+          + '</details>'
+        : '';
 
       const canNativeUpdate = !!(host.isPlugin && supportsNativeUpdate(host.platform));
       const canActNow = secondary.isActionable && canNativeUpdate && updateState.actionable !== false;
@@ -3451,12 +3528,12 @@ async function main(root) {
       if (canActNow) {
         btnHtml.push('<button type="button" class="btn" id="upd-later">'
           + escapeText(t(secondary.labelKey)) + '</button>');
-        btnHtml.push('<button type="button" class="btn primary" id="upd-update-now"'
+        const primaryLabel = updateBusy
+          ? t('updCenter.running')
+          : t(primaryMeta.labelKey, primaryMeta.params || {});
+        btnHtml.push('<button type="button" class="btn accent" id="upd-update-now"'
           + (updateBusy ? ' disabled' : '') + '>'
-          + escapeText(t(updateBusy ? 'updCenter.running' : 'updCenter.updateNow')) + '</button>');
-      } else {
-        btnHtml.push('<button type="button" class="btn" id="upd-recheck">'
-          + escapeText(t('updCenter.recheck')) + '</button>');
+          + escapeText(primaryLabel) + '</button>');
       }
       if (link) {
         btnHtml.push('<a class="upd-foot-link" href="' + escapeText(link.url) + '"'
@@ -3464,19 +3541,25 @@ async function main(root) {
           + escapeText(t(link.labelKey)) + ' ↗</a>');
       }
 
+      const transitionText = sanitizeStatusText(updateState.transition || '');
+
       return '<div class="upd-block' + toneClass + '">'
         + '<div class="upd-head">'
-          + '<span class="upd-head-title">' + escapeText(t(head.titleKey)) + '</span>'
-          + (updateState.transition
-            ? '<code class="upd-transition">' + escapeText(updateState.transition) + '</code>'
-            : '')
-          + (updateState.branch
-            ? '<span class="upd-branch">' + escapeText(t('updCenter.branch')) + ' · ' + escapeText(updateState.branch) + '</span>'
-            : '')
+          + '<span class="upd-head-badge' + toneClass + '" aria-hidden="true"><i class="' + headIconClass(updateState.status) + '"></i></span>'
+          + '<div class="upd-head-main">'
+            + '<span class="upd-head-title">' + escapeText(t(head.titleKey)) + '</span>'
+            + (transitionText
+              ? '<code class="upd-transition">' + escapeText(transitionText) + '</code>'
+              : '')
+          + '</div>'
+          + ringTabsHtml
         + '</div>'
-        + (compareLine ? '<div class="upd-compare">' + compareLine + '</div>' : '')
-        + (reasonLine ? '<div class="upd-reason">' + escapeText(reasonLine) + '</div>' : '')
-        + '<div class="upd-actions">' + btnHtml.join('') + '</div>'
+        + envStripHtml
+        + (compareLine ? '<div class="upd-compare">' + escapeText(compareLine) + '</div>' : '')
+        + (reasonLine ? '<div class="upd-callout">' + escapeText(reasonLine) + '</div>' : '')
+        + errorDetailsHtml
+        + releaseCardHtml
+        + (btnHtml.length ? '<div class="upd-actions">' + btnHtml.join('') + '</div>' : '')
         + (canNativeUpdate ? '<div class="upd-hint">' + escapeText(t('updCenter.updateHint')) + '</div>' : '')
       + '</div>';
     }
@@ -3683,37 +3766,14 @@ async function main(root) {
       compareState = probe;
     }
 
-    function resolveCloudCompareState(fallbackReason = 'no-host-endpoint') {
-      const localRev = String(localCommits?.[0]?.sha || '').slice(0, 8);
-      const cloudRev = String(cloudCommits?.[0]?.sha || '').slice(0, 8);
-      if (compareState && !compareState.incompleteLocal) {
-        const behind = Number(compareState.behind || 0);
-        const status = behind > 0 ? 'update_available' : 'up_to_date';
-        const transition = (behind > 0 && localRev && cloudRev && localRev !== cloudRev)
-          ? `${localRev} → ${cloudRev}`
-          : '';
-        return {
-          status,
-          transition,
-          branches: [],
-          target: cloudRev ? { version: '', tag: '', revision: cloudRev } : null,
-          branch: '',
-          actionable: false,
-          reason: behind > 0 ? 'cloud-behind' : 'cloud-up-to-date',
-        };
-      }
-      return {
-        status: 'revision_unknown',
-        transition: '',
-        branches: [],
-        target: null,
-        branch: '',
-        actionable: false,
-        reason: compareState?.incompleteReason || fallbackReason,
-      };
+    async function ensureCloudReleases(force = false) {
+      if (!force && Array.isArray(cloudReleases)) return cloudReleases;
+      cloudReleases = await fetchCloudReleases({ proxyUrl: settings?.netProxyUrl || '' });
+      return cloudReleases;
     }
 
-    async function runUpdateCheck() {
+    async function runUpdateCheck({ forceRefresh = false } = {}) {
+      const seq = ++checkSeq;
       if (view.isTutorialMode?.()) {
         updateState = {
           status: 'revision_unknown',
@@ -3723,62 +3783,78 @@ async function main(root) {
           branch: '',
           actionable: false,
           reason: 'no-remote',
+          errorDetail: '',
         };
         repaintUpdateBlock();
         return;
       }
-      updateState = { ...updateState, status: 'checking' };
+      updateState = { ...updateState, status: 'checking', errorDetail: '' };
       repaintUpdateBlock();
       try {
         const canNativeUpdate = !!(host.isPlugin && supportsNativeUpdate(host.platform));
-        if (!canNativeUpdate) {
-          await ensureCloudForCompare();
-          updateState = resolveCloudCompareState('no-host-endpoint');
-          repaintUpdateBlock();
-          return;
+        if (canNativeUpdate && (forceRefresh || cachedHostGit === null)) {
+          let git = await actions.hostExtensionGit?.(selfExtName, { global: false });
+          if (!git || git.ok === false) {
+            const globalGit = await actions.hostExtensionGit?.(selfExtName, { global: true });
+            if (globalGit && globalGit.ok) git = globalGit;
+          }
+          cachedHostGit = (git && git.ok !== false) ? git : false;
         }
+        const git = cachedHostGit || null;
 
-        let git = await actions.hostExtensionGit?.(selfExtName, { global: false });
-        if (!git || git.ok === false) {
-          const globalGit = await actions.hostExtensionGit?.(selfExtName, { global: true });
-          if (globalGit && globalGit.ok) git = globalGit;
+        if (ring === 'dev') {
+          if (!canNativeUpdate || !git) {
+            await ensureCloudForCompare(forceRefresh);
+          }
+          if (seq !== checkSeq) return;
+          const evaluated = evaluateRingUpdate({
+            ring: 'dev',
+            localVersion: APP_VERSION,
+            localCommit: APP_COMMIT,
+            isDevBuild: APP_VERSION_KIND === 'dev',
+            gitVersion: git?.version || null,
+            branches: git?.branches || [],
+            localCommits,
+            cloudCommits,
+            compareState,
+          });
+          updateState = { ...evaluated, errorDetail: '' };
+        } else {
+          const releases = await ensureCloudReleases(forceRefresh);
+          if (seq !== checkSeq) return;
+          const evaluated = evaluateRingUpdate({
+            ring,
+            localVersion: APP_VERSION,
+            localCommit: APP_COMMIT,
+            isDevBuild: APP_VERSION_KIND === 'dev',
+            gitVersion: git?.version || null,
+            branches: git?.branches || [],
+            releases,
+            localCommits,
+            cloudCommits,
+            compareState,
+          });
+          updateState = { ...evaluated, errorDetail: '' };
         }
-
-        /* 宿主端点返回不可用（如手动解压非 git 目录、端点关闭）时，降级到云端提交对比，
-           不再抛红色「检查更新失败」。 */
-        if (!git || git.ok === false) {
-          await ensureCloudForCompare();
-          const noEndpoint = !git || (!git.version && !git.branches?.length);
-          const fallbackReason = noEndpoint
-            ? 'no-host-endpoint'
-            : (git.versionReason || git.branchesReason || 'no-remote');
-          updateState = resolveCloudCompareState(fallbackReason);
-          repaintUpdateBlock();
-          return;
-        }
-
-        const described = describeUpdateStatus({
-          version: git?.version || null,
-          branches: git?.branches || [],
-          localVersion: APP_VERSION,
-          ring,
-        });
-        updateState = { ...described, reason: described.reason };
       } catch (err) {
+        if (seq !== checkSeq) return;
+        const cleanErr = sanitizeMultilineText(scrubUrlCredentials(err?.message || String(err)));
         updateState = {
           status: 'error',
           transition: '',
           branches: [],
           target: null,
-          branch: '',
-          reason: scrubUrlCredentials(err?.message || String(err)) || 'error',
+          branch: updateState.branch || '',
+          actionable: false,
+          reason: 'error',
+          errorDetail: cleanErr || t('updCenter.checkFailed'),
         };
       }
       repaintUpdateBlock();
     }
 
-    async function ensureCloudForCompare() {
-      if (Array.isArray(cloudCommits)) return;
+    async function ensureCloudForCompare(force = false) {
+      if (!force && Array.isArray(cloudCommits)) return;
       try {
         cloudCommits = await fetchCloudCommits({ proxyUrl: settings?.netProxyUrl || '' });
       } catch {
@@ -3797,7 +3873,7 @@ async function main(root) {
       }
 
       const recheckBtn = document.getElementById('upd-recheck');
-      if (recheckBtn) recheckBtn.onclick = () => { void runUpdateCheck(); };
+      if (recheckBtn) recheckBtn.onclick = () => { void runUpdateCheck({ forceRefresh: true }); };
 
       const updateBtn = document.getElementById('upd-update-now');
       if (updateBtn) {
@@ -3808,21 +3884,30 @@ async function main(root) {
           }
           if (updateBusy) return;
           updateBusy = true;
-          updateState = { ...updateState, status: 'running' };
+          updateState = { ...updateState, status: 'running', errorDetail: '' };
           repaintUpdateBlock();
-          /* 走插件内统一更新通道；成功后提示刷新，不自动 reload（用户可能还有未保存操作）。 */
+          /* 走插件内统一更新通道并传入目标轨道的真实 ref（tag 或开发分支）；成功后提示刷新。 */
           void (async () => {
             let ok = false;
+            let errMsg = '';
             try {
-              /* 统一更新通道（actions.updateSelf）：有远端地址走安装并覆盖，
-                 无远端地址走宿主原生 update 端点。面板不自己实现 git。 */
-              const res = await actions.updateSelf?.();
+              const res = await actions.updateSelf?.({
+                ring,
+                targetRef: String(updateState.target?.targetRef || '').trim(),
+                targetTag: String(updateState.target?.tagName || updateState.target?.tag || '').trim(),
+              });
               ok = !!(res && res.ok);
-            } catch {
+              if (!ok && res?.error) errMsg = String(res.error);
+            } catch (e) {
               ok = false;
+              errMsg = e?.message || String(e);
             }
             updateBusy = false;
-            updateState = { ...updateState, status: ok ? 'completed' : 'error' };
+            updateState = {
+              ...updateState,
+              status: ok ? 'completed' : 'error',
+              errorDetail: ok ? '' : sanitizeMultilineText(scrubUrlCredentials(errMsg)),
+            };
             repaintUpdateBlock();
             if (ok) view.toast(t('updCenter.updated'));
             else view.toast(t('updCenter.updateFailed'));
@@ -3830,11 +3915,14 @@ async function main(root) {
         };
       }
 
-      const ringSelect = document.getElementById('upd-ring');
-      if (ringSelect) {
-        ringSelect.onchange = (e) => {
-          const next = normalizeRing(e.target.value);
-          if (!next) return;
+      const ringTabs = document.getElementById('upd-ring');
+      if (ringTabs) {
+        ringTabs.onclick = (e) => {
+          if (updateBusy) return;
+          const btn = e.target.closest('[data-upd-ring]');
+          if (!btn) return;
+          const next = normalizeRing(btn.dataset.updRing);
+          if (!next || next === ring) return;
           ring = next;
           persistUpdateRing(ring);
           void runUpdateCheck();
@@ -4271,7 +4359,7 @@ async function main(root) {
          有远端地址 → installExtensions 的安装并覆盖（可保留分支）；
          无远端地址 → 宿主原生 updateExtension 端点。
          刻意不在此处另写 git 逻辑，避免出现第二条更新路径。 */
-      updateSelf: async () => {
+      updateSelf: async (opts = {}) => {
         const name = resolveSelfExtensionName();
         let isGlobal = false;
         let git = null;
@@ -4283,19 +4371,21 @@ async function main(root) {
           } catch { /* fallback */ }
         }
         const remoteUrl = String(git?.version?.remoteUrl || '').trim();
-        const branch = String(git?.version?.currentBranchName || '').trim();
+        const currentBranch = String(git?.version?.currentBranchName || '').trim();
+        const requestedRef = String(opts?.targetRef || opts?.targetTag || '').trim();
+        const targetRef = requestedRef || (currentBranch && currentBranch !== 'HEAD' ? currentBranch : 'main');
         if (remoteUrl) {
           const items = await (host.platform === 'standalone'
-            ? installExtensionsIntoPackage([{ url: remoteUrl, branch, ref: branch, replace: true }], {
+            ? installExtensionsIntoPackage([{ url: remoteUrl, branch: targetRef, ref: targetRef, replace: true }], {
               onEntry: (entry) => view.extEntryUpdate(entry),
               onLog: (line) => view.extLogAppend(line),
             })
-            : installExtensionBatch([{ url: remoteUrl, branch, ref: branch, replace: true }], {
+            : installExtensionBatch([{ url: remoteUrl, branch: targetRef, ref: targetRef, replace: true }], {
               onEntry: (entry) => view.extEntryUpdate(entry),
               onLog: (line) => view.extLogAppend(line),
             })) || [];
           const failed = items.find((r) => r && r.status !== 'ok');
-          return { ok: !failed, error: failed?.error || '' };
+          return { ok: !failed, error: failed?.error || '', ref: targetRef };
         }
         return updateExtensionViaHost(name, isGlobal);
       },

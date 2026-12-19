@@ -240,7 +240,7 @@ async function main() {
       return {
         hasHost: !!host,
         hasRing: !!ring,
-        ringOptions: ring ? Array.from(ring.options).map(o => o.value) : [],
+        ringOptions: ring ? (ring.options ? Array.from(ring.options).map(o => o.value) : Array.from(ring.querySelectorAll('[data-upd-ring]')).map(b => b.dataset.updRing)) : [],
         hasList: !!list,
         firstSha: String(firstSha).trim(),
         scrollTop: list ? list.scrollTop : -1,

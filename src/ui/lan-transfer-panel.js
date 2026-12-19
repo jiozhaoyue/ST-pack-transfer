@@ -1847,7 +1847,7 @@ export function mountLanTransferPanel({ view, getSendTargets = null, onReceive =
       peerDisconnect();
       /* 生成期间给即时反馈：步骤最长可等 waitIceComplete 的 6 秒，
          原先全程零变化，用户无法区分「处理中」与「坏了」。 */
-      setPeer({ code: '', tip: t('lan.peer.generating') });
+      setPeer({ code: '', codeKind: '', tip: t('lan.peer.generating') });
       const local = new RTCPeerConnection({ iceServers: [] });
       peerPc = local;
       // 2026-12-06：对等模式此前**没有**绑定连接级失败处理，ICE 失败时静默无提示。
@@ -1864,7 +1864,7 @@ export function mountLanTransferPanel({ view, getSendTargets = null, onReceive =
         role: 'peer_offer',
         sdp: local.localDescription.sdp,
       }));
-      setPeer({ code, tip: iceDone ? t('lan.peer.codeGeneratedTip') : t('lan.peer.codeGeneratedNoIce') });
+      setPeer({ code, codeKind: 'offer', tip: iceDone ? t('lan.peer.codeGeneratedTip') : t('lan.peer.codeGeneratedNoIce') });
       log('INFO', t('lan.log.codeGenerated'));
       if (!iceDone) log('WARN', t('lan.err.iceIncomplete'));
     } catch (err) {
@@ -1903,7 +1903,7 @@ export function mountLanTransferPanel({ view, getSendTargets = null, onReceive =
           role: 'peer_answer',
           sdp: local.localDescription.sdp,
         }));
-        setPeer({ code: answerCode, tip: t('lan.peer.answerTip') });
+        setPeer({ code: answerCode, codeKind: 'answer', tip: t('lan.peer.answerTip') });
         log('INFO', t('lan.log.answerGenerated'));
         toast(t('lan.toast.answerGenerated'));
       } else if (isAnswer) {
@@ -2030,7 +2030,7 @@ export function mountLanTransferPanel({ view, getSendTargets = null, onReceive =
     peerDc = null;
     peerPc = null;
     peerManager.setConnState(PEER_CONN_STATES.DISCONNECTED);
-    setPeer({ connected: false, code: '', active: null });
+    setPeer({ connected: false, code: '', codeKind: '', active: null });
     log('INFO', t('lan.log.peerDisconnected'));
   }
 

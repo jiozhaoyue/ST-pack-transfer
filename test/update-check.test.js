@@ -26,6 +26,11 @@ import {
   pickHighestTag,
   secondaryActionLabel,
   selectRing,
+  evaluateRingUpdate,
+  primaryActionMeta,
+  sanitizeMultilineText,
+  sanitizeStatusText,
+  selectReleaseForRing,
   supportsNativeUpdate,
 } from '../src/core/update-check.js';
 
@@ -495,5 +500,116 @@ describe('formatCompareSummary · 领先/落后文案', () => {
   it('截断时追加口径说明，不掩盖边界', () => {
     expect(formatCompareSummary({ ahead: 0, behind: 2, truncated: true, limit: 100 }, t))
       .toBe('落后 2 个提交（基于最近 100 条比对）');
+  });
+});
+
+
+describe('sanitizeStatusText & sanitizeMultilineText（清除检查更新错误空腔换行）', () => {
+  it('折叠首尾空白与模板缩进换行为紧凑单行', () => {
+    expect(sanitizeStatusText('\n   GitHub API HTTP 403\n\n   rate limit exceeded   \n')).toBe('GitHub API HTTP 403 rate limit exceeded');
+    expect(sanitizeStatusText('   \n\t\n  ')).toBe('');
+  });
+
+  it('多行详情去除首尾空行并将连续空行压缩为单空行', () => {
+    expect(sanitizeMultilineText('\n\nLine 1\n\n\n\nLine 2  \n\n')).toBe('Line 1\n\nLine 2');
+    expect(sanitizeMultilineText('\n   \n')).toBe('');
+  });
+});
+
+describe('selectReleaseForRing & evaluateRingUpdate（三档轨道真实分流）', () => {
+  const sampleReleases = [
+    { tagName: 'v1.0.2', prerelease: false, draft: false, publishedAt: '2026-12-15', body: 'Stable 1.0.2', commitSha: 'aaaa1111' },
+    { tagName: 'v1.1.0-rc.1', prerelease: true, draft: false, publishedAt: '2026-12-18', body: 'RC 1.1.0', commitSha: 'bbbb2222' },
+    { tagName: 'v1.2.0-dev.1', prerelease: true, draft: false, publishedAt: '2026-12-19', body: 'Dev build', commitSha: 'cccc3333' },
+    { tagName: 'v2.0.0', prerelease: false, draft: true, publishedAt: '2026-12-19', body: 'Draft ignored' },
+  ];
+
+  it('release 轨道仅选非 draft 非 prerelease 正式版', () => {
+    const picked = selectReleaseForRing(sampleReleases, 'release');
+    expect(picked?.tagName).toBe('v1.0.2');
+  });
+
+  it('prerelease 轨道选出最高 RC/Beta 且排除 dev/nightly', () => {
+    const picked = selectReleaseForRing(sampleReleases, 'prerelease');
+    expect(picked?.tagName).toBe('v1.1.0-rc.1');
+  });
+
+  it('从 1.0.2 切到 prerelease 轨道时判定 update_available 并产出 targetRef=v1.1.0-rc.1', () => {
+    const res = evaluateRingUpdate({
+      ring: 'prerelease',
+      localVersion: '1.0.2',
+      localCommit: 'aaaa1111',
+      releases: sampleReleases,
+    });
+    expect(res.status).toBe('update_available');
+    expect(res.target?.tagName).toBe('v1.1.0-rc.1');
+    expect(res.target?.targetRef).toBe('v1.1.0-rc.1');
+    expect(res.transition).toBe('1.0.2 → 1.1.0-rc.1');
+    expect(primaryActionMeta(res).labelKey).toBe('updCenter.updateNow');
+  });
+
+  it('当前在 1.1.0-rc.1 切回 release 轨道时判定 can_switch_target (ahead_of_ring)', () => {
+    const res = evaluateRingUpdate({
+      ring: 'release',
+      localVersion: '1.1.0-rc.1',
+      localCommit: 'bbbb2222',
+      releases: sampleReleases,
+    });
+    expect(res.status).toBe('can_switch_target');
+    expect(res.reason).toBe('ahead_of_ring');
+    expect(res.target?.targetRef).toBe('v1.0.2');
+    expect(primaryActionMeta(res)).toEqual({
+      labelKey: 'updCenter.switchToVersion',
+      params: { version: 'v1.0.2' },
+      kind: 'switch',
+    });
+  });
+
+  it('同版本但运行在 dev 构建时判定 can_switch_target (align_to_tag)', () => {
+    const res = evaluateRingUpdate({
+      ring: 'release',
+      localVersion: '1.0.2',
+      localCommit: 'dddd4444',
+      isDevBuild: true,
+      releases: sampleReleases,
+    });
+    expect(res.status).toBe('can_switch_target');
+    expect(res.reason).toBe('align_to_tag');
+    expect(res.target?.targetRef).toBe('v1.0.2');
+  });
+
+  it('dev 轨道追踪主分支提交并产出 targetRef=main', () => {
+    const res = evaluateRingUpdate({
+      ring: 'dev',
+      localVersion: '1.0.2',
+      gitVersion: {
+        currentBranchName: 'main',
+        currentCommitHash: 'aaaa11112222',
+        remoteCommitHash: 'ffff99998888',
+        isUpToDate: false,
+        remoteUrl: 'https://github.com/jiozhaoyue/ST-pack-transfer',
+      },
+    });
+    expect(res.status).toBe('update_available');
+    expect(res.target?.targetRef).toBe('main');
+    expect(res.transition).toBe('aaaa1111 → ffff9999');
+  });
+
+  it('dev 轨道在分离头（HEAD）且已对齐时提示切回开发分支', () => {
+    const res = evaluateRingUpdate({
+      ring: 'dev',
+      localVersion: '1.0.2',
+      gitVersion: {
+        currentBranchName: 'HEAD',
+        currentCommitHash: 'aaaa11112222',
+        remoteCommitHash: 'aaaa11112222',
+        isUpToDate: true,
+        remoteUrl: 'https://github.com/jiozhaoyue/ST-pack-transfer',
+      },
+    });
+    expect(res.status).toBe('can_switch_target');
+    expect(res.reason).toBe('reattach_branch');
+    expect(res.target?.targetRef).toBe('main');
+    expect(primaryActionMeta(res).labelKey).toBe('updCenter.switchToDev');
   });
 });

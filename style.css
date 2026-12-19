@@ -1766,27 +1766,43 @@
      踩过（2026-12-09 用户实测）：不给约束时它作为弹性子项会被压缩，
      切「云 Git ↔ 本地 Git」触发列表重绘后，上方内容被挤掉且拉不回来。 */
   #app.app-container #upd-block-host{flex:0 0 auto;min-height:0;overflow:visible}
-  /* 更新中心区块（2026-12-09）：三档通道 + 状态 + 领先落后 + 动作。
-     配色全部继承宿主主题变量，语义态用色差块区分，不画边框线条。 */
-  #app.app-container .upd-ring-bar{flex:0 0 auto;display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:0 0 8px 0}
-  #app.app-container .upd-ring-label{font-size:12px;opacity:.85}
-  #app.app-container .upd-ring-select{font-size:12px;padding:2px 6px;background:var(--panel-3,transparent);color:inherit;border:0;border-radius:6px}
-  #app.app-container .upd-ring-hint{font-size:11px;opacity:.65}
-  #app.app-container .upd-block{flex:0 0 auto;display:flex;flex-direction:column;gap:6px;padding:8px 10px;margin-bottom:8px;border-radius:8px;background:var(--panel-3,transparent)}
-  #app.app-container .upd-block.is-info{background:var(--accent-soft,var(--panel-3,transparent))}
-  #app.app-container .upd-block.is-warn{background:var(--warn-soft,var(--panel-3,transparent))}
-  #app.app-container .upd-block.is-danger{background:var(--danger-soft,var(--panel-3,transparent))}
+  /* 更新中心区块（对标 Luker update-center.css）：顶栏状态+三段式轨道 + 环境条 + 发布说明/折叠错误 + 动作行。 */
+  #app.app-container .upd-block{flex:0 0 auto;display:flex;flex-direction:column;gap:8px;padding:10px 12px;margin-bottom:8px;border:1px solid var(--border);border-radius:10px;background:var(--panel-2,transparent)}
+  #app.app-container .upd-block.is-info{border-color:var(--accent)}
+  #app.app-container .upd-block.is-warn{border-color:var(--optional)}
+  #app.app-container .upd-block.is-danger{border-color:var(--drop)}
+  #app.app-container .upd-block.is-ok{border-color:var(--keep)}
   #app.app-container .upd-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-  #app.app-container .upd-head-title{font-size:13px;font-weight:600}
-  #app.app-container .upd-transition{font-size:12px;padding:1px 6px;border-radius:5px;background:var(--panel-2,transparent)}
-  #app.app-container .upd-branch{font-size:11px;opacity:.7}
-  #app.app-container .upd-compare{font-size:12px;opacity:.9}
-  #app.app-container .upd-reason{font-size:11px;opacity:.75}
-  #app.app-container .upd-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:2px}
-  #app.app-container .upd-actions .btn{font-size:12px;padding:3px 10px}
-  #app.app-container .upd-foot-link{font-size:11px;opacity:.8;text-decoration:none}
+  #app.app-container .upd-head-badge{display:inline-grid;place-items:center;flex:0 0 auto;width:26px;height:26px;border-radius:7px;background:var(--accent-soft,var(--panel-3));color:var(--accent);font-size:12px}
+  #app.app-container .upd-head-badge.is-ok{background:var(--keep-bg,var(--panel-3));color:var(--keep)}
+  #app.app-container .upd-head-badge.is-warn{background:var(--optional-bg,var(--panel-3));color:var(--optional)}
+  #app.app-container .upd-head-badge.is-danger{background:var(--drop-bg,var(--panel-3));color:var(--drop)}
+  #app.app-container .upd-head-main{display:flex;align-items:center;gap:6px 8px;flex:1 1 160px;min-width:0;flex-wrap:wrap}
+  #app.app-container .upd-head-title{font-size:13px;font-weight:650;color:var(--text);line-height:1.3}
+  #app.app-container .upd-transition{font-family:var(--mono,Consolas,monospace);font-size:11.5px;padding:1px 7px;border-radius:999px;border:1px solid var(--border);background:var(--panel-3,transparent);color:var(--text);white-space:nowrap}
+  #app.app-container .upd-ring-tabs{flex:0 0 auto;margin-left:auto}
+  #app.app-container .upd-ring-tabs .seg-btn{font-size:11px;padding:3px 9px}
+  #app.app-container .upd-env-strip{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:6px 10px;border-radius:7px;background:var(--panel-3,transparent);border:1px solid var(--border);font-size:11.5px;color:var(--muted)}
+  #app.app-container .upd-env-shell{font-weight:600;color:var(--text);white-space:nowrap}
+  #app.app-container .upd-env-identity{font-family:var(--mono,Consolas,monospace);font-size:11px;color:var(--muted);min-width:0;overflow-wrap:anywhere}
+  #app.app-container .upd-check-inline{margin-left:auto;font-size:11px;padding:2px 9px;min-height:24px}
+  #app.app-container .upd-compare{font-size:11.5px;color:var(--text);line-height:1.45;padding:0 2px}
+  #app.app-container .upd-callout{font-size:11.5px;line-height:1.45;color:var(--text);padding:6px 10px;border-radius:7px;background:var(--panel-3,transparent);border:1px solid var(--border)}
+  #app.app-container .upd-error-details{border:1px solid var(--drop);border-radius:7px;background:var(--drop-bg,var(--panel-3));padding:6px 10px;font-size:11.5px}
+  #app.app-container .upd-error-details summary{cursor:pointer;font-weight:600;color:var(--drop);user-select:none}
+  #app.app-container .upd-error-detail{margin:6px 0 0 0;padding:6px 8px;border-radius:5px;background:var(--panel-2,transparent);font-family:var(--mono,Consolas,monospace);font-size:11px;line-height:1.45;color:var(--text);max-height:120px;overflow-y:auto;white-space:pre-wrap;overflow-wrap:anywhere}
+  #app.app-container .upd-release-card{display:flex;flex-direction:column;gap:5px;padding:8px 10px;border-radius:7px;background:var(--panel-3,transparent);border:1px solid var(--border)}
+  #app.app-container .upd-release-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+  #app.app-container .upd-release-tag{font-family:var(--mono,Consolas,monospace);font-size:12px;font-weight:650;color:var(--accent)}
+  #app.app-container .upd-release-date{font-size:11px;color:var(--muted);font-variant-numeric:tabular-nums}
+  #app.app-container .upd-release-notes{font-size:11.5px;line-height:1.5;color:var(--text);max-height:96px;overflow-y:auto;white-space:pre-line;overflow-wrap:anywhere}
+  #app.app-container .upd-release-empty{font-size:11px;color:var(--muted)}
+  #app.app-container .upd-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+  #app.app-container .upd-actions .btn{font-size:12px;padding:4px 12px}
+  #app.app-container .upd-foot-link{font-size:11.5px;color:var(--accent);text-decoration:none;margin-left:auto}
   #app.app-container .upd-foot-link:hover{text-decoration:underline}
-  #app.app-container .upd-hint{font-size:11px;opacity:.6}
+  #app.app-container .upd-hint{font-size:11px;color:var(--muted)}
+  #app.app-container .upd-compare:empty,#app.app-container .upd-callout:empty,#app.app-container .upd-release-notes:empty,#app.app-container .upd-error-detail:empty{display:none}
   #app.app-container .changelog-toolbar{flex:0 0 auto;display:flex;align-items:center;gap:8px;flex-wrap:wrap;overflow:hidden;padding:2px 0 8px 0;margin-bottom:8px;border-bottom:1px solid var(--border)}
   #app.app-container .changelog-toolbar #changelog-sort-toggle{font-size:11px;padding:2px 8px}
   #app.app-container .changelog-filter{margin-left:auto;font-size:11px;display:inline-flex;align-items:center;gap:5px;cursor:pointer;user-select:none}
@@ -2644,9 +2660,17 @@
 #app.app-container .lan-mode-hint{font-size:11px;color:var(--muted);margin-left:auto}
 #app.app-container .lan-peer-container{display:flex;flex-direction:column;gap:10px}
 #app.app-container .lan-peer-box{display:flex;flex-direction:column;gap:10px;padding:12px;border:1px solid var(--border);border-radius:8px;background:var(--panel-2)}
-#app.app-container .lan-peer-input-row{display:flex;gap:8px}
-#app.app-container .lan-peer-input-row .text_pole{flex:1 1 auto;height:var(--ctl-h);min-height:var(--ctl-h);font-size:12px;padding:6px 10px;box-sizing:border-box}
 #app.app-container .lan-peer-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+#app.app-container .lan-peer-code-card{display:flex;flex-direction:column;gap:6px;padding:9px 11px;border:1px solid var(--border);border-radius:8px;background:var(--panel-3)}
+#app.app-container .lan-peer-code-card[hidden]{display:none}
+#app.app-container .lan-peer-code-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+#app.app-container .lan-peer-code-label{font-size:11.5px;font-weight:600;color:var(--muted)}
+#app.app-container .lan-peer-copy-btn{display:inline-flex;align-items:center;gap:5px;font-size:11px;padding:2px 9px;min-height:24px}
+#app.app-container .lan-peer-copy-btn.is-copied{border-color:var(--keep);color:var(--keep)}
+#app.app-container .lan-peer-code-text{font-family:var(--mono,Consolas,monospace);font-size:11.5px;line-height:1.45;color:var(--text);padding:7px 9px;border-radius:6px;background:var(--panel-2);border:1px dashed var(--border);word-break:break-all;max-height:72px;overflow-y:auto;user-select:all}
+#app.app-container .lan-peer-input-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+#app.app-container .lan-peer-input-row .text_pole{flex:1 1 180px;height:var(--ctl-h);min-height:var(--ctl-h);font-size:12px;padding:6px 10px;box-sizing:border-box}
+#app.app-container .lan-peer-input-row .btn{flex:0 0 auto;white-space:nowrap}
 #app.app-container .lan-peer-qr-wrap{display:flex;flex-direction:column;align-items:center;gap:6px;padding:8px;border:1px solid var(--border);border-radius:6px;background:var(--panel-3);width:fit-content;margin:4px auto}
 /* 容器尺寸由 .lan-qr.is-compact 统一定义（见本文件 2181 段），此处不再重复声明，
    否则 4 段选择器的特异性会压过统一的紧凑规则，回到「容器 116 / svg 150」的溢出老路。 */

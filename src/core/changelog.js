@@ -303,3 +303,75 @@ export function markSeenVersion(version, storage = null) {
     return true;
   } catch { return false; }
 }
+
+
+/**
+ * 从 GitHub API 拉取发布列表（用于更新中心 Stable / RC 真实分轨判定）。
+ *
+ * 策略：
+ * 1. 优先请求 `/releases?per_page=30`（包含 prerelease 标记、发布日期、完整 Release Notes）；
+ * 2. 若仓库尚未创建 GitHub Release，回退请求 `/tags?per_page=50` 并补齐 tag 链接与提交 SHA，
+ *    确保只有 Git Tag 的仓库也能准确判定正式版 / 预览版轨道。
+ *
+ * @param {{proxyUrl?:string, token?:string, repo?:string, signal?:AbortSignal}} [opts]
+ * @returns {Promise<Array<{tagName:string, version:string, prerelease:boolean, draft:boolean, publishedAt:string, body:string, htmlUrl:string, commitSha:string}>>}
+ */
+export async function fetchCloudReleases({
+  proxyUrl = '',
+  token = '',
+  repo = 'jiozhaoyue/ST-pack-transfer',
+  signal,
+} = {}) {
+  const slug = String(repo || 'jiozhaoyue/ST-pack-transfer').trim().replace(/^\/+|\/+$/g, '');
+  const headers = {
+    Accept: 'application/vnd.github.v3+json',
+    ...(token ? { Authorization: `token ${token}` } : {}),
+  };
+
+  const relUrl = applyProxy(`https://api.github.com/repos/${slug}/releases?per_page=30`, proxyUrl);
+  const res = await fetch(relUrl, { headers, signal });
+  if (!res.ok) {
+    throw new Error(`GitHub Releases API HTTP ${res.status}: ${res.statusText}`);
+  }
+  const raw = await res.json();
+  const list = Array.isArray(raw) ? raw : [];
+  if (list.length > 0) {
+    return list
+      .filter((r) => r && typeof r === 'object' && !r.draft && String(r.tag_name || '').trim())
+      .map((r) => {
+        const tagName = String(r.tag_name || '').trim();
+        return {
+          tagName,
+          version: tagName.replace(/^v/i, ''),
+          prerelease: r.prerelease === true,
+          draft: false,
+          publishedAt: String(r.published_at || r.created_at || '').slice(0, 10),
+          body: String(r.body || ''),
+          htmlUrl: String(r.html_url || `https://github.com/${slug}/releases/tag/${encodeURIComponent(tagName)}`),
+          commitSha: String(r.target_commitish || '').match(/^[0-9a-f]{7,40}$/i) ? String(r.target_commitish) : '',
+        };
+      });
+  }
+
+  /* 仓库尚无 Release 对象时，回退读 Tags 列表，避免正式版轨道恒报无发布。 */
+  const tagUrl = applyProxy(`https://api.github.com/repos/${slug}/tags?per_page=50`, proxyUrl);
+  const tagRes = await fetch(tagUrl, { headers, signal });
+  if (!tagRes.ok) return [];
+  const tags = await tagRes.json();
+  if (!Array.isArray(tags)) return [];
+  return tags
+    .filter((item) => item && String(item.name || '').trim())
+    .map((item) => {
+      const tagName = String(item.name || '').trim();
+      return {
+        tagName,
+        version: tagName.replace(/^v/i, ''),
+        prerelease: /-/.test(tagName),
+        draft: false,
+        publishedAt: '',
+        body: '',
+        htmlUrl: `https://github.com/${slug}/releases/tag/${encodeURIComponent(tagName)}`,
+        commitSha: String(item.commit?.sha || ''),
+      };
+    });
+}

@@ -147,20 +147,26 @@ export function getWorkbenchHtml() {
 
             <!-- 1. Identity-free universal link panel (single adaptive input) -->
             <div class="lan-peer-container" id="lan-peer-container">
-              <!-- Disconnected: single adaptive pairing card -->
+              <!-- Disconnected: separated generated-code card + receipt-only paste input -->
               <div class="lan-peer-box" id="lan-peer-unconnected">
-                <div class="lan-peer-input-row">
-                  <input type="text" class="text_pole" id="lan-peer-input" data-i18n-placeholder="lan.peer.inputPlaceholder">
-                </div>
                 <div class="lan-peer-actions">
                   <button type="button" class="btn" id="lan-peer-btn-generate" data-i18n="lan.peer.generateCode"></button>
                   <button type="button" class="btn" id="lan-peer-btn-scan"><i class="fa-solid fa-camera"></i> <span data-i18n="action.scan"></span></button>
-                  <button type="button" class="btn accent" id="lan-peer-btn-connect" data-i18n="lan.peer.connect"></button>
-                  <button type="button" class="btn icon" id="lan-peer-btn-copy" hidden data-i18n-title="action.copy"><i class="fa-regular fa-copy"></i></button>
+                </div>
+                <div class="lan-peer-code-card" id="lan-peer-code-card" hidden>
+                  <div class="lan-peer-code-head">
+                    <span class="lan-peer-code-label" id="lan-peer-code-label" data-i18n="lan.peer.myCodeLabel"></span>
+                    <button type="button" class="btn lan-peer-copy-btn" id="lan-peer-btn-copy" data-i18n-title="action.copy"><i class="fa-regular fa-copy"></i> <span id="lan-peer-copy-label" data-i18n="action.copy"></span></button>
+                  </div>
+                  <div class="lan-peer-code-text" id="lan-peer-code-text" role="region" aria-readonly="true"></div>
                 </div>
                 <div class="lan-peer-qr-wrap" id="lan-peer-qr-box" hidden>
                   <div class="lan-qr is-compact" id="lan-peer-qr"></div>
                   <span class="lan-qr-tip" id="lan-peer-qr-tip" data-i18n="lan.peer.qrTip"></span>
+                </div>
+                <div class="lan-peer-input-row">
+                  <input type="text" class="text_pole" id="lan-peer-input" data-i18n-placeholder="lan.peer.inputPlaceholder">
+                  <button type="button" class="btn accent" id="lan-peer-btn-connect" data-i18n="lan.peer.confirmConnect"></button>
                 </div>
               </div>
 

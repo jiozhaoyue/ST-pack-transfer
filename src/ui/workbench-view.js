@@ -6371,16 +6371,24 @@ function renderLan(){
   if (connEl) connEl.hidden = !isPeerConnected;
 
   if (!isPeerConnected) {
-    const inputEl = document.getElementById('lan-peer-input');
-    if (inputEl && document.activeElement !== inputEl) {
-      inputEl.value = P.code || '';
+    /* 输入框仅负责粘贴对方回执码/互联码，严禁把本机生成的互联码写回输入框。 */
+    const codeCard = document.getElementById('lan-peer-code-card');
+    const codeText = document.getElementById('lan-peer-code-text');
+    const codeLabel = document.getElementById('lan-peer-code-label');
+    const hasCode = Boolean(P.code);
+    if (codeCard) codeCard.hidden = !hasCode;
+    if (codeText) codeText.textContent = P.code || '';
+    if (codeLabel) {
+      codeLabel.textContent = P.codeKind === 'answer'
+        ? t('lan.peer.answerCodeLabel')
+        : t('lan.peer.myCodeLabel');
     }
     const copyBtn = document.getElementById('lan-peer-btn-copy');
-    if (copyBtn) copyBtn.hidden = !P.code;
+    if (copyBtn) copyBtn.hidden = !hasCode;
 
     const qrBox = document.getElementById('lan-peer-qr-box');
-    if (qrBox) qrBox.hidden = !P.code;
-    setLanQr('lan-peer-qr', P.code, !!P.code);
+    if (qrBox) qrBox.hidden = !hasCode;
+    setLanQr('lan-peer-qr', P.code, hasCode);
 
     const tipEl = document.getElementById('lan-peer-qr-tip');
     if (tipEl) tipEl.textContent = P.tip || t('lan.peer.qrTip');
@@ -9082,12 +9090,31 @@ function bind(){
 
   // ── 对等长连接操作 ──
   document.getElementById('lan-peer-btn-generate')?.addEventListener('click', () => actions.lan?.peerGenerate?.());
+  let peerCopyFeedbackTimer = null;
   document.getElementById('lan-peer-btn-connect')?.addEventListener('click', () => {
-    const val = document.getElementById('lan-peer-input')?.value.trim() || '';
+    const inputEl = document.getElementById('lan-peer-input');
+    const val = inputEl?.value.trim() || '';
     actions.lan?.peerConnect?.(val);
   });
   document.getElementById('lan-peer-btn-copy')?.addEventListener('click', () => {
-    copyLanText(document.getElementById('lan-peer-input')?.value || '');
+    const code = String(state.lan?.peer?.code || '').trim();
+    if (!code) return;
+    copyLanText(code);
+    const copyBtn = document.getElementById('lan-peer-btn-copy');
+    const copyLabel = document.getElementById('lan-peer-copy-label');
+    if (copyBtn) {
+      copyBtn.classList.add('is-copied');
+      const icon = copyBtn.querySelector('i');
+      if (icon) icon.className = 'fa-solid fa-check';
+      if (copyLabel) copyLabel.textContent = t('lan.peer.copied');
+      if (peerCopyFeedbackTimer) clearTimeout(peerCopyFeedbackTimer);
+      peerCopyFeedbackTimer = setTimeout(() => {
+        copyBtn.classList.remove('is-copied');
+        const ic = copyBtn.querySelector('i');
+        if (ic) ic.className = 'fa-regular fa-copy';
+        if (copyLabel) copyLabel.textContent = t('action.copy');
+      }, 1600);
+    }
   });
   document.getElementById('lan-peer-btn-scan')?.addEventListener('click', () => startLanScan('peer'));
   document.getElementById('lan-peer-btn-disconnect')?.addEventListener('click', () => actions.lan?.peerDisconnect?.());
