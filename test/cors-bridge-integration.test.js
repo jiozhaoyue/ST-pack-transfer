@@ -4,18 +4,16 @@ import { exchangeOAuthCode } from '../src/core/git-oauth.js';
 import { createWebdavClient } from '../src/core/webdav-client.js';
 
 function cleanBridges() {
-  delete globalThis.__TAVERN_CORS_BRIDGE__;
-  delete globalThis.__PURELUKER_CORS_BRIDGE__;
-  delete globalThis.__PURELUKER_SMART_FETCH__;
+  delete globalThis.__HOST_BRIDGE__;
 }
 
-describe('ST-pack-transfer unified CORS bridge integration', () => {
+describe('Neutral host HTTP bridge integration', () => {
   beforeEach(() => {
     cleanBridges();
     vi.restoreAllMocks();
   });
 
-  it('routes GitHub OAuth code exchange through __TAVERN_CORS_BRIDGE__ without needing a CORS proxy', async () => {
+  it('routes GitHub OAuth code exchange through __HOST_BRIDGE__ without needing a CORS proxy', async () => {
     // Without bridge or proxy, GitHub browser OAuth returns cors error
     const blocked = await exchangeOAuthCode({
       site: 'github',
@@ -26,10 +24,10 @@ describe('ST-pack-transfer unified CORS bridge integration', () => {
     expect(blocked.ok).toBe(false);
     expect(blocked.error).toBe('cors');
 
-    // With Tavern-CORS-Bridge mounted, GitHub OAuth succeeds directly
-    globalThis.__TAVERN_CORS_BRIDGE__ = {
+    // With neutral host bridge mounted, GitHub OAuth succeeds directly
+    globalThis.__HOST_BRIDGE__ = {
       version: '1.0.0',
-      transport: 'gm-xmlhttprequest',
+      transport: 'privileged',
       fetch: vi.fn(async () => ({
         status: 200,
         headers: { 'content-type': 'application/json' },
@@ -47,13 +45,13 @@ describe('ST-pack-transfer unified CORS bridge integration', () => {
     expect(ok.accessToken).toBe('gho_test_token');
   });
 
-  it('routes WebDAV requests through __PURELUKER_SMART_FETCH__ when present', async () => {
+  it('routes WebDAV requests through neutral __HOST_BRIDGE__.fetch when present', async () => {
     const smartSpy = vi.fn(async () => ({
       status: 200,
       headers: { 'content-type': 'application/octet-stream' },
       bodyBytes: new TextEncoder().encode('hello-dav'),
     }));
-    globalThis.__PURELUKER_SMART_FETCH__ = smartSpy;
+    globalThis.__HOST_BRIDGE__ = { version: 1, transport: 'host-native', fetch: smartSpy };
 
     const dav = createWebdavClient({
       config: { baseUrl: 'http://192.168.1.20:5244/dav', username: 'u', password: 'p' },
@@ -65,9 +63,9 @@ describe('ST-pack-transfer unified CORS bridge integration', () => {
   });
 
   it('routes LAN HTTP requests via bridgeAwareFetch with base64 binary round-trip', async () => {
-    globalThis.__TAVERN_CORS_BRIDGE__ = {
+    globalThis.__HOST_BRIDGE__ = {
       version: '1.0.0',
-      transport: 'gm-xmlhttprequest',
+      transport: 'privileged',
       fetch: vi.fn(async () => ({
         status: 200,
         headers: { 'content-type': 'application/zip' },
