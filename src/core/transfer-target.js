@@ -1,3 +1,4 @@
+import { resolveDefaultFetch } from './cors-bridge.js';
 /**
  * 传输目标适配器（S3 / WebDAV 统一接口）
  *
@@ -28,7 +29,7 @@ import { createWebdavClient } from './webdav-client.js';
 export function createTransferTarget({
   kind = 's3',
   config = {},
-  fetchImpl = globalThis.fetch,
+  fetchImpl = resolveDefaultFetch(),
   proxyUrl = '',
   timeoutMs = undefined,
   transferTimeoutMs = undefined,

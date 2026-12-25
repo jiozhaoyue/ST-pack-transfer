@@ -1,3 +1,4 @@
+import { resolveDefaultFetch } from './cors-bridge.js';
 /**
  * WebDAV 客户端（纯逻辑 + 注入 fetch）
  *
@@ -194,7 +195,7 @@ export function classifyDavError(status, error) {
  */
 export function createWebdavClient({
   config = {},
-  fetchImpl = globalThis.fetch,
+  fetchImpl = resolveDefaultFetch(),
   timeoutMs = DEFAULT_TIMEOUT_MS,
   transferTimeoutMs = DEFAULT_TRANSFER_TIMEOUT_MS,
   proxyUrl = '',

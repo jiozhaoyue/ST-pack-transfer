@@ -1,3 +1,4 @@
+import { bridgeAwareFetch, hasPrivilegedCorsBridge } from './cors-bridge.js';
 /**
  * Git 站点 OAuth（授权码 + PKCE，纯浏览器）与令牌指引所需的端点事实。
  *
@@ -142,13 +143,13 @@ export async function exchangeOAuthCode({ site, baseUrl = '', clientId, clientSe
   let res;
   try {
     if (proxy) {
-      res = await fetch(proxy, {
+      res = await bridgeAwareFetch(proxy, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
         body: JSON.stringify({ site, baseUrl, clientId, clientSecret, code, redirectUri, codeVerifier }),
       });
     } else {
-      if (!p.browserToken) return { ok: false, error: 'cors' };
+      if (!p.browserToken && !hasPrivilegedCorsBridge()) return { ok: false, error: 'cors' };
       const body = new URLSearchParams({
         grant_type: 'authorization_code',
         client_id: clientId,
@@ -157,7 +158,7 @@ export async function exchangeOAuthCode({ site, baseUrl = '', clientId, clientSe
       });
       if (clientSecret) body.set('client_secret', clientSecret);
       if (codeVerifier) body.set('code_verifier', codeVerifier);
-      res = await fetch(p.tokenUrl, {
+      res = await bridgeAwareFetch(p.tokenUrl, {
         method: 'POST',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' },
         body: body.toString(),
