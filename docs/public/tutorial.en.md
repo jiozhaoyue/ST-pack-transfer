@@ -95,6 +95,10 @@ The extension step shows both buttons and a recommendation:
 
 Both buttons can be active at once (dual selection): carry the code and keep the manifest, which is useful when you want it to work first and update online later.
 
+{% include kb-block.html id="zone.ext" lang="en" showPoints="true" %}
+
+{% include kb-block.html id="transfer.restoreMode" lang="en" showPoints="true" %}
+
 ## What makes the demo safe
 
 - **Try anything**: select packages, run generation, simulate deletion, and open the storage inspector;

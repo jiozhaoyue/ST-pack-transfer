@@ -68,6 +68,8 @@ The chart and the batch packing dialog show clear suggestions:
 > **If the network is poor, GitHub/GitLab is blocked, or the target machine cannot reach the remote, choose Full.**
 > Manifest mode depends on the target tavern reaching the repository. Only Full guarantees the extension is usable offline.
 
+{% include kb-block.html id="zone.ext" lang="en" showPoints="true" %}
+
 ## Installing extensions
 
 Use the persistent **Install extension** area at the bottom of the panel:

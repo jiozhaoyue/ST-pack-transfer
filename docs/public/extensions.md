@@ -67,6 +67,8 @@ alt_lang: en
 > **网络环境差、被 GFW 封锁、或目标机器无法访问 GitHub/GitLab 时，请改选完整。**
 > 清单模式依赖目标宿主能访问对应仓库；访问不了时，只有完整包能保证扩展可用。
 
+{% include kb-block.html id="zone.ext" lang="zh" showPoints="true" %}
+
 ## 安装扩展
 
 在面板底部常驻的「安装扩展」区域即可轻松添加新插件：

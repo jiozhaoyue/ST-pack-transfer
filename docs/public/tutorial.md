@@ -97,6 +97,10 @@ alt_lang: en
 
 两个按钮可以同时点亮（双选）：既带实体，又保留清单，适合「先保证能用，之后再在线更新」的场景。
 
+{% include kb-block.html id="zone.ext" lang="zh" showPoints="true" %}
+
+{% include kb-block.html id="transfer.restoreMode" lang="zh" showPoints="true" %}
+
 ## 演示环境特色
 
 - **放心操作**：你可以自由勾选数据包、体验生成流程、模拟删除或打开存储审查；

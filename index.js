@@ -1631,7 +1631,10 @@ async function main(root) {
     const canBulk = matrix.bulkRestore === true;
     const canItem = matrix.itemRestore === true;
     if (!canBulk && !canItem) {
-      view.toast(matrix.reasonKey ? t(matrix.reasonKey) : t('restore.incompatible.needConvert'));
+      const hostNoteKey = `kb.host.${host.platform}.notes`;
+      const hostNote = t(hostNoteKey);
+      const fallback = matrix.reasonKey ? t(matrix.reasonKey) : t('restore.incompatible.needConvert');
+      view.toast(hostNote && hostNote !== hostNoteKey ? hostNote : fallback);
       return;
     }
     const targets = ids.map(pkgById).filter((p) => p && p.zone === 'export');
@@ -1684,9 +1687,17 @@ async function main(root) {
   }
 
   async function restoreSelectedConfirmed(targets) {
-    const ok = await confirmDialog(targets.length > 1
+    const baseConfirmMsg = targets.length > 1
       ? t('modal.confirmRestoreMany', { n: targets.length })
-      : t('modal.confirmRestore', { name: targets[0].name }));
+      : t('modal.confirmRestore', { name: targets[0].name });
+    const confirmMatrix = hostRestoreMatrix(host.platform);
+    const stLimitNote = (!confirmMatrix.bulkRestore && confirmMatrix.itemRestore)
+      ? t('kb.host.st.notes')
+      : '';
+    const confirmMsg = (stLimitNote && stLimitNote !== 'kb.host.st.notes')
+      ? `${baseConfirmMsg}\n\n${stLimitNote}`
+      : baseConfirmMsg;
+    const ok = await confirmDialog(confirmMsg);
     if (!ok) return;
     if (state.busy) return;
     state.busy = true;
@@ -1737,23 +1748,12 @@ async function main(root) {
             row.note = t('restore.engineStripped', { files: sane.stripped.join(', ') });
             logger.warn(row.note);
           }
-          // 增量补丁包探测：Luker 宿主走「基准包 + 补丁合并」，其余宿主跳过并提示。
-          const DELTA_HOST_UNSUPPORTED = t('restore.deltaNeedLuker');
+          // 增量补丁包探测：所有宿主统一走前端「基准包 + 补丁合并」（mergeArchivesUnified），不再区分 Luker 与非 Luker。
           const DELTA_NO_BASE = t('restore.deltaNoBase');
           const DELTA_MERGE_FAILED = t('restore.deltaMergeFailed');
           const deltaManifest = await detectDeltaArchive(sane.blob);
           let uploadBlob = sane.blob;
           if (deltaManifest) {
-            if (host.platform !== 'luker') {
-              row.status = 'skipped';
-              row.message = DELTA_HOST_UNSUPPORTED;
-              view.toast(DELTA_HOST_UNSUPPORTED);
-              logger.warn(row.message);
-              results.push(row);
-              record.done = i + 1;
-              persistRestoreProgress(record);
-              continue;
-            }
             // 基准包 = 同 target 最新入库的完整包：排除 delta 来源与当前包自身。
             const targetLayout = String(pkg.declaredLayout || '');
             const candidates = (await listStoredFiles())
@@ -1822,10 +1822,18 @@ async function main(root) {
             const rep = itemRun.report;
             /* 文案只用既有 i18n 键组合（本文件受 i18n 守卫约束，不得新增中文硬编码）：
                `queue.restoreSummary` = "完成 {done}/{total}"，语义正好覆盖「写入 vs 总数」。 */
-            row.note = t('queue.restoreSummary', {
+            const summaryNote = t('queue.restoreSummary', {
               done: rep.counts.restored,
               total: rep.counts.restored + rep.counts.skipped + rep.counts.failed,
             });
+            const stExcludedNote = rep.counts.skipped > 0 ? t('kb.chart.hosts.point.stExcluded') : '';
+            row.note = (stExcludedNote && stExcludedNote !== 'kb.chart.hosts.point.stExcluded')
+              ? `${summaryNote} | ${stExcludedNote}`
+              : summaryNote;
+            if (rep.counts.skipped > 0 && stExcludedNote && stExcludedNote !== 'kb.chart.hosts.point.stExcluded') {
+              logger.warn(`[restore] ${pkg.name}: ${stExcludedNote}`);
+              view.toast(stExcludedNote);
+            }
             if (rep.counts.failed > 0) {
               // 有失败就必须让用户看得见是哪些、为什么（G-20「失败不静默」）。
               row.status = rep.counts.restored > 0 ? 'ok' : 'failed';
@@ -2597,6 +2605,17 @@ async function main(root) {
         if (!cached) continue;
         const excluded = view.getExcludedPaths(pkg);
         const exportOptions = view.getExportOptions(pkg);
+        if (code === 'st' && Array.isArray(exportOptions?.extensionFullNames) && exportOptions.extensionFullNames.length > 0) {
+          const manifestSet = new Set(Array.isArray(exportOptions.extensionManifestNames) ? exportOptions.extensionManifestNames : []);
+          const entityOnly = exportOptions.extensionFullNames.filter((n) => !manifestSet.has(n));
+          if (entityOnly.length > 0) {
+            const warnMsg = t('kb.zone.ext.point.stManifest');
+            if (warnMsg && warnMsg !== 'kb.zone.ext.point.stManifest') {
+              logger.warn(`[generate] ${pkg.name}: ${warnMsg}`);
+              view.toast(warnMsg);
+            }
+          }
+        }
         view.setProgress(3, t('progress.converting', { name: pkg.name }));
         const outcome = await conversionRunner.convert({
           pkg,

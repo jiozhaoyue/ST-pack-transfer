@@ -590,6 +590,10 @@ export async function executeStItemRestore(plan, options = {}) {
   const onProgress = typeof opts.onProgress === 'function' ? opts.onProgress : null;
   const makeForm = typeof opts.makeForm === 'function' ? opts.makeForm : defaultFormFactory;
   const stopOnAbort = opts.stopOnAbort !== false;
+  const completedPaths = opts.completedPaths instanceof Set
+    ? opts.completedPaths
+    : new Set(Array.isArray(opts.completedPaths) ? opts.completedPaths : []);
+  const onItemDone = typeof opts.onItemDone === 'function' ? opts.onItemDone : null;
 
   const { ops, skipped: planSkipped } = normalizeRestorePlan(plan);
 
@@ -639,6 +643,15 @@ export async function executeStItemRestore(plan, options = {}) {
     const path = String(op?.path || '');
     const category = String(op?.category || '');
 
+    if (completedPaths.has(path)) {
+      const record = { path, category, status: ITEM_STATUS.RESTORED, endpoint: String(op?.endpoint || ''), resumed: true };
+      restored.push(record);
+      tally(category, ITEM_STATUS.RESTORED);
+      await onItemDone?.(path, record);
+      onProgress?.({ done: index + 1, total, path, category, status: ITEM_STATUS.RESTORED });
+      continue;
+    }
+
     if (aborted && stopOnAbort) {
       const record = { path, category, status: ITEM_STATUS.SKIPPED, reason: ITEM_FAIL_REASONS.ABORTED, reasonText: '已取消，未执行' };
       skipped.push(record);
@@ -685,6 +698,7 @@ export async function executeStItemRestore(plan, options = {}) {
         };
         restored.push(record);
         tally(category, ITEM_STATUS.RESTORED);
+        await onItemDone?.(path, record);
         onProgress?.({ done: index + 1, total, path, category, status: ITEM_STATUS.RESTORED });
         continue;
       }
@@ -750,6 +764,7 @@ export async function executeStItemRestore(plan, options = {}) {
       };
       restored.push(record);
       tally(category, ITEM_STATUS.RESTORED);
+      await onItemDone?.(path, record);
       onProgress?.({ done: index + 1, total, path, category, status: ITEM_STATUS.RESTORED });
     } catch (err) {
       const isAbort = err?.name === 'AbortError' || err?.code === ITEM_FAIL_REASONS.ABORTED;

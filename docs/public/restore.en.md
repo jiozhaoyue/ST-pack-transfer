@@ -31,6 +31,8 @@ Restore must be read in three states, never as a plain supported / unsupported f
 
 {% include capability-matrix.html scope="restore" lang="en" %}
 
+{% include kb-block.html id="chart.hosts" lang="en" showPoints="true" %}
+
 ### SillyTavern: no bulk endpoint, but item restore works
 
 This is the most misread case. SillyTavern has **no** endpoint that unpacks a zip into place for you, so bulk restore is impossible there. But it **does** ship per-category write endpoints covering ten data kinds, callable with normal user permissions, and the plugin uses them for item restore:
@@ -88,16 +90,16 @@ Category selection acts at **package generation time**, not at restore time:
 - At restore time the host is **insensitive** to the category flags in the request; what decides the restored content is the entries inside the package;
 - So "restore writes the whole package" and "selection affects restored content" are consistent: the package has already been trimmed.
 
-### 5. Incremental patch restore (automatic merge on Luker)
+### 5. Incremental patch restore & unified frontend merge pipeline (all hosts)
 
-An incremental patch (`.delta.zip`) comes from the "restore mode → incremental" option and carries a change list. When restoring one:
+{% include kb-block.html id="transfer.restoreMode" lang="en" showPoints="true" %}
 
-- **Automatic detection**: the plugin reads the change list first; if present the package is treated as incremental, otherwise as a normal full package;
-- **Luker: base package + patch merge**: the most recent full package with the same target layout is used as the base, the patch's added / modified / deleted changes are merged in, and the resulting full package is written. The report states how many changes were merged;
-- **Fallback when no base exists**: the plugin says "no base package with the same target found, restoring the patch as a full package" and writes it as-is — it **never fakes an empty merge**. A merge error triggers the same notice and fallback;
-- **Honest notice on other hosts**: TauriTavern and PureTavern have no write endpoint, and SillyTavern uses item restore, so neither can do base + patch merging; the plugin tells you to use the host's native import.
+An incremental patch (`.delta.zip`) comes from the "restore mode → incremental" option and carries a change list. **All hosts (Luker / ST / TT / PT) share one pure-frontend composable `PULL → MERGE → PUSH` pipeline** — no separate Luker-only merge path:
 
-> This "incremental" is **patch merging**, not the merge write strategy above. It still does not do partial restore by checked category: the write scope is the merged full package.
+- **Automatic detection & unified frontend merge**: the plugin reads the delta manifest, merges the same-target base archive with the patch/overlay purely in the browser (stripping `_delta_manifest.json`, applying deletions, deep-merging `settings.json`) into a complete target ZIP; if no base exists, it warns and falls back without faking an empty merge;
+- **Luker**: pushes the merged full ZIP directly to the bulk restore endpoint;
+- **SillyTavern**: after merging, you can **pause and export the merged full ZIP** (stop ST and extract to `data/default-user/` for offline hosts or full mirrors with extension files/attachments), or resume one-click pure-frontend **per-category item restore** (resumable via checkpoint; drops extension files, `assets/`, `user/files/`, etc., so always choose **Extension Manifest** for packages intended for ST);
+- **TauriTavern / PureTavern**: no browser-reachable write endpoint; run frontend `Pull + Merge` to produce a merged full ZIP in the export zone, then import via TT native migration or the PT Data Management panel.
 
 ## Write safety checks
 

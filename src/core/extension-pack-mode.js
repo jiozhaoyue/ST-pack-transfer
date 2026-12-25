@@ -242,3 +242,19 @@ export function manifestExtensionNames(nodes, modeOf) {
 export function fullExtensionNames(nodes, modeOf) {
   return extensionPackNames(nodes).filter((name) => extPackFlags(modeOf(name)).full);
 }
+
+/**
+ * 检出「面向 SillyTavern 且只选了扩展实体、未选扩展清单」的扩展名。
+ * ST 无扩展实体字节上传端点，前端分项回灌会直接跳过扩展实体；只有勾选清单才能在 ST 侧按来源重装。
+ * @param {Array<object>} nodes
+ * @param {(name:string)=>string} modeOf
+ * @param {string} targetPlatform
+ * @returns {string[]}
+ */
+export function findStEntityOnlyExtensions(nodes, modeOf, targetPlatform) {
+  if (String(targetPlatform || '').trim().toLowerCase() !== 'st') return [];
+  return extensionPackNames(nodes).filter((name) => {
+    const flags = extPackFlags(modeOf(name));
+    return flags.full && !flags.manifest;
+  });
+}

@@ -18,6 +18,7 @@ import {
   extensionPackNames,
   extPackFlags,
   extPackModeOf,
+  findStEntityOnlyExtensions,
   normalizeExtPackMode,
   EXT_PACK_MODES,
 } from '../core/extension-pack-mode.js';
@@ -7828,6 +7829,22 @@ function renderLog(){
 function doFetch(){ actions.fetch?.(); return undefined; }
 function doGenerate(){
   const pkgs=[...state.selectedPkgs].map(id=>state.packages.find(p=>p.id===id)).filter(Boolean);
+  const targetPlatform = TARGET_PLATFORMS.find((x) => x.name === state.target || x.code === state.target);
+  const targetCode = targetPlatform ? targetPlatform.code : state.target;
+  if (targetCode === 'st') {
+    const entityOnly = [];
+    for (const pkg of pkgs) {
+      const scope = 'pkg:' + pkg.id;
+      if (extensionManifestOnly(pkg, scope)) continue;
+      const nodes = packageNodes(pkg).nodes;
+      const extGroup = findNode(nodes, 'group:extensions');
+      if (extGroup && !isChecked(extGroup, scope)) continue;
+      entityOnly.push(...findStEntityOnlyExtensions(nodes, extModeOf, targetCode));
+    }
+    if (entityOnly.length > 0) {
+      toast(t('kb.zone.ext.point.stManifest'));
+    }
+  }
   actions.generate?.({ packages: pkgs, merge: mergeActive(pkgs), target: state.target, delta: state.delta, splitMb: state.splitMb, filenameTemplate: state.filenameTemplate });
 }
 /** Luker 恢复请求可带的标准类目十键（host-bridge FULL_SELECTION 的键）。 */
@@ -8570,10 +8587,10 @@ const TUTORIAL_GOALS=[
   {
     id:'convert', label:'tutorial.goal.convert', note:'tutorial.goal.convertNote', docPage:'convert',
     steps:[
-      { sel:'#target-select', view:'chart', title:'tutorial.convert.target', desc:'tutorial.convert.targetDesc' },
+      { sel:'#target-select', view:'chart', title:'tutorial.convert.target', desc:'tutorial.convert.targetDesc', kbKeys:['kb.host.st.notes'] },
       { sel:'#chart-stack', view:'chart', title:'tutorial.convert.chart', desc:'tutorial.convert.chartDesc' },
       { sel:'#zone-body', view:'zone', zone:'import', title:'tutorial.convert.import', desc:'tutorial.convert.importDesc', params:demoPackageStats },
-      { sel:'#delta-toggle', view:'zone', zone:'export', title:'tutorial.convert.delta', desc:'tutorial.convert.deltaDesc' },
+      { sel:'#delta-toggle', view:'zone', zone:'export', title:'tutorial.convert.delta', desc:'tutorial.convert.deltaDesc', kbKeys:['kb.transfer.restoreMode.point.unifiedMerge','kb.transfer.restoreMode.point.composable'] },
       { sel:'#split-input', view:'chart', title:'tutorial.convert.split', desc:'tutorial.convert.splitDesc', params:()=>({min:SPLIT_MIN,max:SPLIT_MAX}) },
       { sel:'#zone-actions-bottom', view:'zone', zone:'import', title:'tutorial.convert.generate', desc:'tutorial.convert.generateDesc' },
       { sel:'#zone-body', view:'zone', zone:'export', title:'tutorial.convert.export', desc:'tutorial.convert.exportDesc' }
@@ -8587,7 +8604,7 @@ const TUTORIAL_GOALS=[
       { sel:'#chart-stack', view:'chart', title:'tutorial.restore.check', desc:'tutorial.restore.checkDesc' },
       { sel:'#zone-actions-bottom', view:'zone', zone:'import', title:'tutorial.restore.generate', desc:'tutorial.restore.generateDesc' },
       { sel:'#zone-tabs', view:'zone', zone:'export', title:'tutorial.restore.switch', desc:'tutorial.restore.switchDesc' },
-      { sel:'#zone-actions-bottom', view:'zone', zone:'export', title:'tutorial.restore.upload', desc:'tutorial.restore.uploadDesc' }
+      { sel:'#zone-actions-bottom', view:'zone', zone:'export', title:'tutorial.restore.upload', desc:'tutorial.restore.uploadDesc', kbKeys:['kb.chart.hosts.point.stExcluded','kb.host.st.notes'] }
     ]
   },
   {
@@ -8603,7 +8620,7 @@ const TUTORIAL_GOALS=[
     id:'extensions', label:'tutorial.goal.extensions', note:'tutorial.goal.extensionsNote', docPage:'extensions',
     steps:[
       { sel:'#chart-card [data-view-switch]', view:'chart', title:'tutorial.ext.entry', desc:'tutorial.ext.entryDesc' },
-      { sel:'#chart-card .tree-extmode', view:'chart', title:'tutorial.ext.modes', desc:'tutorial.ext.modesDesc' },
+      { sel:'#chart-card .tree-extmode', view:'chart', title:'tutorial.ext.modes', desc:'tutorial.ext.modesDesc', kbKeys:['kb.zone.ext.point.stManifest'] },
       { sel:'#extmgr-tabs', view:'extension', title:'tutorial.ext.tabs', desc:'tutorial.ext.tabsDesc' },
       { sel:'#extension-body', view:'extension', title:'tutorial.ext.install', desc:'tutorial.ext.installDesc' },
       { sel:'#extmgr-tabs [data-exttab="cred"]', view:'extension', extTab:'cred', title:'tutorial.ext.cred', desc:'tutorial.ext.credDesc' },
@@ -8780,7 +8797,11 @@ function renderTutorial(){
     docBtn.href=docsPageUrl((step&&step.docPage)||(goal&&goal.docPage)||'tutorial', s.docsBaseUrl);
   }
   title.textContent=t(step.title);
-  desc.textContent=t(step.desc, step.params ? step.params() : undefined);
+  const baseDesc=t(step.desc, step.params ? step.params() : undefined);
+  const kbNotes=Array.isArray(step.kbKeys)
+    ? step.kbKeys.map((k)=>t(k)).filter((v)=>v && !v.startsWith('kb.'))
+    : [];
+  desc.textContent=kbNotes.length ? [baseDesc, ...kbNotes].join('\n\n') : baseDesc;
   if(dots) dots.innerHTML=steps.map((_,i)=>'<i class="'+(i===state.tutorialStep?'on':'')+'"></i>').join('');
 
   tutorialPrepareStep(step);

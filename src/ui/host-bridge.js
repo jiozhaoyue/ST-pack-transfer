@@ -37,6 +37,7 @@ import { capabilityState, getHostCapabilities } from '../core/host-capabilities.
 import { canRestoreLayout, SAME_FAMILY_DIFFERENT_HOST_REASON } from '../core/restore-compat.js';
 import { buildStRestorePlan, ST_RESTORE_CATEGORIES } from '../core/st-restore-plan.js';
 import { executeStItemRestore, ST_ITEM_RESTORE_SUPPORT } from './st-item-restore.js';
+import { mergeArchivesUnified } from '../core/sync-pipeline.js';
 import { buildAuthedUrl, scrubUrlCredentials } from '../core/git-url.js';
 import { t } from '../i18n/index.js';
 import {
@@ -2145,6 +2146,8 @@ export async function restoreStItemsToHost(zipBlob, {
   onProgress = null,
   includeSecrets = true,
   includeExtensions = false,
+  completedPaths = null,
+  onItemDone = null,
 } = {}) {
   if (restoreInFlight) {
     throw new Error('已有恢复任务正在进行，请等待其完成后再试');
@@ -2196,6 +2199,8 @@ export async function restoreStItemsToHost(zipBlob, {
       csrfToken: token || '',
       signal: controller.signal,
       onProgress,
+      completedPaths,
+      onItemDone,
       readEntry: async (path) => {
         const entry = entryByPath.get(path);
         if (!entry) return null;
@@ -3247,68 +3252,9 @@ export async function restoreToLuker(zipBlob, options = {}) {
  * @param {(current: number, total: number, filename: string) => void} [options.onProgress]
  * @returns {Promise<{ resultBlob: Blob, updatedCount: number, preservedCount: number, totalCount: number }>}
  */
-export async function incrementalMergeArchives(baseArchive, incomingArchive, { onProgress } = {}) {
-  logger.info('启动数据包增量合并 (Incremental Archive Merge)...');
-
-  const incomingReader = await zipIo.openReader(incomingArchive);
-  const baseReader = await zipIo.openReader(baseArchive);
-
-  // 1. 扫描增量包中所有的文件清单
-  const incomingMap = new Map();
-  for await (const entry of incomingReader.entries()) {
-    incomingMap.set(entry.fileName, entry);
-  }
-
-  const writerTarget = new zip.BlobWriter('application/zip');
-  const writer = await zipIo.createWriter(writerTarget, { level: 5 });
-
-  let updatedCount = 0;
-  let preservedCount = 0;
-  const processedIncoming = new Set();
-
-  // 2. 遍历基准包中的每个文件
-  for await (const baseEntry of baseReader.entries()) {
-    const filename = baseEntry.fileName;
-    if (incomingMap.has(filename)) {
-      // 冲突项：采用增量包更新版本
-      const incEntry = incomingMap.get(filename);
-      const incData = await incEntry.read();
-      await writer.add(filename, incData);
-      processedIncoming.add(filename);
-      updatedCount++;
-      if (onProgress) onProgress(updatedCount, incomingMap.size, filename);
-    } else {
-      // 基准包独有项：完整保留
-      const baseData = await baseEntry.read();
-      await writer.add(filename, baseData);
-      preservedCount++;
-    }
-  }
-
-  // 3. 将增量包中独有的新增文件全部写入
-  for (const [filename, incEntry] of incomingMap.entries()) {
-    if (!processedIncoming.has(filename)) {
-      const incData = await incEntry.read();
-      await writer.add(filename, incData);
-      updatedCount++;
-      if (onProgress) onProgress(updatedCount, incomingMap.size, filename);
-    }
-  }
-
-  await baseReader.close();
-  await incomingReader.close();
-  await writer.close();
-
-  const resultBlob = await writerTarget.getData();
-  const totalCount = updatedCount + preservedCount;
-  logger.success(`数据包增量合并完成: 共计 ${totalCount} 个文件 (保留原有 ${preservedCount} 项，新增/更新 ${updatedCount} 项)`);
-
-  return {
-    resultBlob,
-    updatedCount,
-    preservedCount,
-    totalCount,
-  };
+export async function incrementalMergeArchives(baseArchive, incomingArchive, options = {}) {
+  // 唯一合并实现收敛至 src/core/sync-pipeline.js :: mergeArchivesUnified（全宿主统一，零分别维护）
+  return mergeArchivesUnified(baseArchive, incomingArchive, options);
 }
 
 /**

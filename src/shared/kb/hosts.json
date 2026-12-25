@@ -59,8 +59,8 @@
         "backups/"
       ],
       "notes": {
-        "zh": "没有整包恢复端点。有覆盖 10 类数据的当前用户分项写入端点，普通用户即可调用。settings.json 是整文件覆盖，回灌必须先 GET 再深合并再 POST。",
-        "en": "No full-package restore endpoint. Per-category write endpoints cover 10 data kinds and work for normal users. settings.json is whole-file overwrite, so restore must GET, deep-merge, then POST."
+        "zh": "无整包 ZIP 上传端点，但支持纯前端按类目分项回灌（覆盖角色卡、聊天、群组、世界书、预设、主题、快捷回复、背景、头像、人物图、深合并 settings.json、只写不回读的 secrets.json）。会显式抛弃：extensions/ 与 public/scripts/extensions/ 扩展实体（导入 ST 时打包务必勾选「扩展清单」而非只选本体，回灌后按清单重装）、assets/、user/files/、独立 regex/、thumbnails/、vectors/、backups/；分项回灌也无法同步增量删除。若需完整镜像或保留附件/离线扩展，请在前端走「拉取 + 合并」生成完整 ZIP 后停下，手动解压覆盖 data/default-user/。",
+        "en": "No bulk ZIP upload endpoint, but supports pure-frontend per-category item restore (characters, chats, groups, worlds, presets, themes, quick replies, backgrounds, avatars, user images, deep-merged settings.json, write-only secrets.json). Explicitly skipped/dropped: extensions/ & public/scripts/extensions/ entities (always select Extension Manifest—not entity-only—when packing for ST, then reinstall via manifest), assets/, user/files/, standalone regex/, thumbnails/, vectors/, backups/; item restore also cannot sync delta deletes. For a full mirror or attachments/offline extensions, run frontend Pull + Merge to export a full ZIP and extract it manually into data/default-user/."
       }
     },
     {
@@ -89,8 +89,8 @@
       "nativeBusyProbe": true,
       "excludedCategories": [],
       "notes": {
-        "zh": "整包恢复由服务端解包落盘，分片上传同样支持，包内任意路径都能落。备份端点接受类目选择，可透传勾选。",
-        "en": "Server-side unpack writes any path in the package; bulk restore supports chunked upload. The backup endpoint accepts category selection, so selections pass through."
+        "zh": "支持整包恢复与 8 MiB 分片上传（服务端解包落盘，包内任意路径均可写入，主链路固定 merge 策略）；备份端点支持透传类目勾选。增量补丁包在前端统一与基底包合并（剥离清单、应用删除、深合并 settings.json）后再分片上传。",
+        "en": "Supports bulk restore and 8 MiB chunked upload (server unpacks any path in the archive, merge strategy on the main path); backup endpoint passes category selection through. Delta packs are merged with a base archive on the frontend (stripping manifest, applying deletes, deep-merging settings.json) before chunked upload."
       }
     },
     {
@@ -117,8 +117,8 @@
         "*"
       ],
       "notes": {
-        "zh": "桌面 WebView2 应用，没有浏览器可调用的写入端点。只能用宿主原生数据迁移人工导入。",
-        "en": "Desktop WebView2 app with no browser-reachable write endpoint; only native data migration can import."
+        "zh": "桌面 WebView2 应用，无浏览器可调用的 HTTP 写入端点，插件无法直接回传。正确做法：纯前端将宿主基准包与导出区目标包合并生成完整 TT 格式 ZIP 后停在导出区，下载后走 TauriTavern 原生数据迁移手动导入。",
+        "en": "Desktop WebView2 app with no browser-reachable HTTP write endpoint; the plugin cannot push directly. Recommended flow: merge a base archive with your target package on the frontend to produce a complete TT ZIP in the export zone, then import via TauriTavern native data migration."
       }
     },
     {
@@ -145,8 +145,8 @@
         "*"
       ],
       "notes": {
-        "zh": "原生归档是内部模块模型，没有写入端点。只能用数据管理面板人工导入。",
-        "en": "Native archive is an internal module model with no write endpoint; import via the data management panel only."
+        "zh": "原生归档是内部模块模型，无服务端 HTTP 写入端点，插件无法直接回传。正确做法：纯前端将宿主基准包与导出区目标包合并生成完整 PT 格式 ZIP 后停在导出区，下载后走 PureTavern 数据管理面板手动导入。",
+        "en": "Native archive uses an internal module model with no HTTP write endpoint; the plugin cannot push directly. Recommended flow: merge a base archive with your target package on the frontend to produce a complete PT ZIP in the export zone, then import via the PureTavern data management panel."
       }
     }
   ]

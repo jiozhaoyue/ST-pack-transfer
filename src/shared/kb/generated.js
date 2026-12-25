@@ -57,6 +57,7 @@ export const KB_FEATURES = Object.freeze([
         "st",
         "stSettings",
         "stExcluded",
+        "stWorkaround",
         "luker",
         "tt",
         "pt"
@@ -149,6 +150,7 @@ export const KB_FEATURES = Object.freeze([
       "visibility": "public",
       "docSlug": "extensions",
       "points": [
+        "stManifest",
         "full",
         "install",
         "private",
@@ -206,8 +208,8 @@ export const KB_FEATURES = Object.freeze([
       "docSlug": "restore",
       "points": [
         "location",
-        "noModes",
-        "deltaOnly",
+        "unifiedMerge",
+        "composable",
         "merge",
         "failStop"
       ]
