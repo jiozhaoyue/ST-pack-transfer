@@ -164,7 +164,7 @@ describe('历史 HOST_CAPABILITIES 向后兼容', () => {
         expect(HOST_CAPABILITIES[kind][host]).toBe(HOST_MATRIX[host][kind]);
       }
     }
-    expect(HOST_CAPABILITIES.assetList).toEqual({ st: true, luker: true, pt: false });
+    expect(HOST_CAPABILITIES.assetList).toEqual({ st: true, luker: true, pl: true, pt: false });
   });
 
   it('capabilityState 三态语义不变', () => {

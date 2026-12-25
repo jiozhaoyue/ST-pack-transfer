@@ -47,6 +47,7 @@ export const HOST_LABELS = Object.freeze({
   st: 'SillyTavern',
   luker: 'Luker',
   l: 'Luker',
+  pl: 'PureLuker',
   tt: 'TauriTavern',
   pt: 'PureTavern',
 });
@@ -198,6 +199,24 @@ export const HOST_MATRIX = Object.freeze({
     excluded: Object.freeze([]),
   }),
 
+  /** PureLuker：浏览器内直跑原版 Luker Express 后端 + IndexedDB VFS，具备 Luker 级全量与分项能力。 */
+  pl: Object.freeze({
+    platform: 'pl',
+    known: true,
+    bulkRestore: true,
+    itemRestore: true,
+    granularity: RESTORE_GRANULARITY.FILE,
+    backupSelection: BACKUP_SELECTION.SELECTIVE,
+    accountWindow: true,
+    storagePage: true,
+    serverTransfer: false,
+    userFiles: Object.freeze(['*']),
+    storageEngines: Object.freeze(['jsonl']),
+    nativeExportTrigger: true,
+    nativeBusyProbe: true,
+    excluded: Object.freeze([]),
+  }),
+
   /** TauriTavern：桌面 WebView2 应用，只能走原生迁移，无 HTTP 写入端点。 */
   tt: Object.freeze({
     platform: 'tt',
@@ -325,11 +344,12 @@ export function toKbHostEntry(platform) {
  */
 export const HOST_CAPABILITIES = Object.freeze({
   /** `/api/extensions/discover` + 静态 manifest */
-  assetList: Object.freeze({ st: true, luker: true, pt: false }),
+  assetList: Object.freeze({ st: true, luker: true, pl: true, pt: false }),
   /** 2.9+ 自绘账户窗口 */
   accountWindow: Object.freeze({
     st: HOST_MATRIX.st.accountWindow,
     luker: HOST_MATRIX.luker.accountWindow,
+    pl: HOST_MATRIX.pl.accountWindow,
     tt: HOST_MATRIX.tt.accountWindow,
     pt: HOST_MATRIX.pt.accountWindow,
   }),
@@ -337,6 +357,7 @@ export const HOST_CAPABILITIES = Object.freeze({
   storagePage: Object.freeze({
     st: HOST_MATRIX.st.storagePage,
     luker: HOST_MATRIX.luker.storagePage,
+    pl: HOST_MATRIX.pl.storagePage,
     tt: HOST_MATRIX.tt.storagePage,
     pt: HOST_MATRIX.pt.storagePage,
   }),
@@ -344,6 +365,7 @@ export const HOST_CAPABILITIES = Object.freeze({
   serverTransfer: Object.freeze({
     st: HOST_MATRIX.st.serverTransfer,
     luker: HOST_MATRIX.luker.serverTransfer,
+    pl: HOST_MATRIX.pl.serverTransfer,
     tt: HOST_MATRIX.tt.serverTransfer,
     pt: HOST_MATRIX.pt.serverTransfer,
   }),

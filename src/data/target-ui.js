@@ -9,6 +9,7 @@ export const TARGET_UI = Object.freeze({
   byHost: Object.freeze({
     st: Object.freeze({ accent: 'var(--brand-st)', ink: 'var(--brand-st-ink)', ring: 'var(--brand-st-ring)', soft: 'var(--brand-st-soft)' }),
     luker: Object.freeze({ accent: 'var(--brand-luker)', ink: 'var(--brand-luker-ink)', ring: 'var(--brand-luker-ring)', soft: 'var(--brand-luker-soft)' }),
+    pl: Object.freeze({ accent: 'var(--brand-pl)', ink: 'var(--brand-pl-ink)', ring: 'var(--brand-pl-ring)', soft: 'var(--brand-pl-soft)' }),
     tt: Object.freeze({ accent: 'var(--brand-tt)', ink: 'var(--brand-tt-ink)', ring: 'var(--brand-tt-ring)', soft: 'var(--brand-tt-soft)' }),
     pt: Object.freeze({ accent: 'var(--brand-pt)', ink: 'var(--brand-pt-ink)', ring: 'var(--brand-pt-ring)', soft: 'var(--brand-pt-soft)' }),
   }),

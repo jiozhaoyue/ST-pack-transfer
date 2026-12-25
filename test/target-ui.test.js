@@ -17,8 +17,8 @@ describe('target platform UI metadata', () => {
   });
 
   it('maps every target host to its own brand tokens (no fixed purple single accent)', () => {
-    expect(Object.keys(TARGET_UI.byHost)).toEqual(['st', 'luker', 'tt', 'pt']);
-    for (const host of ['st', 'luker', 'tt', 'pt']) {
+    expect(Object.keys(TARGET_UI.byHost)).toEqual(['st', 'luker', 'pl', 'tt', 'pt']);
+    for (const host of ['st', 'luker', 'pl', 'tt', 'pt']) {
       expect(TARGET_UI.byHost[host].accent).toBe(`var(--brand-${host})`);
       expect(TARGET_UI.byHost[host].ink).toBe(`var(--brand-${host}-ink)`);
       expect(TARGET_UI.byHost[host].ring).toBe(`var(--brand-${host}-ring)`);

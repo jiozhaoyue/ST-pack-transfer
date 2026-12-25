@@ -98,6 +98,7 @@ export function cancelRestoreInFlight() {
  */
 const RESTORE_ENDPOINT_CANDIDATES = Object.freeze({
   luker: Object.freeze(['/api/users/restore-backup', '/api/users/restore']),
+  pl: Object.freeze(['/api/users/restore-backup', '/api/users/restore']),
   st: Object.freeze(['/api/users/restore', '/api/users/restore-backup']),
 });
 
@@ -249,7 +250,7 @@ function setStatusContent(el, iconClass, text, color, iconColor) {
  * @returns {string} 转换器布局代码 (st|l) 或原样透传
  */
 export function hostLayoutCode(platform) {
-  if (platform === 'luker') return 'l';
+  if (platform === 'luker' || platform === 'pl') return 'l';
   return platform;
 }
 
@@ -306,6 +307,7 @@ export const FULL_SELECTION = buildEndpointSelection();
 const BACKUP_SELECTION_SUPPORT = Object.freeze({
   st: false,
   luker: true,
+  pl: true,
   tt: false,
   pt: false,
 });
@@ -426,6 +428,7 @@ export function describeHostFetchPlan(platform, selection = null) {
  *  - `domProbe`：仅 st 用的 DOM 兜底（老版 ST 可能无全局只有挂载点）
  */
 const HOST_REGISTRY = Object.freeze([
+  Object.freeze({ code: 'pl', globalFlag: '__PURELUKER_SHIM__', agentPrefix: 'PureLuker' }),
   Object.freeze({ code: 'luker', globalFlag: 'lukerContext', agentPrefix: 'Luker', versionKeys: ['stCompatVersion'] }),
   Object.freeze({ code: 'tt', globalFlag: '__TAURITAVERN__', agentIncl: 'TauriTavern' }),
   Object.freeze({ code: 'pt', globalFlag: '__PURE_TAVERN__', agentIncl: 'PureTavern' }),
@@ -639,6 +642,7 @@ export function hasAccountWindow(mod) {
 const HOST_ACCOUNT_WINDOW = Object.freeze({
   st: false,
   luker: true,
+  pl: true,
   tt: false,
   pt: false,
 });

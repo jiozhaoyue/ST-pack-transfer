@@ -47,6 +47,19 @@ describe('detectHost 判定矩阵', () => {
     setGlobal('__PURE_TAVERN__', undefined);
   });
 
+  it('PureLuker: __PURELUKER_SHIM__ + lukerContext + SillyTavern 同时存在 → pl（优先于 luker/st）', () => {
+    setGlobal('__PURELUKER_SHIM__', { targetId: 'luker' });
+    setGlobal('lukerContext', { chat: [] });
+    setGlobal('SillyTavern', { libs: {}, getContext: () => ({}) });
+    installWindow();
+    const host = detectHost();
+    expect(host.platform).toBe('pl');
+    expect(host.isPlugin).toBe(true);
+    expect(host.confidence).toBe('frontend');
+    expect(hostLayoutCode('pl')).toBe('l');
+    delete g.__PURELUKER_SHIM__;
+  });
+
   it('Luker: 仅 lukerContext 存在 → luker', () => {
     setGlobal('lukerContext', { chat: [] });
     installWindow();
