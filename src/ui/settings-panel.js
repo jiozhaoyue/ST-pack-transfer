@@ -323,7 +323,6 @@ export function updateBackoffDelay(intervalSec, failures, policy = updatePolicyO
 
 /**
  * 逐扩展自动更新规则归一：`{扩展名: {mode:'notify'|'auto', intervalSec, lastAt, knownSha, etag}}`。
- * 兼容旧模型（`gitUpdateSelected` + `gitUpdateIntervalHours` + `gitUpdateMode`）一次性迁移。
  *
  * **必须保留 `lastAt` / `knownSha` / `etag`**（审计缺口 1/3）：
  * - 这里曾只挑 `{mode, intervalSec}`，于是每次 `normalizeSettings()` 都把调度器落盘的
@@ -335,28 +334,20 @@ export function updateBackoffDelay(intervalSec, failures, policy = updatePolicyO
 export function normalizeUpdateRules(input, policy = updatePolicyOf(input)) {
   const out = {};
   const rules = input?.gitAutoUpdateRules;
-  if (rules && typeof rules === 'object' && !Array.isArray(rules)) {
-    for (const [name, rule] of Object.entries(rules)) {
-      if (!name || !rule || typeof rule !== 'object') continue;
-      if (rule.mode !== 'notify' && rule.mode !== 'auto') continue;
-      out[name] = {
-        mode: rule.mode,
-        intervalSec: normalizeUpdateInterval(rule.intervalSec, policy),
-        /* 状态字段原样透传：非法值收敛掉，合法值一字不改。 */
-        ...(Number.isFinite(Number(rule.lastAt)) && Number(rule.lastAt) > 0
-          ? { lastAt: Math.floor(Number(rule.lastAt)) }
-          : {}),
-        ...(typeof rule.knownSha === 'string' && rule.knownSha ? { knownSha: rule.knownSha } : {}),
-        ...(typeof rule.etag === 'string' && rule.etag ? { etag: rule.etag } : {}),
-      };
-    }
-    return out;
-  }
-  const legacy = Array.isArray(input?.gitUpdateSelected) ? input.gitUpdateSelected : [];
-  const legacyMode = input?.gitUpdateMode === 'auto' ? 'auto' : 'notify';
-  const legacySec = normalizeUpdateInterval((Number(input?.gitUpdateIntervalHours) || 6) * 3600, policy);
-  for (const name of legacy) {
-    if (typeof name === 'string' && name) out[name] = { mode: legacyMode, intervalSec: legacySec };
+  if (!rules || typeof rules !== 'object' || Array.isArray(rules)) return out;
+  for (const [name, rule] of Object.entries(rules)) {
+    if (!name || !rule || typeof rule !== 'object') continue;
+    if (rule.mode !== 'notify' && rule.mode !== 'auto') continue;
+    out[name] = {
+      mode: rule.mode,
+      intervalSec: normalizeUpdateInterval(rule.intervalSec, policy),
+      /* 状态字段原样透传：非法值收敛掉，合法值一字不改。 */
+      ...(Number.isFinite(Number(rule.lastAt)) && Number(rule.lastAt) > 0
+        ? { lastAt: Math.floor(Number(rule.lastAt)) }
+        : {}),
+      ...(typeof rule.knownSha === 'string' && rule.knownSha ? { knownSha: rule.knownSha } : {}),
+      ...(typeof rule.etag === 'string' && rule.etag ? { etag: rule.etag } : {}),
+    };
   }
   return out;
 }

@@ -112,17 +112,6 @@ describe('逐扩展自动更新规则', () => {
     expect(normalizeUpdateRules({})).toEqual({});
   });
 
-  it('旧模型（参与集 + 全局小时/模式）一次性迁移到逐扩展规则', () => {
-    expect(normalizeUpdateRules({
-      gitUpdateSelected: ['ST-a', 'ST-b'],
-      gitUpdateIntervalHours: 6,
-      gitUpdateMode: 'auto',
-    })).toEqual({
-      'ST-a': { mode: 'auto', intervalSec: 21600 },
-      'ST-b': { mode: 'auto', intervalSec: 21600 },
-    });
-  });
-
   it('策略全部来自设置：最短/最长/默认/退避倍数/退避上限/提醒超时都可调', () => {
     const policy = updatePolicyOf({
       ...SETTINGS_DEFAULTS,
