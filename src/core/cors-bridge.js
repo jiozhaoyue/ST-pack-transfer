@@ -77,7 +77,8 @@ export function hasPrivilegedCorsBridge() {
   const detected = detectCorsBridge();
   if (!detected) return false;
   if (typeof detected.bridge?.capabilities === 'function') {
-    return Boolean(detected.bridge.capabilities()?.cors);
+    const caps = detected.bridge.capabilities();
+    return Boolean(caps?.cors ?? caps?.crossOriginHttp);
   }
   return detected.kind !== 'direct-fetch';
 }
