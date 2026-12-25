@@ -7,6 +7,21 @@ function cleanBridges() {
   delete globalThis.__HOST_BRIDGE__;
 }
 
+function makeStandardBridge(fetchFn) {
+  return {
+    version: 1,
+    transport: 'host-native',
+    capabilities: () => ({
+      crossOriginHttp: true,
+      customHeaders: true,
+      streaming: true,
+      webview: false,
+      transport: 'host-native',
+    }),
+    fetch: fetchFn,
+  };
+}
+
 describe('Neutral host HTTP bridge integration', () => {
   beforeEach(() => {
     cleanBridges();
@@ -14,7 +29,6 @@ describe('Neutral host HTTP bridge integration', () => {
   });
 
   it('routes GitHub OAuth code exchange through __HOST_BRIDGE__ without needing a CORS proxy', async () => {
-    // Without bridge or proxy, GitHub browser OAuth returns cors error
     const blocked = await exchangeOAuthCode({
       site: 'github',
       clientId: 'cid',
@@ -24,16 +38,12 @@ describe('Neutral host HTTP bridge integration', () => {
     expect(blocked.ok).toBe(false);
     expect(blocked.error).toBe('cors');
 
-    // With neutral host bridge mounted, GitHub OAuth succeeds directly
-    globalThis.__HOST_BRIDGE__ = {
-      version: '1.0.0',
-      transport: 'privileged',
-      fetch: vi.fn(async () => ({
+    globalThis.__HOST_BRIDGE__ = makeStandardBridge(
+      vi.fn(async () => new Response(JSON.stringify({ access_token: 'gho_test_token', scope: 'repo' }), {
         status: 200,
         headers: { 'content-type': 'application/json' },
-        bodyText: JSON.stringify({ access_token: 'gho_test_token', scope: 'repo' }),
       })),
-    };
+    );
     expect(hasPrivilegedCorsBridge()).toBe(true);
     const ok = await exchangeOAuthCode({
       site: 'github',
@@ -46,33 +56,30 @@ describe('Neutral host HTTP bridge integration', () => {
   });
 
   it('routes WebDAV requests through neutral __HOST_BRIDGE__.fetch when present', async () => {
-    const smartSpy = vi.fn(async () => ({
+    const spy = vi.fn(async () => new Response(new TextEncoder().encode('hello-dav'), {
       status: 200,
       headers: { 'content-type': 'application/octet-stream' },
-      bodyBytes: new TextEncoder().encode('hello-dav'),
     }));
-    globalThis.__HOST_BRIDGE__ = { version: 1, transport: 'host-native', fetch: smartSpy };
+    globalThis.__HOST_BRIDGE__ = makeStandardBridge(spy);
 
     const dav = createWebdavClient({
       config: { baseUrl: 'http://192.168.1.20:5244/dav', username: 'u', password: 'p' },
     });
     const res = await dav.getObject('backup.json');
-    expect(smartSpy).toHaveBeenCalledTimes(1);
+    expect(spy).toHaveBeenCalledTimes(1);
     expect(res.ok).toBe(true);
     expect(new TextDecoder().decode(res.bytes)).toBe('hello-dav');
   });
 
-  it('routes LAN HTTP requests via bridgeAwareFetch with base64 binary round-trip', async () => {
-    globalThis.__HOST_BRIDGE__ = {
-      version: '1.0.0',
-      transport: 'privileged',
-      fetch: vi.fn(async () => ({
+  it('routes LAN HTTP requests via bridgeAwareFetch returning standard Web Response', async () => {
+    globalThis.__HOST_BRIDGE__ = makeStandardBridge(
+      vi.fn(async () => new Response('PK-zip-bytes', {
         status: 200,
         headers: { 'content-type': 'application/zip' },
-        bodyBase64: btoa('PK-zip-bytes'),
       })),
-    };
+    );
     const res = await bridgeAwareFetch('http://192.168.0.105:8000/api/transfer/pack.zip');
+    expect(res).toBeInstanceOf(Response);
     expect(res.ok).toBe(true);
     expect(await res.text()).toBe('PK-zip-bytes');
   });
