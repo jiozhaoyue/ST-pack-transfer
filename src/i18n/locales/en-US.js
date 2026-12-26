@@ -1733,7 +1733,7 @@ export default {
   'lan.peer.roomJoinedTip': 'Joined room {code}, establishing direct P2P link...',
   'lan.err.noSignalingUrl': 'Short room code detected — configure your self-hosted signaling Worker URL in Cross-Network Settings first',
   'lan.net.title': 'Cross-Network P2P Settings (STUN / TURN / 6-Digit Room Signaling)',
-  'lan.net.publicStun': 'Enable default public STUN (Cloudflare / Google, account-free NAT traversal only; turn off for offline LAN-only mode)',
+  'lan.net.publicStun': 'Enable default public STUN (Cloudflare / Google, NAT traversal only, no room code; fill a signaling URL for short room codes, otherwise copy/paste full codes; turn off for offline LAN-only mode)',
   'lan.net.signalingPlaceholder': 'Optional: self-hosted Cloudflare Worker signaling URL (enables 6-digit room codes)',
   'lan.net.turnUrlPlaceholder': 'Optional: custom TURN URL (e.g. turn:your.turn.server:3478)',
   'lan.net.turnUserPlaceholder': 'TURN username (optional)',

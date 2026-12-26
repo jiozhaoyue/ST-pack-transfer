@@ -1743,7 +1743,7 @@ export default {
   'lan.peer.roomJoinedTip': '已加入房间 {code}，正在建立直连...',
   'lan.err.noSignalingUrl': '检测到短房间码，请先在「跨网直连配置」中填写自建信令 Worker 地址',
   'lan.net.title': '跨网直连配置（STUN / TURN / 6 位房间码信令）',
-  'lan.net.publicStun': '启用默认公共 STUN（Cloudflare / Google，免账号、仅打洞不中转数据；关闭则退回纯离线局域网）',
+  'lan.net.publicStun': '启用默认公共 STUN（Cloudflare / Google，仅打洞不中转数据、不生成房间码；短房间码需填信令地址，未填请手动复制/粘贴连接码；关闭则退回纯离线局域网）',
   'lan.net.signalingPlaceholder': '可选：自建 Cloudflare Worker 信令地址（填写后自动启用 6 位短房间码）',
   'lan.net.turnUrlPlaceholder': '可选：自定义 TURN 地址（如 turn:your.turn.server:3478）',
   'lan.net.turnUserPlaceholder': 'TURN 用户名（可选）',
