@@ -37,24 +37,26 @@ const HOST_DIR_FAMILY = Object.freeze(Object.assign(Object.create(null), {
   st: 'flat',
   luker: 'flat',
   l: 'flat',
+  pl: 'flat',
   tt: 'prefixed',
   pt: 'prefixed',
 }));
 
-/** 布局码 → 目录结构族。空串 / unknown 不入表，一律拒绝。'l' 与 'luker' 等价。 */
+/** 布局码 → 目录结构族。空串 / unknown 不入表，一律拒绝。'l' / 'pl' 与 'luker' 等价。 */
 const LAYOUT_FAMILY = Object.freeze(Object.assign(Object.create(null), {
   st: 'flat',
   l: 'flat',
   luker: 'flat',
+  pl: 'flat',
   tt: 'prefixed',
   pt: 'prefixed',
 }));
 
-/** 平台 / 布局码归一（`l`→`luker`，大小写与空白不敏感）。 */
+/** 平台 / 布局码归一（`l` / `pl` → `luker`，大小写与空白不敏感）。 */
 function normalizeCode(code) {
   const key = String(code ?? '').trim().toLowerCase();
   if (!key) return '';
-  return key === 'l' ? 'luker' : key;
+  return (key === 'l' || key === 'pl') ? 'luker' : key;
 }
 
 /**

@@ -1819,7 +1819,7 @@ async function main(root) {
           const pkgLayout = String(pkg.declaredLayout || pkg.metadata?.layout || '');
           const pkgMatrix = hostRestoreMatrix(host.platform);
           let result;
-          if (host.platform === 'luker') {
+          if ((host.platform === 'luker' || host.platform === 'pl')) {
             result = await restoreToLuker(uploadBlob, {});
           } else if (pkgMatrix.bulkRestore) {
             result = await restoreToHost(uploadBlob, {
@@ -4739,7 +4739,7 @@ async function main(root) {
   async function refreshStorageQuota() {    // 两条读数彼此独立：任一失败都不能拖垮另一条。
     const [browser, hostQuota] = await Promise.all([
       Promise.resolve().then(() => readBrowserQuota()).catch(() => null),
-      host.platform === 'luker'
+      (host.platform === 'luker' || host.platform === 'pl')
         ? Promise.resolve().then(() => readHostStorageQuota()).catch(() => null)
         : Promise.resolve(null),
     ]);
@@ -5012,7 +5012,7 @@ function bootstrap() {
     //  · Luker     → 账户面板 →「Backup & Restore」弹层的 .backupActionRow
     //  · TauriTavern → 扩展列表「Data Migration」#data_migration_export_button（无账户面板入口）
     //  · PureTavern → 扩展「PureTavern 数据管理」dialog 的 #ptdm-export
-    if (host.platform === 'luker') {
+    if ((host.platform === 'luker' || host.platform === 'pl')) {
       mountLukerBackupManagerButton(() => nativePullHook?.());
     } else if (host.platform === 'tt') {
       mountTtDataMigrationButton(() => nativePullHook?.());
