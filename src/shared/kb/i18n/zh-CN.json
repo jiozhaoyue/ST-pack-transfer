@@ -164,6 +164,8 @@
   "kb.gitToken.security.title": "令牌安全",
   "kb.host.luker.label": "Luker",
   "kb.host.luker.notes": "支持整包恢复与 8 MiB 分片上传（服务端解包落盘，包内任意路径均可写入，主链路固定 merge 策略）；备份端点支持透传类目勾选。增量补丁包在前端统一与基底包合并（剥离清单、应用删除、深合并 settings.json）后再分片上传。",
+  "kb.host.pl.label": "PureLuker",
+  "kb.host.pl.notes": "纯前端浏览器版 Luker（IndexedDB 虚拟文件系统），支持整包恢复、按类目备份与 8 MiB 分片写入；增量补丁包在前端统一与基底包合并后再写入。",
   "kb.host.pt.label": "PureTavern",
   "kb.host.pt.notes": "原生归档是内部模块模型，无服务端 HTTP 写入端点，插件无法直接回传。正确做法：纯前端将宿主基准包与导出区目标包合并生成完整 PT 格式 ZIP 后停在导出区，下载后走 PureTavern 数据管理面板手动导入。",
   "kb.host.st.label": "SillyTavern",

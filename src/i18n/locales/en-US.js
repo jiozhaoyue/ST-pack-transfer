@@ -2052,6 +2052,8 @@ export default {
   'kb.gitToken.security.title': 'Token safety',
   'kb.host.luker.label': 'Luker',
   'kb.host.luker.notes': 'Supports bulk restore and 8 MiB chunked upload (server unpacks any path in the archive, merge strategy on the main path); backup endpoint passes category selection through. Delta packs are merged with a base archive on the frontend (stripping manifest, applying deletes, deep-merging settings.json) before chunked upload.',
+  'kb.host.pl.label': 'PureLuker',
+  'kb.host.pl.notes': 'Pure-frontend browser Luker (IndexedDB VFS), supporting bulk restore, selective backup, and 8 MiB chunked writes; delta packs are merged with a base archive on the frontend first.',
   'kb.host.pt.label': 'PureTavern',
   'kb.host.pt.notes': 'Native archive uses an internal module model with no HTTP write endpoint; the plugin cannot push directly. Recommended flow: merge a base archive with your target package on the frontend to produce a complete PT ZIP in the export zone, then import via the PureTavern data management panel.',
   'kb.host.st.label': 'SillyTavern',
