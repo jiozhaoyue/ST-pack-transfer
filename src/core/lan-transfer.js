@@ -1040,3 +1040,94 @@ export function createSessionRegistry({ onClose = null } = {}) {
     },
   };
 }
+
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 跨公网 WebRTC ICE（公共 STUN / 可选 TURN）与极轻信令交换客户端
+// ─────────────────────────────────────────────────────────────────────────────
+
+export const RTC_NET_STORAGE_KEY = 'st_pack_rtc_net_v1';
+
+export const DEFAULT_PUBLIC_STUN_SERVERS = Object.freeze([
+  Object.freeze({ urls: 'stun:stun.cloudflare.com:3478' }),
+  Object.freeze({ urls: 'stun:stun.l.google.com:19302' }),
+]);
+
+export function readRtcNetworkConfig(storage = typeof localStorage !== 'undefined' ? localStorage : null) {
+  const defaults = { enablePublicStun: true, customIceServers: [], signalingUrl: '' };
+  if (!storage || typeof storage.getItem !== 'function') return defaults;
+  try {
+    const raw = storage.getItem(RTC_NET_STORAGE_KEY);
+    if (!raw) return defaults;
+    const parsed = JSON.parse(raw);
+    return {
+      enablePublicStun: parsed?.enablePublicStun !== false,
+      customIceServers: Array.isArray(parsed?.customIceServers) ? parsed.customIceServers : [],
+      signalingUrl: typeof parsed?.signalingUrl === 'string' ? parsed.signalingUrl.trim().replace(/\/+$/, '') : '',
+    };
+  } catch {
+    return defaults;
+  }
+}
+
+export function saveRtcNetworkConfig(patch = {}, storage = typeof localStorage !== 'undefined' ? localStorage : null) {
+  const cur = readRtcNetworkConfig(storage);
+  const next = {
+    enablePublicStun: patch.enablePublicStun ?? cur.enablePublicStun,
+    customIceServers: Array.isArray(patch.customIceServers) ? patch.customIceServers : cur.customIceServers,
+    signalingUrl: typeof patch.signalingUrl === 'string'
+      ? patch.signalingUrl.trim().replace(/\/+$/, '')
+      : cur.signalingUrl,
+  };
+  try {
+    storage?.setItem?.(RTC_NET_STORAGE_KEY, JSON.stringify(next));
+  } catch { /* ignore */ }
+  return next;
+}
+
+export function resolveRtcIceServers(cfg = {}) {
+  const iceServers = [];
+  if (cfg.enablePublicStun !== false) {
+    for (const s of DEFAULT_PUBLIC_STUN_SERVERS) iceServers.push({ urls: s.urls });
+  }
+  if (Array.isArray(cfg.customIceServers)) {
+    for (const entry of cfg.customIceServers) {
+      if (entry && entry.urls) iceServers.push(entry);
+    }
+  }
+  return { iceServers };
+}
+
+export async function createSignalingRoom(signalingUrl, offerCode, { fetchImpl = globalThis.fetch } = {}) {
+  const base = String(signalingUrl || '').trim().replace(/\/+$/, '');
+  if (!base) throw new Error('未配置信令服务地址');
+  const res = await fetchImpl(`${base}/v1/room`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ offerCode }),
+  });
+  if (!res.ok) throw new Error(`创建信令房间失败 (HTTP ${res.status})`);
+  return res.json();
+}
+
+export async function fetchSignalingRoom(signalingUrl, roomCode, { fetchImpl = globalThis.fetch } = {}) {
+  const base = String(signalingUrl || '').trim().replace(/\/+$/, '');
+  const code = String(roomCode || '').trim().toUpperCase();
+  if (!base || !code) throw new Error('缺少信令地址或房间码');
+  const res = await fetchImpl(`${base}/v1/room/${encodeURIComponent(code)}`, { method: 'GET' });
+  if (!res.ok) throw new Error(`读取信令房间失败 (HTTP ${res.status})`);
+  return res.json();
+}
+
+export async function submitSignalingAnswer(signalingUrl, roomCode, answerCode, { fetchImpl = globalThis.fetch } = {}) {
+  const base = String(signalingUrl || '').trim().replace(/\/+$/, '');
+  const code = String(roomCode || '').trim().toUpperCase();
+  if (!base || !code) throw new Error('缺少信令地址或房间码');
+  const res = await fetchImpl(`${base}/v1/room/${encodeURIComponent(code)}/answer`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ answerCode }),
+  });
+  if (!res.ok) throw new Error(`提交应答失败 (HTTP ${res.status})`);
+  return res.json();
+}

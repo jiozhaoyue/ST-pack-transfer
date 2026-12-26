@@ -21,6 +21,8 @@ import {
   createTransferMachine,
   decodePickupCode,
   encodePickupCode,
+  readRtcNetworkConfig,
+  resolveRtcIceServers,
   fileIdentity,
   formatBytes,
   formatRate,
@@ -813,7 +815,7 @@ export function mountLanTransferPanel({ view, getSendTargets = null, onReceive =
       pct: 0, busy: false, waiting: true, done: false, error: false,
     });
 
-    const local = new RTCPeerConnection({ iceServers: [] });
+    const local = new RTCPeerConnection(resolveRtcIceServers(readRtcNetworkConfig()));
     pc = local;
     bindConnection(local, failSend);
     const dc = local.createDataChannel('pack', { ordered: true });
@@ -1341,7 +1343,7 @@ export function mountLanTransferPanel({ view, getSendTargets = null, onReceive =
     const resumeFrom = partials.get(fileId)?.bytes || await partialBytes(fileId);
     pendingOffer = { fileId, size: Number(payload.file?.size) || 0, name: payload.file?.name || 'received.zip' };
 
-    const local = new RTCPeerConnection({ iceServers: [] });
+    const local = new RTCPeerConnection(resolveRtcIceServers(readRtcNetworkConfig()));
     pc = local;
     bindConnection(local, failRecv);
     local.ondatachannel = (event) => {
@@ -1848,7 +1850,7 @@ export function mountLanTransferPanel({ view, getSendTargets = null, onReceive =
       /* 生成期间给即时反馈：步骤最长可等 waitIceComplete 的 6 秒，
          原先全程零变化，用户无法区分「处理中」与「坏了」。 */
       setPeer({ code: '', codeKind: '', tip: t('lan.peer.generating') });
-      const local = new RTCPeerConnection({ iceServers: [] });
+      const local = new RTCPeerConnection(resolveRtcIceServers(readRtcNetworkConfig()));
       peerPc = local;
       // 2026-12-06：对等模式此前**没有**绑定连接级失败处理，ICE 失败时静默无提示。
       // 现在接同一套：restartIce 试一次 → 仍失败则给「同一二层网段 / 关 AP 隔离」建议。
@@ -1889,7 +1891,7 @@ export function mountLanTransferPanel({ view, getSendTargets = null, onReceive =
 
       if (isOffer) {
         peerDisconnect();
-        const local = new RTCPeerConnection({ iceServers: [] });
+        const local = new RTCPeerConnection(resolveRtcIceServers(readRtcNetworkConfig()));
         peerPc = local;
         bindConnection(local, peerTransportFail, { isCurrent: () => peerPc === local });
         local.ondatachannel = (e) => bindPeerChannel(e.channel);

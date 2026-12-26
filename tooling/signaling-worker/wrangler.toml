@@ -1,0 +1,8 @@
+name = "st-pack-signaling"
+main = "worker.js"
+compatibility_date = "2026-01-01"
+
+# 可选绑定 Cloudflare KV 以跨边缘节点持久化 10 分钟信令房间：
+# [[kv_namespaces]]
+# binding = "ROOMS"
+# id = "<your-kv-namespace-id>"
