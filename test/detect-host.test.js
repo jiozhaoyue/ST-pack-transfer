@@ -367,3 +367,23 @@ describe('hostHasStorageEngines 宿主多存储后端能力旗标', () => {
     }
   });
 });
+
+describe('verifyHostPlatform PureLuker 保护', () => {
+  it('frontendPlatform=pl 且 /version 返回 Luker 或 1.x ST 兼容体时保持 pl，绝不降级为 st/luker', async () => {
+    const origFetch = globalThis.fetch;
+    try {
+      for (const payload of [
+        { version: '1.18.0' },
+        { agent: 'Luker:2.7.0:Cohee#1207', stCompatVersion: '1.18.0', pkgVersion: '2.7.0' },
+        { agent: 'PureLuker:0.0.1', pkgVersion: '0.0.1' },
+      ]) {
+        globalThis.fetch = async () => ({ ok: true, json: async () => payload });
+        const res = await verifyHostPlatform('pl');
+        expect(res.platform).toBe('pl');
+        expect(res.verified).toBe(true);
+      }
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+});

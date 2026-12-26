@@ -1441,7 +1441,16 @@ export function mountLanTransferPanel({ view, getSendTargets = null, onReceive =
     }, 3000);
   }
 
+  let lastPeerUiAt = 0;
+  function syncPeerUiThrottled() {
+    const now = Date.now();
+    if (now - lastPeerUiAt < UI_THROTTLE_MS) return;
+    lastPeerUiAt = now;
+    syncPeerUi();
+  }
+
   function syncPeerUi() {
+    lastPeerUiAt = Date.now();
     const s = peerManager.getState();
     const queueItems = [
       ...s.sendQueue.map((item) => ({ ...item, dir: 'send' })),
@@ -1474,6 +1483,7 @@ export function mountLanTransferPanel({ view, getSendTargets = null, onReceive =
   function bindPeerChannel(dc) {
     peerDc = dc;
     dc.binaryType = 'arraybuffer';
+    dc.bufferedAmountLowThreshold = LOW_WATER_MARK;
 
     dc.onopen = () => {
       peerManager.setConnState(PEER_CONN_STATES.CONNECTED);
@@ -1518,7 +1528,7 @@ export function mountLanTransferPanel({ view, getSendTargets = null, onReceive =
         peerRecvGuard()?.onChunk(chunk.byteLength);
         recvBatcher.push(chunk);
         peerManager.advanceReceive(chunk.byteLength);
-        syncPeerUi();
+        syncPeerUiThrottled();
         return;
       }
       if (typeof event.data !== 'string') return;
@@ -2189,31 +2199,39 @@ export function mountLanTransferPanel({ view, getSendTargets = null, onReceive =
       const startTime = Date.now();
       const startOffset = offset;
 
+      const READ_AHEAD_BYTES = 4 * 1024 * 1024;
       while (offset < total) {
-        const slice = file.slice(offset, offset + CHUNK_SIZE);
-        const buf = await slice.arrayBuffer();
-        /* 2026-11-19：原实现只有 20ms sleep，无超时、无 readyState 检查——
-           通道 stalled 或被 peerDisconnect() 关闭后此循环永久悬挂，
-           finally 与后续队列永不执行（真实无界等待）。现在加三重退出条件：
-           通道不再 open、调用方取消、或超过 HIGH_WATER_TIMEOUT_MS。超时按失败处理。 */
-        const drainDeadline = Date.now() + HIGH_WATER_TIMEOUT_MS;
-        while (dc.bufferedAmount > HIGH_WATER_MARK) {
+        const batchEnd = Math.min(offset + READ_AHEAD_BYTES, total);
+        const batchBuf = new Uint8Array(await file.slice(offset, batchEnd).arrayBuffer());
+        let inner = 0;
+        while (inner < batchBuf.byteLength) {
+          const drainDeadline = Date.now() + HIGH_WATER_TIMEOUT_MS;
+          while (dc.bufferedAmount > HIGH_WATER_MARK) {
+            if (dc.readyState !== 'open') throw new Error(t('lan.err.linkDown'));
+            if (cancelRequested) throw new Error(t('lan.err.cancelled'));
+            if (Date.now() > drainDeadline) throw new Error(t('lan.err.sendStalled'));
+            await onceEvent(dc, 'bufferedamountlow', 100);
+          }
           if (dc.readyState !== 'open') throw new Error(t('lan.err.linkDown'));
           if (cancelRequested) throw new Error(t('lan.err.cancelled'));
-          if (Date.now() > drainDeadline) throw new Error(t('lan.err.sendStalled'));
-          await new Promise((r) => setTimeout(r, 20));
-        }
-        dc.send(buf);
-        offset += buf.byteLength;
-        task.sentBytes = offset;
-        task.progress = progressPercent(offset, total);
+          const subEnd = Math.min(inner + CHUNK_SIZE, batchBuf.byteLength);
+          dc.send(batchBuf.subarray(inner, subEnd));
+          const sentNow = subEnd - inner;
+          inner = subEnd;
+          offset += sentNow;
+          task.sentBytes = offset;
+          task.progress = progressPercent(offset, total);
 
-        const dt = (Date.now() - startTime) / 1000;
-        const sentThisRun = offset - startOffset;
-        const rate = dt > 0.3 ? sentThisRun / dt : 0;
-        const eta = rate > 0 ? (total - offset) / rate : 0;
-        task.detail = `${formatBytes(offset)} / ${formatBytes(total)} · ${formatRate(rate)} · ${t('lan.detail.remaining', { duration: t('lan.duration.sec', { n: Math.round(eta) }) })}`;
-        syncPeerUi();
+          const now = Date.now();
+          if (now - lastPeerUiAt >= UI_THROTTLE_MS || offset >= total) {
+            const dt = (now - startTime) / 1000;
+            const sentThisRun = offset - startOffset;
+            const rate = dt > 0.3 ? sentThisRun / dt : 0;
+            const eta = rate > 0 ? (total - offset) / rate : 0;
+            task.detail = `${formatBytes(offset)} / ${formatBytes(total)} · ${formatRate(rate)} · ${t('lan.detail.remaining', { duration: t('lan.duration.sec', { n: Math.round(eta) }) })}`;
+            syncPeerUi();
+          }
+        }
       }
 
       /* q_done 带上总字节与摘要：接收端以它作为**独立于 q_meta 的核对源**，

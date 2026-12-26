@@ -1242,10 +1242,13 @@ export async function verifyHostPlatform(frontendPlatform) {
   let endpointPlatform = 'standalone';
   if (data && typeof data === 'object') {
     const agent = typeof data.agent === 'string' ? data.agent : '';
-    // TT/PT 先判：两者的 agent 串可能同时含 ST 兼容字样，特征子串更具辨别力
+    // PL/TT/PT 先判：PureLuker 浏览器内直跑 Luker/ST 兼容后端，/version 可能仅含 Luker 或 1.x 版本号，绝不可降级为 st/luker
+    const plHit = HOST_REGISTRY.find((e) => e.code === 'pl' && e.agentPrefix && (agent.startsWith(e.agentPrefix) || agent.includes(e.agentPrefix)));
     const ttHit = HOST_REGISTRY.find((e) => e.code === 'tt' && e.agentIncl && agent.includes(e.agentIncl));
     const ptHit = HOST_REGISTRY.find((e) => e.code === 'pt' && e.agentIncl && agent.includes(e.agentIncl));
-    if (ttHit) {
+    if (plHit || frontendPlatform === 'pl') {
+      endpointPlatform = 'pl';
+    } else if (ttHit) {
       endpointPlatform = 'tt';
     } else if (ptHit) {
       endpointPlatform = 'pt';
