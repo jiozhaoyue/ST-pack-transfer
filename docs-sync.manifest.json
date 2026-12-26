@@ -20,7 +20,7 @@
     "docs/public/engines.md": "b09e08b96cad50235ec476d07f11ac0188e378cc2ea8d3d0bfb09a66df4b3785",
     "docs/public/extensions.en.md": "e2adee1874e7675a9052c9a9da77168ab0c4f7e75ec21fe7822a1d2026d7b9e4",
     "docs/public/extensions.md": "d05b624c67acbfb617065e3ba2cb575026eac2f4ff2baed79c6bad9f5b197011",
-    "docs/public/faq.en.md": "60a5d2140401ed9e0704c1e7240e6a41c638674caf7c264be4e9f9badebc0f05",
+    "docs/public/faq.en.md": "67a2db5ad3290544ac22896e0d057668c209d45601e923cb01a6bd3840a00941",
     "docs/public/faq.md": "de589684ff8a94c47d462ee8c999e46edea9924fe0681fb059fe4c253a5cb0f3",
     "docs/public/formats.en.md": "7d5e0edc523c4d3ae5bd1da5c85f24377727b9a8da3779c867eff7df72165b9c",
     "docs/public/formats.md": "c228b5bd169c38e06990ee1459aa43bfe18ae3056d17d82172cb63bf839921ac",
@@ -44,8 +44,8 @@
     "docs/public/style.css": "f5cd38dcf7c31c4e1c0d365c87047e4d1ee1e937a460aa4136f2efce3c4ac18c",
     "docs/public/testing.en.md": "f0efdf5f07d57959a6338ac4e5338f7b9728b2071ff1f31c46228c75bb4ed50c",
     "docs/public/testing.md": "1a9c69c9fc05820631736d98a55f9efcea1f0c49d9b3fb02110950eaee9ddc71",
-    "docs/public/transfer.en.md": "d04503658dda606d8a299e8996cd4267a40333ba0c662b10686a34f066161829",
-    "docs/public/transfer.md": "c540f12359232db41d8d534be33fa0be4c4103a7874afe9fa161ced101eafaba",
+    "docs/public/transfer.en.md": "a1e51e58ee617b095dce508c163721c7a4081c30eb7ed995d5f1cb72cc98f41a",
+    "docs/public/transfer.md": "7b2f20026cc6eca310d1359b95c45186aefe36778b1a60a1c6873ad5c07c8103",
     "docs/public/tutorial.en.md": "3773d758e67629c10bdf96d4d344c00f92bb6fe8dccc62a063d7796624961adf",
     "docs/public/tutorial.md": "d5efb6e9d0869d4ba1677ce0805f73016a51737b172237be4621c4adb42bdfdd"
   },
@@ -103,8 +103,8 @@
       "zh": "docs/public/transfer.md",
       "en": "docs/public/transfer.en.md",
       "translation": "required",
-      "sourceHash": "c540f12359232db41d8d534be33fa0be4c4103a7874afe9fa161ced101eafaba",
-      "translationHash": "d04503658dda606d8a299e8996cd4267a40333ba0c662b10686a34f066161829"
+      "sourceHash": "7b2f20026cc6eca310d1359b95c45186aefe36778b1a60a1c6873ad5c07c8103",
+      "translationHash": "a1e51e58ee617b095dce508c163721c7a4081c30eb7ed995d5f1cb72cc98f41a"
     },
     {
       "zh": "docs/public/storage.md",
@@ -139,7 +139,7 @@
       "en": "docs/public/faq.en.md",
       "translation": "required",
       "sourceHash": "de589684ff8a94c47d462ee8c999e46edea9924fe0681fb059fe4c253a5cb0f3",
-      "translationHash": "60a5d2140401ed9e0704c1e7240e6a41c638674caf7c264be4e9f9badebc0f05"
+      "translationHash": "67a2db5ad3290544ac22896e0d057668c209d45601e923cb01a6bd3840a00941"
     },
     {
       "zh": "docs/public/testing.md",
