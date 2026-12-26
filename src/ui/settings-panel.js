@@ -1079,7 +1079,12 @@ export function clearGithubToken() {
  */
 function syncDocsLink(input, link, warn) {
   const target = resolveDocsTarget(input.value);
-  link.setAttribute('href', target.base);
+  let safeHref = '#';
+  try {
+    const parsed = new URL(target.base);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') safeHref = parsed.href;
+  } catch {}
+  link.setAttribute('href', safeHref);
   const label = t('settings.openDocsHint', { url: target.base });
   link.setAttribute('title', label);
   if (warn) {

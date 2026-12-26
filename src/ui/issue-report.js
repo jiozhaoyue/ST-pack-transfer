@@ -72,7 +72,7 @@ function safeRedact(value) {
 
 /** Markdown 表格单元格：换行压成空格，竖线转义，避免撑破表格。 */
 function mdCell(value) {
-  return String(value).replace(/\r?\n/g, ' ').replace(/\|/g, '\\|');
+  return String(value).replace(/\\/g, '\\\\').replace(/\r?\n/g, ' ').replace(/\|/g, '\\|');
 }
 
 /** VULN-07：转义日志文本内部的三重反引号，避免闭合 Markdown 代码块、溢出至正文。 */

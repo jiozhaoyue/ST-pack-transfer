@@ -168,7 +168,12 @@ ${escapeScriptBody(js)}
   const downloadPath = path.join(downloadDir, OUT_HTML);
   await copyFile(outHtmlPath, downloadPath);
 
-  const markupOnly = html.replace(/<script[\s\S]*?<\/script>/g, '');
+  let markupOnly = html;
+  for (;;) {
+    const next = markupOnly.replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, '');
+    if (next === markupOnly) break;
+    markupOnly = next;
+  }
   const externalRefs = [
     ...[...markupOnly.matchAll(/(?:src|href)\s*=\s*"(?!data:|#)([^"]+)"/g)].map((m) => m[1]),
     ...[...html.matchAll(/url\(\s*['"]?(?!data:)([^'")]+)['"]?\s*\)/g)].map((m) => m[1]),
