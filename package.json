@@ -62,7 +62,7 @@
     "verify:release": "node tooling/verify-github-release.mjs",
     "check:frontend-first": "node tooling/rules/run.mjs --only=frontend-first",
     "check:rule-paths": "node tooling/rules/run.mjs --only=rule-paths-resolve",
-    "verify:all": "npm run verify:rules && npm test && npm run check:checkbox-centering",
+    "verify:all": "npm run verify:rules && npm run docs:verify && node tooling/docs-kb-sync.mjs --check && node tooling/docs-search-index.mjs --check && npm run check:ui-tokens && npm run check:download-html && npm test && npm run check:checkbox-centering",
     "docs:verify": "node tooling/docs-sync.mjs --verify",
     "docs:build": "node tooling/build-docs-site.mjs && node tooling/check-docs-links.mjs dist/docs",
     "check:docs-render": "node tooling/check-docs-render.mjs dist/docs",
