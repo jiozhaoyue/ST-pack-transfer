@@ -3529,9 +3529,13 @@ function renderActions(){
         +escapeHtml(t(same.reasonKey))+'</span>';
     }
   }
+  const sendLanBtn = hasSel
+    ? '<button type="button" class="btn" id="btn-send-lan">'+svg('cloud','ico')+t('action.lan')+'</button>'
+    : '';
   if(state.zone==='import'){
     row.innerHTML=taskBtns+selectedLabel
       +(hasSel?'<button class="btn accent" id="btn-generate">'+svg('archive','ico')+t('action.generatePack')+'</button>':'')
+      +sendLanBtn
       +(hasSel?'<button class="btn" id="btn-delete-selected">'+t('zones.batchDelete')+'</button>':'');
   }else{
     /* 有布局不匹配 ⇒ 恢复按钮必须真的 disabled（不能只显示提示），
@@ -3543,11 +3547,20 @@ function renderActions(){
       : restoreBtn;
     row.innerHTML=taskBtns+selectedLabel+eligibilityHtml
       +(hasSel?'<button class="btn" id="btn-download">'+svg('file','ico')+t('action.download')+'</button>':'')
+      +sendLanBtn
       +finalRestoreBtn
       +(hasSel?'<button class="btn" id="btn-copyback">'+svg('folder','ico')+t('action.copyBack')+'</button>':'')
       +(hasSel?'<button class="btn" id="btn-delete-selected">'+t('zones.batchDelete')+'</button>':'');
   }
   row.querySelector('#btn-generate')?.addEventListener('click',()=>doGenerate());
+  row.querySelector('#btn-send-lan')?.addEventListener('click',()=>{
+    state.transfer.open=true;
+    state.transfer.tab='lan';
+    syncMainView();
+    renderTransfer();
+    renderLan();
+    renderCloud();
+  });
   row.querySelector('#btn-download')?.addEventListener('click',()=>{ actions.download?.([...state.selectedPkgs]); });
   row.querySelector('#btn-upload')?.addEventListener('click',()=>doUploadHost());
   row.querySelector('#btn-goto-import')?.addEventListener('click',()=>{ actions.gotoImportZone?.(); });
@@ -3565,7 +3578,7 @@ function renderActions(){
 function lanTargets(){
   return [...state.selectedPkgs]
     .map(id=>state.packages.find(p=>p.id===id))
-    .filter(p=>p && p.zone==='import');
+    .filter(Boolean);
 }
 function lanSummaryText(){
   const targets=lanTargets();

@@ -1041,13 +1041,13 @@ async function main(root) {
     if (failed) view.toast(t('toast.privateUploadFailed'));
   }
 
-  /** 局域网发送源：导入区当前勾选的包（控制器拿到的已是可 slice 的 File）。 */
+  /** 局域网发送源：当前勾选的数据包（导入区与导出区均可直发，控制器拿到的已是可 slice 的 File）。 */
   async function getSendTargets() {
     const selected = view.getState().selectedPkgs;
     const targets = [];
     for (const id of selected) {
       const pkg = state.packages.find((p) => p.id === id);
-      if (!pkg || pkg.zone !== 'import') continue;
+      if (!pkg) continue;
       const blob = await blobOf(pkg);
       if (!blob) { logger.warn(t('log.sendSkipped', { name: pkg.name })); continue; }
       targets.push(new File([blob], pkg.name, { type: 'application/zip', lastModified: pkg.ts || Date.now() }));
