@@ -63,6 +63,7 @@ import {
 import { detectLayout } from './src/core/detect.js';
 import { augmentZip } from './src/core/zip-augment.js';
 import { findAccountFor } from './src/core/git-accounts.js';
+import { installGitFetchInterceptor } from './src/core/git-fetch-interceptor.js';
 import { sanitizeEngineDumpForRestore } from './src/core/engine-sanitize.js';
 import { loadPrivateFiles, addPrivateFile, removePrivateFile } from './src/ui/private-files-store.js';
 import { ORIGIN_ZONE, zoneOfOrigin, copyBackRecord } from './src/core/zone-model.js';
@@ -4702,6 +4703,8 @@ async function main(root) {
     const files = [...(event.dataTransfer?.files || [])].filter((f) => f.name.toLowerCase().endsWith('.zip'));
     if (files.length) await importFiles(files);
   });
+
+  installGitFetchInterceptor({ getAccounts: () => loadSettings().gitAccounts || [] });
 
   lanPanel = mountLanTransferPanel({
     view,
