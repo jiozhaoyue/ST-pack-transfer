@@ -84,7 +84,7 @@ jobs:
       - name: Docs render & link guard
         run: |
           mkdir -p dist/docs
-          cp -r _site_docs/. dist/docs/
+          cp -R _site_docs/. dist/docs/
           find dist/docs -name '*.html' -type f -exec sed -i \
             -e 's|href="/ST-pack-transfer/|href="/ST-pack-transfer/docs/|g' \
             -e 's|href="/ST-pack-transfer"|href="/ST-pack-transfer/docs/"|g' \
