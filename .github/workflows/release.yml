@@ -17,18 +17,18 @@ permissions:
   contents: write
 
 concurrency:
-  group: release-}
+  group: release-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
   release:
-    if: }
+    if: ${{ github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success' }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
         with:
-          ref: }
+          ref: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.sha }}
           fetch-depth: 0
 
       - name: Setup Node.js
@@ -41,10 +41,10 @@ jobs:
         run: npm ci
 
       - name: Gate on checks workflow (tag / manual trigger)
-        if: }
+        if: ${{ github.event_name != 'workflow_run' }}
         env:
-          GH_TOKEN: }
-          GATE_SHA: }
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GATE_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
           deadline=$((SECONDS + 900))
@@ -53,36 +53,36 @@ jobs:
               --json conclusion --jq 'if length == 0 then "no-run" else (.[0].conclusion // "running") end')
             case "$conclusion" in
               success)
-                echo "checks.yml 在  结论 success，放行发布"; exit 0 ;;
+                echo "checks.yml 在 ${GATE_SHA} 结论 success，放行发布"; exit 0 ;;
               failure|cancelled|timed_out|no-run)
-                echo "checks.yml 在  结论 ，拒绝发布"; exit 1 ;;
+                echo "checks.yml 在 ${GATE_SHA} 结论 ${conclusion}，拒绝发布"; exit 1 ;;
             esac
             if [ "$SECONDS" -ge "$deadline" ]; then
-              echo "等待 checks.yml 结论超时（15 分钟，当前 ），拒绝发布"; exit 1
+              echo "等待 checks.yml 结论超时（15 分钟，当前 ${conclusion}），拒绝发布"; exit 1
             fi
-            echo "checks.yml 尚未出结论（），30 秒后重查"
+            echo "checks.yml 尚未出结论（${conclusion}），30 秒后重查"
             sleep 30
           done
 
       - name: Resolve target release tag & channel
         id: meta
         env:
-          EVENT_NAME: }
-          REF_NAME: }
-          TARGET_SHA: }
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          TARGET_SHA: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.sha }}
         run: |
           set -euo pipefail
           PKG_VER=$(node -p "require('./package.json').version")
           if [ "$EVENT_NAME" = "push" ] && [[ "$REF_NAME" == v* ]]; then
             TAG="$REF_NAME"
-            CORE=""
+            CORE="${TAG#v}"
             if [[ "$CORE" == *-* ]]; then
               IS_PRE=true
             else
               IS_PRE=false
             fi
           else
-            TAG="v-dev"
+            TAG="v${PKG_VER}-dev"
             IS_PRE=true
           fi
           {
@@ -106,10 +106,10 @@ jobs:
 
       - name: Create or update release
         env:
-          GH_TOKEN: }
-          TAG: }
-          IS_PRE: }
-          TARGET_SHA: }
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          IS_PRE: ${{ steps.meta.outputs.is_pre }}
+          TARGET_SHA: ${{ steps.meta.outputs.sha }}
         run: |
           set -euo pipefail
           asset="dist-offline/ST-pack-transfer-offline.html"
@@ -125,7 +125,7 @@ jobs:
             echo "Release $TAG 已存在，覆盖 asset 并同步目标提交"
             gh release upload "$TAG" "$asset" --clobber
             if [ "$IS_PRE" = "true" ]; then
-              gh release edit "$TAG" --prerelease --target "$TARGET_SHA" --notes "Rolling dev pre-release built from commit \`\`."
+              gh release edit "$TAG" --prerelease --target "$TARGET_SHA" --notes "Rolling dev pre-release built from commit `${TARGET_SHA}`."
             else
               gh release edit "$TAG" --latest
             fi
@@ -133,7 +133,7 @@ jobs:
             gh release create "$TAG" "$asset" \
               --target "$TARGET_SHA" \
               --title "$TAG" \
-              --notes "Rolling dev pre-release built from commit \`\`." \
+              --notes "Rolling dev pre-release built from commit `${TARGET_SHA}`." \
               --prerelease
           else
             gh release create "$TAG" "$asset" \
@@ -145,16 +145,16 @@ jobs:
       - name: Summary
         run: |
           {
-            echo "## Release }"
+            echo "## Release ${{ steps.meta.outputs.tag }}"
             echo ""
-            echo "- 通道：}"
-            echo "- 提交：\`}\`"
-            echo "- 产物：\`ST-pack-transfer-offline.html\`"
+            echo "- 通道：${{ steps.meta.outputs.is_pre == 'true' && 'pre-release' || 'latest' }}"
+            echo "- 提交：`${{ steps.meta.outputs.sha }}`"
+            echo "- 产物：`ST-pack-transfer-offline.html`"
           } >> "$GITHUB_STEP_SUMMARY"
 
   report-back:
     needs: [release]
-    if: }
+    if: ${{ always() && (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success') }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -164,13 +164,13 @@ jobs:
 
       - name: Append run report
         env:
-          RELEASE_RESULT: }
-          SHA: }
-          RUN_ID: }
+          RELEASE_RESULT: ${{ needs.release.result }}
+          SHA: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.sha }}
+          RUN_ID: ${{ github.run_id }}
         run: |
           set -e
           mkdir -p .github/run-report
-          line="$(date -u '+%Y-%m-%dT%H:%M:%SZ') | release |  |  | ${SHA:0:7}"
+          line="$(date -u '+%Y-%m-%dT%H:%M:%SZ') | release | ${RELEASE_RESULT} | ${RUN_ID} | ${SHA:0:7}"
           echo "$line" >> .github/run-report/log.md
           tail -n 200 .github/run-report/log.md > .github/run-report/log.tmp
           mv .github/run-report/log.tmp .github/run-report/log.md
