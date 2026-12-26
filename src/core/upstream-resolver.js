@@ -216,7 +216,9 @@ export async function resolveUpstreamChannels(options = {}) {
  * @returns {string} 绝对地址；slug 非法时返回空串（调用方据此隐藏入口，不造假链接）
  */
 export function resolveDocsUrl(docSlug, options = {}) {
-  const slug = String(docSlug || '').trim().replace(/\.md$/, '').replace(/^\/+|\/+$/g, '');
+  let slug = String(docSlug || '').trim().replace(/\.md$/, '');
+  while (slug.startsWith('/')) slug = slug.slice(1);
+  while (slug.endsWith('/')) slug = slug.slice(0, -1);
   // 只接受字母数字与连字符：既是 slug 规范，也天然排除 `../` 与绝对地址注入。
   if (!slug || !/^[a-z0-9-]+$/i.test(slug)) return '';
 

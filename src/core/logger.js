@@ -71,7 +71,7 @@ function formatTime(date = new Date()) {
 export function redact(text) {
   let out = text === null || text === undefined ? '' : String(text);
   // 1. URL userinfo：保留协议，替换 user:pass
-  out = out.replace(/([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)[^/@\s]+@/g, '$1[REDACTED]@');
+  out = out.replace(/([a-zA-Z][a-zA-Z0-9+.-]{0,32}:\/\/)[^/@\s]{1,256}@/g, '$1[REDACTED]@');
   // 2. GitHub PAT（含 github_pat_ 细粒度令牌）
   out = out.replace(/\b(?:ghp|github_pat|gho|ghu|ghs)_[A-Za-z0-9_]+/g, '[REDACTED]');
   // 3. GitLab PAT

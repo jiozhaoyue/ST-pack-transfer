@@ -64,9 +64,14 @@ describe('Vue 3 SFC 与构建基座契约', () => {
 
   it('InspectModal.vue 的 template+script 区不含中文字符', async () => {
     const sfc = await read('src/ui/vue/InspectModal.vue');
-    const text = sfc
-      .replace(/<!--[\s\S]*?-->/g, '')
-      .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, '');
+    let text = sfc;
+    for (let i = 0; i < 8; i++) {
+      const next = text
+        .replace(/<!--[\s\S]*?-->/g, '')
+        .replace(/<style\b[^>]*>[\s\S]*?<\/style\s*>/gi, '');
+      if (next === text) break;
+      text = next;
+    }
     expect(/[\u4e00-\u9fa5]/.test(text)).toBe(false);
   });
 

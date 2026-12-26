@@ -45,7 +45,7 @@ describe('Git 远端：凭据覆盖所有平台链接', () => {
   it('公有仓不带凭据仍优先 raw，raw 不通时回落内容 API', async () => {
     /* 实测环境：raw.githubusercontent.com 被连接重置，api.github.com 正常。 */
     const f = mockFetch((url) => (
-      url.includes('raw.githubusercontent.com')
+      new URL(url).hostname === 'raw.githubusercontent.com'
         ? Promise.reject(new TypeError('Failed to fetch'))
         : new Response('from-api', { status: 200 })
     ));

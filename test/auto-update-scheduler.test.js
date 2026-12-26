@@ -823,7 +823,7 @@ describe('Git 远端：ETag / 304 / knownSha / testAccount 二级校验', () => 
 
   it('403 但无限流头（真权限不足）⇒ 分类为 forbidden 并回落到 raw 通道', async () => {
     const f = mockFetch((url) => {
-      if (url.includes('raw.githubusercontent.com')) return new Response('from-raw', { status: 200 });
+      if (new URL(url).hostname === 'raw.githubusercontent.com') return new Response('from-raw', { status: 200 });
       return new Response('{}', { status: 403 });
     });
     const remote = createGitRemote({ fetchImpl: f });
