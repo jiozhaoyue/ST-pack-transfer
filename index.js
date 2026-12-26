@@ -1164,6 +1164,7 @@ async function main(root) {
   async function backupSelectedToCloud({
     provider = 's3', config = {}, mode = 'full', setName = 'default', retention = 10, signal = null,
     ids: passedIds = null,
+    requireSanitizedGuard = false,
   } = {}) {
     // 2026-11-14 修 bug：选中包的真源在**视图状态**（`view.getState().selectedPkgs`），
     // 本作用域的 `state` 没有该字段 ⇒ 旧写法 `[...undefined]` 抛 TypeError，
@@ -1232,9 +1233,11 @@ async function main(root) {
           try {
             const manifest = await readZipEntryManifest(blob);
             entryCount = manifest.length;
-            /* `preUploadGuard` 读取 `{path, content}`；这里只有路径级证据（不读条目正文），
-               足以拦截角色卡 / 凭据文件 / `.env*`；正文级密钥扫描仍由 sanitizeShare 路径负责。 */
-            entriesForGuard = manifest.map((entry) => ({ path: String(entry?.name || '') }));
+            /* 仅在显式开启脱敏门禁（requireSanitizedGuard === true）时才送入 preUploadGuard；
+               私有云端备份默认保留角色卡与凭据文件，与 backup-set-runner 语义一致。 */
+            if (requireSanitizedGuard) {
+              entriesForGuard = manifest.map((entry) => ({ path: String(entry?.name || '') }));
+            }
           } catch {
             entryCount = null;
             entriesForGuard = null;
@@ -1243,6 +1246,7 @@ async function main(root) {
             target,
             passphrase,
             signal,
+            requireSanitizedGuard,
             onProgress: (progress) => {
               if (progress.phase !== 'uploading') return;
               const pct = 15 + Math.round((progress.uploadedBytes / Math.max(1, progress.totalBytes)) * 80);
@@ -1321,6 +1325,7 @@ async function main(root) {
             passphrase,
             retention,
             signal,
+            requireSanitizedGuard,
             onProgress: (progress) => {
               const pct = 10 + Math.round((progress.done / Math.max(1, progress.total)) * 80);
               view.setProgress(pct, t('cloud.setUploading', {
@@ -1397,7 +1402,9 @@ async function main(root) {
         try {
           const manifest = await readZipEntryManifest(blob);
           entryCount = manifest.length;
-          entriesForGuard = manifest.map((entry) => ({ path: String(entry?.name || '') }));
+          if (requireSanitizedGuard) {
+            entriesForGuard = manifest.map((entry) => ({ path: String(entry?.name || '') }));
+          }
         } catch {
           entryCount = null;
           entriesForGuard = null;
@@ -1406,6 +1413,7 @@ async function main(root) {
           target,
           passphrase,
           signal,
+          requireSanitizedGuard,
           onProgress: (progress) => {
             if (progress.phase !== 'uploading') return;
             const pct = 15 + Math.round((progress.uploadedBytes / Math.max(1, progress.totalBytes)) * 80);
@@ -4528,10 +4536,20 @@ async function main(root) {
         },
       },
       onActivePackage: (id) => {
-        // 先切换视图（命中已缓存的清单时零等待），再后台补扫描；扫描完成后仅当仍是当前包才重绘。
-        view.setActivePackage(id);
+        // 先切换/刷新视图（若调用方已完成多选累加则保持 activePkgs，避免把 2–4 图并排压回单选），再后台补扫描。
+        const curActive = view.getState().activePkgs;
+        if (!(curActive instanceof Set) || !curActive.has(id) || curActive.size <= 1) {
+          view.setActivePackage(id);
+        } else {
+          view.renderAll?.();
+        }
         return ensurePlan(id).then((plan) => {
-          if (plan && view.getState().source?.pkgId === id) view.setActivePackage(id);
+          const afterActive = view.getState().activePkgs;
+          if (plan && view.getState().source?.pkgId === id) {
+            view.setActivePackage(id);
+          } else if (plan && afterActive instanceof Set && afterActive.has(id)) {
+            view.renderAll?.();
+          }
           return plan;
         });
       },

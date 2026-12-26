@@ -105,7 +105,7 @@ function parseRange(header, size) {
 function baseHeaders(res, extra = {}) {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'OPTIONS,GET,HEAD,PUT,DELETE,PROPFIND,MKCOL');
-  res.setHeader('Access-Control-Allow-Headers', 'Authorization,Content-Type,Range,Depth');
+  res.setHeader('Access-Control-Allow-Headers', 'Authorization,Content-Type,Range,Depth,Overwrite,If-Match,If-None-Match');
   res.setHeader('Access-Control-Expose-Headers', 'ETag,Content-Length,Content-Range,Last-Modified');
   for (const [name, value] of Object.entries(extra)) res.setHeader(name, value);
 }

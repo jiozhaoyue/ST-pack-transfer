@@ -10578,16 +10578,11 @@ void refreshHostIdentity();
     },
     extLogAppend(line){ if(line) log('INFO', String(line)); },
     setExtensionResults(results){ state.extResults=Array.isArray(results)?results:[]; renderExtensionView(); },
-    setActivePackage(id, { exclusive = false } = {}) {
+    setActivePackage(id) {
       if(tutorialWriteBlocked()) return;
-      /* 兼容旧调用：默认仍是「只显示这一个包」；显式 additive 时才累加。
-         2026-12-06：外框框选的多选走包卡点击链路，本入口保持单选语义，
-         避免设置面板 / 恢复流程等外部调用意外把图表撑成多宫格。 */
-      if(id && !exclusive && state.activePkgs.has(id) && state.activePkgs.size>1){
-        state.activePkgs = new Set([...state.activePkgs].filter((x)=>x!==id));
-      }else{
-        state.activePkgs = id ? new Set([id]) : new Set();
-      }
+      /* 单选语义入口（设置面板 / 新包独占 / 恢复流程等调用）；
+         外框框选的多选累加走包卡点击委托链路（#zone-card click）。 */
+      state.activePkgs = id ? new Set([id]) : new Set();
       state.extSelectedPackageId = id || '';
       autoEngineForPackage(state.packages.find((p)=>p.id===id));
       state.source = id ? { type: 'package', pkgId: id } : { type: 'host', pkgId: null };
