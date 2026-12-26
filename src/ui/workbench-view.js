@@ -281,6 +281,7 @@ const ICO = {
   shield:'<path d="M12 4l7 3v5c0 4-3 7-7 8-4-1-7-4-7-8V7z"/>',
   folder:'<path d="M4 6h6l2 2h8v11H4z"/>',
   file:'<path d="M7 4h7l4 4v12H7z"/><path d="M14 4v4h4"/>',
+  swap:'<path d="M7 16l-4-4 4-4"/><path d="M3 12h14"/><path d="M17 8l4 4-4 4"/><path d="M21 12H7"/>',
   cloud:'<path d="M7 18a4 4 0 0 1 0-8 5 5 0 0 1 9.6-1.4A3.5 3.5 0 0 1 18 18z"/>',
   clock:'<circle cx="12" cy="12" r="8"/><path d="M12 8v4l3 2"/>',
   db:'<ellipse cx="12" cy="6" rx="7" ry="3"/><path d="M5 6v12c0 1.7 3.1 3 7 3s7-1.3 7-3V6"/><path d="M5 12c0 1.7 3.1 3 7 3s7-1.3 7-3"/>',
@@ -3530,7 +3531,7 @@ function renderActions(){
     }
   }
   const sendLanBtn = hasSel
-    ? '<button type="button" class="btn" id="btn-send-lan">'+svg('cloud','ico')+t('action.lan')+'</button>'
+    ? '<button type="button" class="btn" id="btn-send-lan">'+svg('swap','ico')+t('action.lan')+'</button>'
     : '';
   if(state.zone==='import'){
     row.innerHTML=taskBtns+selectedLabel
@@ -3560,6 +3561,11 @@ function renderActions(){
     renderTransfer();
     renderLan();
     renderCloud();
+    toast(t('lan.openedToast'));
+    try {
+      const targetEl = document.getElementById('lan-peer-btn-send') || document.getElementById('lan-view');
+      targetEl?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    } catch {}
   });
   row.querySelector('#btn-download')?.addEventListener('click',()=>{ actions.download?.([...state.selectedPkgs]); });
   row.querySelector('#btn-upload')?.addEventListener('click',()=>doUploadHost());
