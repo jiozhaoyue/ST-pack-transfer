@@ -140,7 +140,7 @@ export {
 } from './src/app/task-runtime.js';
 export { mountDebugProbe };
 
-const HOST_CODE = { st: 'st', luker: 'luker', l: 'luker', tt: 'tt', pt: 'pt', 'pt-native': 'pt' };
+const HOST_CODE = { st: 'st', luker: 'luker', l: 'luker', pl: 'pl', tt: 'tt', pt: 'pt', 'pt-native': 'pt' };
 /* 宿主显示名唯一真源在 core/host-capabilities.js（HOST_LABELS / getHostLabel）。
    此前本文件另有一份同名表，与 UI 侧的宿主表拼写漂移过（Luker vs luker），
    文件名与界面徽标因此对不上。这里只保留两个薄包装，不再持有任何宿主名字面量。 */

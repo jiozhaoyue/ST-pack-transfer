@@ -315,7 +315,7 @@ export function describeUpdateStatus(input = {}) {
 
   const current = {
     version: localVersion,
-    tag: localVersion ? `v${localVersion.replace(/^v/i, '')}` : '',
+    tag: localVersion ? (/^[0-9a-f]{7,40}$/i.test(localVersion) ? localVersion : `v${localVersion.replace(/^v/i, '')}`) : '',
     revision: currentCommit.slice(0, 8),
   };
   const target = remoteCommit
@@ -756,7 +756,7 @@ export function evaluateRingUpdate(input = {}) {
 
   const current = {
     version: localVersion,
-    tag: localVersion ? `v${localVersion.replace(/^v/i, '')}` : '',
+    tag: localVersion ? (/^[0-9a-f]{7,40}$/i.test(localVersion) ? localVersion : `v${localVersion.replace(/^v/i, '')}`) : '',
     revision: localRev,
     branch,
   };

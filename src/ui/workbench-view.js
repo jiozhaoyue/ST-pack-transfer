@@ -1211,6 +1211,8 @@ function renderHeader(){
   const h=HOSTS[state.host];
   const isWeb=state.mode==='web';
   document.getElementById('app').dataset.host=state.host;
+  try { document.documentElement.dataset.host = state.host; } catch {}
+  try { if (typeof globalThis !== 'undefined') globalThis.__STPT_HOST__ = state.host; } catch {}
   const icon=document.getElementById('host-badge-icon');
   const gh=document.getElementById('host-badge-gh');
   const webIco=document.getElementById('host-badge-web');
