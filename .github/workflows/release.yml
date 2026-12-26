@@ -1,33 +1,34 @@
 name: Release
 
-# 每次 push v* tag 时构建单文件 HTML，创建 GitHub Release 并上传为 asset。
-#
-# 历史沿革：
-#  - 2026-11-17 曾裁定「发布只打 tag，不创建 GitHub Release」（见 deploy.yml 注释）。
-#  - 2026-11-19 用户改为：tag 与 Release 必须同时发，offline HTML 只走 Release asset，
-#    不再提交进版本控制（3.83 MB / 次提交会让 git 历史线性膨胀）。
-#  - Pages 部署仍由 deploy.yml 负责，本工作流只管 Release，两者互不干扰。
+# 自动预发布 + 手动正式发版：
+# - 每次 main 的 host-direct checks 验绿后，自动更新滚动预发布 `v<version>-dev`（--prerelease，不置 latest）。
+# - 正式版仅在手动推送不带 `-` 的 `v*` tag 时发布并置 `--latest`。
 on:
+  workflow_run:
+    workflows: ["host-direct checks"]
+    types: [completed]
+    branches: [main]
   push:
     tags:
       - 'v*'
   workflow_dispatch:
 
 permissions:
-  contents: write   # 创建 Release + 上传 asset
+  contents: write
 
 concurrency:
-  group: release-${{ github.ref }}
-  cancel-in-progress: false   # 已开始的发布不取消，避免留下半个 Release
+  group: release-}
+  cancel-in-progress: false
 
 jobs:
   release:
+    if: }
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
         with:
-          # 全量历史：构建期 git log 注入完整更新日志，浅克隆只会有 1 条提交。
+          ref: }
           fetch-depth: 0
 
       - name: Setup Node.js
@@ -39,13 +40,11 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      # 发布门禁（2026-11-22 红队修复）：全量测试已常驻 checks.yml 每次 push（含 tag），
-      # 发布前必须确认同一 commit 的 checks 结论为 success；tag 与 checks 并发触发，
-      # 故有界轮询等待结论（上限 15 分钟），非 success 一律拒绝发布。
-      - name: Gate on checks workflow (must be green)
+      - name: Gate on checks workflow (tag / manual trigger)
+        if: }
         env:
-          GH_TOKEN: ${{ github.token }}
-          GATE_SHA: ${{ github.sha }}
+          GH_TOKEN: }
+          GATE_SHA: }
         run: |
           set -euo pipefail
           deadline=$((SECONDS + 900))
@@ -54,24 +53,48 @@ jobs:
               --json conclusion --jq 'if length == 0 then "no-run" else (.[0].conclusion // "running") end')
             case "$conclusion" in
               success)
-                echo "checks.yml 在 ${GATE_SHA} 结论 success，放行发布"; exit 0 ;;
+                echo "checks.yml 在  结论 success，放行发布"; exit 0 ;;
               failure|cancelled|timed_out|no-run)
-                echo "checks.yml 在 ${GATE_SHA} 结论 ${conclusion}，拒绝发布"; exit 1 ;;
+                echo "checks.yml 在  结论 ，拒绝发布"; exit 1 ;;
             esac
             if [ "$SECONDS" -ge "$deadline" ]; then
-              echo "等待 checks.yml 结论超时（15 分钟，当前 ${conclusion}），拒绝发布"; exit 1
+              echo "等待 checks.yml 结论超时（15 分钟，当前 ），拒绝发布"; exit 1
             fi
-            echo "checks.yml 尚未出结论（${conclusion}），30 秒后重查"
+            echo "checks.yml 尚未出结论（），30 秒后重查"
             sleep 30
           done
 
-      # 全量测试不再在发版时跑（用户 2026-11-22 明令）：全量已常驻 checks.yml 每次 push/PR，
-      # tag 指向的提交必然已经过全量绿灯，发版只做构建与发布，不再重复 5 分钟全量。
+      - name: Resolve target release tag & channel
+        id: meta
+        env:
+          EVENT_NAME: }
+          REF_NAME: }
+          TARGET_SHA: }
+        run: |
+          set -euo pipefail
+          PKG_VER=$(node -p "require('./package.json').version")
+          if [ "$EVENT_NAME" = "push" ] && [[ "$REF_NAME" == v* ]]; then
+            TAG="$REF_NAME"
+            CORE=""
+            if [[ "$CORE" == *-* ]]; then
+              IS_PRE=true
+            else
+              IS_PRE=false
+            fi
+          else
+            TAG="v-dev"
+            IS_PRE=true
+          fi
+          {
+            echo "tag=$TAG"
+            echo "is_pre=$IS_PRE"
+            echo "sha=$TARGET_SHA"
+          } >> "$GITHUB_OUTPUT"
+          echo "Resolved release: tag=$TAG prerelease=$IS_PRE sha=$TARGET_SHA"
 
       - name: Build offline single file
         run: npm run build:offline
 
-      # 校验产物真实存在且非空：空产物发出去等于发布一个坏包。
       - name: Verify offline artifact
         run: |
           set -euo pipefail
@@ -81,43 +104,36 @@ jobs:
           echo "offline html size = $size bytes"
           test "$size" -gt 1024 || { echo "产物过小（$size bytes），疑似构建失败"; exit 1; }
 
-      # Release 已存在时用 upload --clobber 覆盖，保证重复触发幂等。
-      #
-      # 预览版 / 正式版分档（2026-12-09 用户明令）：
-      # tag 带 pre-release 标识（-beta / -rc / -alpha / -dev …）时必须用
-      # `--prerelease` 且**不能**加 `--latest`。否则 `gh release create --latest`
-      # 会把预览版标成最新正式版，正式版通道就会拿到预览版 —— 这正是分档失效的根因。
-      # 版本通道的完整约定见 THIRD-PARTY-NOTICES.md 与 README「版本通道」。
       - name: Create or update release
         env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
+          GH_TOKEN: }
+          TAG: }
+          IS_PRE: }
+          TARGET_SHA: }
         run: |
           set -euo pipefail
           asset="dist-offline/ST-pack-transfer-offline.html"
 
-          # 与 updater 侧 belongsToRing 同一判据：版本核心之后有 `-标识` 即预发布。
-          core="${TAG#v}"
-          if [[ "$core" =~ ^[0-9]+(\.[0-9]+)*(-[0-9A-Za-z.-]+)?$ ]] && [[ "$core" == *-* ]]; then
-            is_prerelease=true
-            echo "检测到预发布标识：$TAG 将标记为 prerelease（不置 latest）"
-          else
-            is_prerelease=false
-            echo "检测到正式版：$TAG 将标记为 latest"
+          if [ "$IS_PRE" = "true" ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git tag -f "$TAG" "$TARGET_SHA"
+            git push -f origin "refs/tags/$TAG"
           fi
 
           if gh release view "$TAG" >/dev/null 2>&1; then
-            echo "Release $TAG 已存在，覆盖 asset"
+            echo "Release $TAG 已存在，覆盖 asset 并同步目标提交"
             gh release upload "$TAG" "$asset" --clobber
-            if [ "$is_prerelease" = "true" ]; then
-              gh release edit "$TAG" --prerelease
+            if [ "$IS_PRE" = "true" ]; then
+              gh release edit "$TAG" --prerelease --target "$TARGET_SHA" --notes "Rolling dev pre-release built from commit \`\`."
             else
               gh release edit "$TAG" --latest
             fi
-          elif [ "$is_prerelease" = "true" ]; then
+          elif [ "$IS_PRE" = "true" ]; then
             gh release create "$TAG" "$asset" \
+              --target "$TARGET_SHA" \
               --title "$TAG" \
-              --generate-notes \
+              --notes "Rolling dev pre-release built from commit \`\`." \
               --prerelease
           else
             gh release create "$TAG" "$asset" \
@@ -129,17 +145,16 @@ jobs:
       - name: Summary
         run: |
           {
-            echo "## Release ${{ github.ref_name }}"
+            echo "## Release }"
             echo ""
+            echo "- 通道：}"
+            echo "- 提交：\`}\`"
             echo "- 产物：\`ST-pack-transfer-offline.html\`"
-            echo "- 下载：${{ github.server_url }}/${{ github.repository }}/releases/latest/download/ST-pack-transfer-offline.html"
           } >> "$GITHUB_STEP_SUMMARY"
 
-  # D-19 铁律：workflow 结束写回仓库被动汇报（[skip ci] 防递归），本地 git pull 被动收到。
-  # job 级单独给 contents: write，不改文件级 permissions。
   report-back:
     needs: [release]
-    if: always()
+    if: }
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -149,15 +164,14 @@ jobs:
 
       - name: Append run report
         env:
-          RELEASE_RESULT: ${{ needs.release.result }}
-          TAG: ${{ github.ref_name }}
-          RUN_ID: ${{ github.run_id }}
-          SHA: ${{ github.sha }}
+          RELEASE_RESULT: }
+          SHA: }
+          RUN_ID: }
         run: |
           set -e
           mkdir -p .github/run-report
-          line="$(date -u '+%Y-%m-%dT%H:%M:%SZ') | release | ${RELEASE_RESULT} | ${TAG} | ${RUN_ID} | ${SHA:0:7}"
-          echo "${line}" >> .github/run-report/log.md
+          line="$(date -u '+%Y-%m-%dT%H:%M:%SZ') | release |  |  | ${SHA:0:7}"
+          echo "$line" >> .github/run-report/log.md
           tail -n 200 .github/run-report/log.md > .github/run-report/log.tmp
           mv .github/run-report/log.tmp .github/run-report/log.md
 
@@ -167,6 +181,4 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add .github/run-report/log.md
           git commit -m "chore(ci): run report [skip ci]" || exit 0
-          # 并发 workflow 同时 push log.md 时后者会被远端前进拒绝；拉取重整再推，最多 3 次。
-          # push 成功即 break；全部失败才放弃（|| true 保 job 不红，不掩盖成功路径）。
           for i in 1 2 3; do git pull --rebase origin main && git push origin HEAD:main && break || { sleep $((i*10)); }; done || true
