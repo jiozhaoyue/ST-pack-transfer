@@ -37,6 +37,7 @@ import {
   USAGE_PALETTE_SIZE,
 } from './usage-bar.js';
 import { createS3Client, buildBaseUrl, normalizePrefix, objectKey } from '../core/s3-client.js';
+import { bridgeAwareFetch } from '../core/cors-bridge.js';
 import { createWebdavClient } from '../core/webdav-client.js';
 import { createTransferTarget } from '../core/transfer-target.js';
 import { DEFAULT_CHUNK_SIZE, chunkKey, manifestKey, parseManifest } from '../core/transfer-plan.js';
@@ -6942,7 +6943,7 @@ function cloudClient() {
   if (state.cloud.provider === 'webdav') {
     const dav = createWebdavClient({
       config: cfg,
-      fetchImpl: (url, init) => fetch(url, init),
+      fetchImpl: (url, init) => bridgeAwareFetch(url, init),
       proxyUrl: gitSettings().netProxyUrl || '',
      });
     return {
@@ -6970,7 +6971,7 @@ function cloudClient() {
   }
   return createS3Client({
     config: cfg,
-    fetchImpl: (url, init) => fetch(url, init),
+    fetchImpl: (url, init) => bridgeAwareFetch(url, init),
   });
 }
 function cloudReady() {
@@ -7144,7 +7145,7 @@ async function testWebdavConnection(){
   try {
     const dav = createWebdavClient({
       config: cfg,
-      fetchImpl: (url, init) => fetch(url, init),
+      fetchImpl: (url, init) => bridgeAwareFetch(url, init),
       proxyUrl: gitSettings().netProxyUrl || '',
      });
     res = await dav.selfTest({ prefix: cfg.prefix || '' });
@@ -7180,7 +7181,7 @@ async function cloudRefresh() {
   const target = createTransferTarget({
     kind: C.provider === 'webdav' ? 'webdav' : 's3',
     config: activeCloudConfig(),
-    fetchImpl: (url, init) => fetch(url, init),
+    fetchImpl: (url, init) => bridgeAwareFetch(url, init),
     proxyUrl: gitSettings().netProxyUrl || '',
   });
   if (!target.ready) {
@@ -7273,7 +7274,7 @@ async function cloudDownload(key) {
   const target = createTransferTarget({
     kind: C.provider === 'webdav' ? 'webdav' : 's3',
     config: cfg,
-    fetchImpl: (url, init) => fetch(url, init),
+    fetchImpl: (url, init) => bridgeAwareFetch(url, init),
     proxyUrl: gitSettings().netProxyUrl || '',
   });
   if (!target.ready) {
@@ -7367,7 +7368,7 @@ async function cloudRestoreSnapshot(key) {
   const target = createTransferTarget({
     kind: C.provider === 'webdav' ? 'webdav' : 's3',
     config: cfg,
-    fetchImpl: (url, init) => fetch(url, init),
+    fetchImpl: (url, init) => bridgeAwareFetch(url, init),
     proxyUrl: gitSettings().netProxyUrl || '',
   });
   if (!target.ready) {
@@ -7420,7 +7421,7 @@ async function cloudDeleteSnapshot(key) {
   const target = createTransferTarget({
     kind: C.provider === 'webdav' ? 'webdav' : 's3',
     config: activeCloudConfig(),
-    fetchImpl: (url, init) => fetch(url, init),
+    fetchImpl: (url, init) => bridgeAwareFetch(url, init),
     proxyUrl: gitSettings().netProxyUrl || '',
   });
   if (!target.ready) {
@@ -7460,7 +7461,7 @@ async function cloudDelete(key) {
   const target = createTransferTarget({
     kind: C.provider === 'webdav' ? 'webdav' : 's3',
     config: activeCloudConfig(),
-    fetchImpl: (url, init) => fetch(url, init),
+    fetchImpl: (url, init) => bridgeAwareFetch(url, init),
     proxyUrl: gitSettings().netProxyUrl || '',
   });
   if (!target.ready) {

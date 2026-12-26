@@ -28,6 +28,7 @@ import {
   githubApiBase,
 } from '../core/git-site.js';
 import { applyProxy } from '../core/net-proxy.js';
+import { resolveDefaultFetch } from '../core/cors-bridge.js';
 
 export const GIT_REMOTE_TIMEOUT_MS = 8000;
 
@@ -216,7 +217,7 @@ export function createGitRemote({
   timeoutMs = GIT_REMOTE_TIMEOUT_MS,
   getProxyUrl = null,
 } = {}) {
-  const f = fetchImpl || (typeof fetch !== 'undefined' ? fetch.bind(globalThis) : null);
+  const f = resolveDefaultFetch(fetchImpl);
   const proxyOf = () => (typeof getProxyUrl === 'function' ? getProxyUrl() : '');
 
   async function request(url, { headers = {}, as = 'json', etag = '' } = {}) {

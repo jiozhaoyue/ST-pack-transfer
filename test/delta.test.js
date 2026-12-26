@@ -108,7 +108,7 @@ describe('Delta Archive Engine (外部基准增量导出比对)', () => {
     // 使用系统内置的增量合并器将补丁包注入基准包
     const { resultBlob, updatedCount, preservedCount } = await incrementalMergeArchives(baseBlob, deltaBlob);
 
-    expect(updatedCount).toBe(3); // modified.txt + added.txt + _delta_manifest.json
+    expect(updatedCount).toBe(2); // modified.txt + added.txt (_delta_manifest.json is stripped on merge)
     expect(preservedCount).toBe(1); // unchanged.txt
 
     // 验证合并产物中的每个文件内容

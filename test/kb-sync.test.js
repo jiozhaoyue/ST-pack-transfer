@@ -40,7 +40,7 @@ describe('KB 真源：结构与双语', () => {
     expect(errors.version).toBeGreaterThan(0);
     expect(limits.version).toBeGreaterThan(0);
     expect(features.features.length).toBeGreaterThan(0);
-    expect(hosts.hosts.length).toBe(4);
+    expect(hosts.hosts.length).toBe(5);
   });
 
   it('feature id 全仓唯一，且每条都有 zh/en 标题与正文', () => {
@@ -103,7 +103,7 @@ describe('KB 宿主矩阵与代码逐字段一致', () => {
 
   it('只有 Luker 能整包恢复', () => {
     const bulk = Object.entries(KB_HOSTS).filter(([, h]) => h.bulkRestore).map(([id]) => id);
-    expect(bulk).toEqual(['luker']);
+    expect(bulk.sort()).toEqual(['luker', 'pl']);
   });
 });
 

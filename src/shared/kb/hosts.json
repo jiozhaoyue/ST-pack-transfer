@@ -94,6 +94,34 @@
       }
     },
     {
+      "id": "pl",
+      "platform": "pl",
+      "label": {
+        "zh": "PureLuker",
+        "en": "PureLuker"
+      },
+      "bulkRestore": true,
+      "itemRestore": true,
+      "granularity": "file",
+      "backupSelection": "selective",
+      "accountWindow": true,
+      "storagePage": true,
+      "serverTransfer": false,
+      "userFiles": [
+        "*"
+      ],
+      "storageEngines": [
+        "jsonl"
+      ],
+      "nativeExportTrigger": true,
+      "nativeBusyProbe": true,
+      "excludedCategories": [],
+      "notes": {
+        "zh": "纯前端浏览器版 Luker（IndexedDB 虚拟文件系统），支持整包恢复、按类目备份与 8 MiB 分片写入；增量补丁包在前端统一与基底包合并后再写入。",
+        "en": "Pure-frontend browser Luker (IndexedDB VFS), supporting bulk restore, selective backup, and 8 MiB chunked writes; delta packs are merged with a base archive on the frontend first."
+      }
+    },
+    {
       "id": "tt",
       "platform": "tt",
       "label": {

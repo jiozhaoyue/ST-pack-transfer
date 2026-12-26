@@ -568,6 +568,25 @@ export const KB_HOSTS = Object.freeze({
       ],
       "excludedCategories": []
     },
+    "pl": {
+      "platform": "pl",
+      "bulkRestore": true,
+      "itemRestore": true,
+      "granularity": "file",
+      "backupSelection": "selective",
+      "accountWindow": true,
+      "storagePage": true,
+      "serverTransfer": false,
+      "nativeExportTrigger": true,
+      "nativeBusyProbe": true,
+      "userFiles": [
+        "*"
+      ],
+      "storageEngines": [
+        "jsonl"
+      ],
+      "excludedCategories": []
+    },
     "tt": {
       "platform": "tt",
       "bulkRestore": false,
