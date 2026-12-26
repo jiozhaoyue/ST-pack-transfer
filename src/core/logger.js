@@ -723,6 +723,148 @@ export const GLOBAL_ERROR_CODES = Object.freeze({
   UNHANDLED_REJECTION: 'UNHANDLED_REJECTION',
 });
 
+/** 浏览器扩展/油猴注入脚本协议前缀：绝不属于本插件运行时错误。 */
+const BROWSER_EXTENSION_PROTOCOLS = [
+  'chrome-extension://',
+  'moz-extension://',
+  'safari-extension://',
+  'safari-web-extension://',
+  'edge://',
+  'extension://',
+  'userscript://',
+];
+
+/** 宿主模式下归属本插件的 DOM 容器选择器（用于判定资源加载失败是否属于本插件）。 */
+export const OWN_DOM_ROOT_SELECTOR = [
+  '#st-converter-modal-overlay',
+  '#st-pt-tutorial-overlay',
+  '#st-pack-transfer-container',
+  '#st-pack-transfer-container-2',
+  '[data-st-pack-transfer-injected]',
+].join(', ');
+
+function inferDefaultBaseUrl() {
+  try {
+    return new URL('../../', import.meta.url).href;
+  } catch {
+    return '';
+  }
+}
+
+function isBrowserExtensionUrl(text) {
+  const s = String(text || '').toLowerCase();
+  if (!s) return false;
+  return BROWSER_EXTENSION_PROTOCOLS.some((proto) => s.includes(proto));
+}
+
+function matchesOwnSource(text, baseUrl) {
+  const s = String(text || '');
+  if (!s) return false;
+  if (baseUrl && s.includes(baseUrl)) return true;
+  return /(?:^|[/\\])ST-pack-transfer(?:[/\\]|$)/i.test(s);
+}
+
+function hasOwnErrorMarker(err) {
+  if (!err || typeof err !== 'object') return false;
+  const code = String(err.errorCode || err.code || '');
+  if (!code) return false;
+  return /^(ZIP_|PACK_|PLAN_|RESTORE_|BACKUP_|LAN_|RTC_|STPT_|EXPORT_|IMPORT_|CONVERT_|STORAGE_|HOST_|UNHANDLED_)/.test(code);
+}
+
+function isCrossOriginMaskedScriptError(event, isResource) {
+  if (isResource) return false;
+  const source = String(event?.filename || '').trim();
+  const lineno = Number(event?.lineno) || 0;
+  const colno = Number(event?.colno) || 0;
+  const stack = String(event?.error?.stack || '').trim();
+  const message = String(event?.message || event?.error?.message || '').trim();
+  return !source && lineno === 0 && colno === 0 && !stack && !event?.error && /^script error\.?$/i.test(message);
+}
+
+/**
+ * 判定一条全局 `window` `error` 事件是否应该由本插件捕获。
+ *
+ * 宿主（SillyTavern / Luker 等）页面里同时驻留几十个第三方插件、宿主核心脚本与
+ * 浏览器扩展，绝不能把其他插件或跨域扩展抛出的 `Script error.` 截胡成
+ * `[ST-pack-transfer][ERROR]` 并弹出本插件异常大弹窗。
+ *
+ * @param {ErrorEvent|Event|object} event
+ * @param {object} [options]
+ * @param {boolean} [options.isPlugin=false] 是否运行在宿主插件模式
+ * @param {string} [options.baseUrl] 本插件根 URL 前缀（默认按 import.meta.url 推导）
+ * @param {string} [options.ownRootSelector] 归属本插件的 DOM 选择器
+ * @returns {boolean}
+ */
+export function shouldCaptureGlobalError(event, options = {}) {
+  const isPlugin = Boolean(options.isPlugin);
+  const baseUrl = typeof options.baseUrl === 'string' ? options.baseUrl : inferDefaultBaseUrl();
+  const ownRootSelector = typeof options.ownRootSelector === 'string'
+    ? options.ownRootSelector
+    : OWN_DOM_ROOT_SELECTOR;
+
+  const target = event?.target;
+  const isResource = Boolean(!event?.error && target && target !== (typeof window !== 'undefined' ? window : null) && (target.src || target.href));
+
+  // 1) 任何模式下都忽略跨域盲错（`Script error.` 无 source/line/col/stack/error）
+  if (isCrossOriginMaskedScriptError(event, isResource)) return false;
+
+  const source = String(event?.filename || event?.error?.fileName || '').trim();
+  const stack = String(event?.error?.stack || '').trim();
+  const resourceUrl = isResource ? String(target?.src || target?.href || '').trim() : '';
+
+  // 2) 任何模式下都忽略明确来自浏览器扩展协议（且未经过本插件）的错误
+  if (!matchesOwnSource(source, baseUrl) && !matchesOwnSource(stack, baseUrl)) {
+    if (isBrowserExtensionUrl(source) || isBrowserExtensionUrl(stack) || isBrowserExtensionUrl(resourceUrl)) {
+      return false;
+    }
+  }
+
+  // 3) 独立页 / 离线模式：其余本页同源异常全部捕获
+  if (!isPlugin) return true;
+
+  // 4) 宿主插件模式：严格要求归属本插件
+  if (isResource) {
+    if (matchesOwnSource(resourceUrl, baseUrl)) return true;
+    try {
+      if (typeof target?.closest === 'function' && target.closest(ownRootSelector)) return true;
+    } catch { /* 忽略非法选择器或非 Element 目标 */ }
+    return false;
+  }
+
+  if (matchesOwnSource(source, baseUrl)) return true;
+  if (matchesOwnSource(stack, baseUrl)) return true;
+  if (hasOwnErrorMarker(event?.error)) return true;
+  return false;
+}
+
+/**
+ * 判定一条全局 `unhandledrejection` 事件是否应该由本插件捕获。
+ *
+ * @param {PromiseRejectionEvent|object} event
+ * @param {object} [options]
+ * @param {boolean} [options.isPlugin=false] 是否运行在宿主插件模式
+ * @param {string} [options.baseUrl] 本插件根 URL 前缀
+ * @returns {boolean}
+ */
+export function shouldCaptureGlobalRejection(event, options = {}) {
+  const isPlugin = Boolean(options.isPlugin);
+  const baseUrl = typeof options.baseUrl === 'string' ? options.baseUrl : inferDefaultBaseUrl();
+  const reason = event?.reason;
+  const stack = reason && typeof reason === 'object' ? String(reason.stack || '').trim() : '';
+
+  if (!matchesOwnSource(stack, baseUrl) && isBrowserExtensionUrl(stack)) {
+    return false;
+  }
+
+  if (!isPlugin) return true;
+
+  if (matchesOwnSource(stack, baseUrl)) return true;
+  if (hasOwnErrorMarker(reason)) return true;
+  const msg = reason && typeof reason === 'object' ? String(reason.message || '') : String(reason || '');
+  if (/ST-pack-transfer/i.test(msg)) return true;
+  return false;
+}
+
 /** 已安装的全局处理器（重复调用必须幂等；卸载时精确恢复，不误删别人的监听）。 */
 let installedGlobalCapture = null;
 
@@ -754,9 +896,15 @@ export function installGlobalErrorCapture(options = {}) {
 
   const baseStage = typeof options.stage === 'string' ? options.stage : 'global';
   const baseCid = typeof options.correlationId === 'string' ? options.correlationId : '';
+  const filterOpts = {
+    isPlugin: Boolean(options.isPlugin),
+    baseUrl: typeof options.baseUrl === 'string' ? options.baseUrl : inferDefaultBaseUrl(),
+    ownRootSelector: typeof options.ownRootSelector === 'string' ? options.ownRootSelector : OWN_DOM_ROOT_SELECTOR,
+  };
 
   /** `window.onerror` 的五参数形态：message / source / lineno / colno / error。 */
   const onError = (event) => {
+    if (!shouldCaptureGlobalError(event, filterOpts)) return;
     const err = event?.error || null;
     const message = event?.message || err?.message || 'Uncaught error';
     const source = event?.filename || err?.fileName || '';
@@ -780,6 +928,7 @@ export function installGlobalErrorCapture(options = {}) {
 
   /** `unhandledrejection`：reason 可能不是 Error（字符串 / 任意值），形态必须兼容。 */
   const onRejection = (event) => {
+    if (!shouldCaptureGlobalRejection(event, filterOpts)) return;
     const reason = event?.reason;
     const isErrorLike = reason && typeof reason === 'object';
     const message = (isErrorLike ? (reason.message || reason.name) : String(reason)) || 'Unhandled rejection';

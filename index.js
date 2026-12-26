@@ -6,7 +6,7 @@
  */
 
 import { runConversionTask, runPlanTask } from './src/core/worker-client.js';
-import { logger } from './src/core/logger.js';
+import { logger, shouldCaptureGlobalError, shouldCaptureGlobalRejection } from './src/core/logger.js';
 import { zipIo, readZipEntryManifest } from './src/core/zip-io.js';
 import { inspectPackage } from './src/core/inspect.js';
 import { splitArchiveEntries } from './src/core/splitter.js';
@@ -262,9 +262,21 @@ function newCorrelationId(prefix = 'evt') {
  *
  * @returns {boolean} 是否本次真正安装
  */
-function installGlobalErrorCapture() {
+function resolveOwnScriptBaseUrl() {
+  try {
+    return new URL('./', import.meta.url).href;
+  } catch {
+    return '';
+  }
+}
+
+function installGlobalErrorCapture(options = {}) {
   if (uninstallGlobalErrorCapture) return false;
   if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return false;
+  const filterOpts = {
+    isPlugin: typeof options.isPlugin === 'boolean' ? options.isPlugin : Boolean(detectHost()?.isPlugin),
+    baseUrl: typeof options.baseUrl === 'string' ? options.baseUrl : resolveOwnScriptBaseUrl(),
+  };
 
   /** 同一异常可能被 error 与 unhandledrejection 同时投递，按指纹去重。 */
   const seen = new Set();
@@ -282,6 +294,8 @@ function installGlobalErrorCapture() {
 
   const onError = (event) => {
     try {
+      // 宿主模式只捕获归属本插件的异常，屏蔽第三方插件、浏览器扩展与跨域盲错 `Script error.`。
+      if (!shouldCaptureGlobalError(event, filterOpts)) return;
       // 资源加载失败（<img src> 等）没有 event.error，只有 target/srcElement；
       // 它不是脚本异常，但仍属「用户看到的坏状态」，同样必须可查。
       const target = event?.target;
@@ -324,6 +338,7 @@ function installGlobalErrorCapture() {
 
   const onRejection = (event) => {
     try {
+      if (!shouldCaptureGlobalRejection(event, filterOpts)) return;
       const reason = event?.reason;
       const message = String(reason?.message || reason || 'unhandled promise rejection');
       const stack = String(reason?.stack || '');
@@ -4977,9 +4992,10 @@ async function readBrowserQuota() {
 
 function bootstrap() {
   mountDebugProbe();
-  /* 全边界捕获必须在任何业务代码之前装好：main() 内的初始化异常也要能进日志面板。 */
-  installGlobalErrorCapture();
   const host = detectHost();
+  /* 全边界捕获必须在任何业务代码之前装好：main() 内的初始化异常也要能进日志面板。
+     宿主插件模式下仅捕获归属本插件的错误，严禁把第三方扩展的 Script error. 截胡弹窗。 */
+  installGlobalErrorCapture({ isPlugin: Boolean(host?.isPlugin) });
   if (host.isPlugin) {
 
     mountExtensionRowButton(() => {
