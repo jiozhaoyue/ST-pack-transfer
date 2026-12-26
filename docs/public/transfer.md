@@ -35,7 +35,7 @@ alt_lang: en
 - **私密快速**：传输数据直接在两台设备之间对传，不经过任何外部服务器，速度快且完全私密；浏览器环境无法主动扫描附近的设备，连接信息通过扫码或复制粘贴一次交换；
 - **断点续传支持**：支持大体积数据包分块传输，遇到网络波动时可自动续传；
 - **直连前提**：点对点直连依赖浏览器 WebRTC，只在**安全上下文**（`https` 或本机回环地址访问）可用；用 `http://<局域网IP>` 打开酒馆时浏览器会拒绝直连，插件会如实提示「当前地址不是安全上下文」。四种解决办法见下节。
-- **仅同一二层网段可用（不依赖外部 STUN）**：本插件不接入任何公网 STUN / TURN 服务，两台设备必须在**同一路由器或同一 Wi-Fi** 下才能直连。连接失败时插件会提示检查两件事：两端是否同一网络，以及路由器是否开启了 **AP 隔离（AP isolation）**——该功能会让同 Wi-Fi 设备互相不可见；此时改用云端传输或 U 盘搬运；
+- **跨公网 + 局域网直连（默认公共 STUN / 可选自定义 TURN & 6 位房间码）**：默认启用公共 STUN（`stun.cloudflare.com:3478`、`stun.l.google.com:19302`，免账号、仅做 NAT 打洞、不触碰任何数据包），同局域网仍优先走本地候选，跨网（如公网云酒馆 ↔ 本地 Docker 酒馆）直接建立 WebRTC 点对点通道。面板内的「跨网直连配置」支持：① 关闭公共 STUN 退回纯离线局域网；② 填入自定义 TURN 服务器应对极端双对称 NAT；③ 填入自建 Cloudflare Worker 信令地址（模板见 `tooling/signaling-worker/`），生成互联码时自动换取 **6 位短房间码**，对端输入 6 位码即可自动完成握手；
 - **完整性校验边界**：传输摘要采用 SHA-256 整块核对，但单个文件超过 **512 MB** 时浏览器无法整块计算摘要，会自动降级为字节核对并在界面如实标注「未核对摘要」。
 
 ## 扫码机制与实时摄像头可用性
@@ -135,7 +135,7 @@ alt_lang: en
 | 局域网 HTTPS（受信证书） | `https://<内网域名或主机>:<端口>` | ✅ | ✅ | 完整支持（两端需同一二层网段或同一虚拟局域网可达） |
 | 局域网 HTTPS（自签证书 / 证书名称不匹配） | `https://<局域网IP>:<端口>` | 浏览器先停证书警告页；点「高级 → 继续前往」后为 ✅ | ✅（继续访问后） | 完整支持；未继续访问时停在错误页，插件不会加载；建议用带正确 SAN 的证书或受信内网 CA |
 | 局域网 HTTP | `http://<局域网IP>:<端口>` | ❌ | ❌（接口被浏览器隐藏） | 浏览器硬限制，前端无法绕过。改用 HTTPS 反向代理 / 受信证书；或在 Chromium 系浏览器打开 `chrome://flags/#unsafely-treat-insecure-origin-as-secure`（Edge 同项在 `edge://flags`）填入来源并重启；仅本机可 SSH 端口转发到回环；否则走云端或相册扫码兜底 |
-| 远程隧道（Cloudflare Tunnel / frp / ngrok 等提供 HTTPS） | `https://<隧道域名>` | ✅ | 数据面取决于两端网络 | 隧道只解决「页面 HTTPS 受信」与远程访问，**不中继传输数据**，信令仍是手工扫码 / 粘贴。本插件不接公网 STUN / TURN：两端在同一局域网或同一虚拟局域网内可达时直连可用；跨公网 / 不同 NAT 通常连不上，需自建 TURN 中继（尚未接线）或改用云端 / U 盘搬运 |
+| 远程隧道 / 公网云酒馆（Cloudflare Tunnel / frp / VPS HTTPS） | `https://<公网域名>` | ✅ | ✅（默认公共 STUN 打洞） | 隧道/公网域名提供 HTTPS 安全上下文；数据面通过浏览器 WebRTC 点对点直传，**不经过公网存数据**。默认公共 STUN 覆盖绝大多数 NAT，仅极端双对称 NAT 需在「跨网直连配置」中补充自定义 TURN；配置自建信令 Worker 后可用 6 位房间码免粘贴完成握手 |
 | 虚拟局域网（Tailscale、ZeroTier、WireGuard、OpenVPN 等） | HTTPS 覆盖网域名 | 配好 HTTPS 后 ✅ | 通常 ✅ | Tailscale 可直接用 MagicDNS 域名配合 HTTPS 证书 / `tailscale serve`；ZeroTier / WireGuard 需自备受信 TLS（`http://<覆盖网IP>` 仍不是安全上下文）。无相机 / 麦克风授权时浏览器可能只发 mDNS `.local` 候选，跨网段无法解析，请先授权扫码取景权限；同时放行覆盖网 UDP/ICMP，并确认两端路由互通 |
 | 移动端 APK / 原生 WebView 壳 | 壳内加载 HTTPS 页面 | ✅（HTTPS） | 依内核 | 用控制台两步判定确认；内核缺失 WebRTC 时换外部 Chrome / Edge / Firefox 打开同一 HTTPS 地址，或走相册扫码 / 云端 |
 | 桌面 Tauri 壳（Linux / WebKitGTK） | 内置窗口打开 HTTPS 页面 | ✅ | ❌ | WebKitGTK 未向网页暴露 `RTCPeerConnection`；请改用 Chrome / Edge / Firefox 打开同一 HTTPS 地址 |

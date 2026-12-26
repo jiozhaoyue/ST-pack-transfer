@@ -199,7 +199,7 @@
   "kb.transfer.cloud.title": "云端仓库",
   "kb.transfer.lan.point.code": "生成取件码给对方扫描，或扫码后回传应答码。",
   "kb.transfer.lan.point.noServer": "取件码限时有效，内容不经任何第三方服务器。",
-  "kb.transfer.lan.point.open": "两端需在同一网络且页面都保持打开。",
+  "kb.transfer.lan.point.open": "默认启用公共 STUN 支持跨公网与局域网直连（可配自定义 TURN 与自建 Worker 6 位房间码），传输期间两端页面需保持打开。",
   "kb.transfer.lan.point.resume": "固定分片传输，支持断点续传与暂停取消。",
   "kb.transfer.lan.summary": "取件码点对点直传，不经第三方服务器。",
   "kb.transfer.lan.title": "局域网互传",

@@ -6386,7 +6386,9 @@ function renderLan(){
     if (codeLabel) {
       codeLabel.textContent = P.codeKind === 'answer'
         ? t('lan.peer.answerCodeLabel')
-        : t('lan.peer.myCodeLabel');
+        : P.codeKind === 'room'
+          ? t('lan.peer.roomCodeLabel')
+          : t('lan.peer.myCodeLabel');
     }
     const copyBtn = document.getElementById('lan-peer-btn-copy');
     if (copyBtn) copyBtn.hidden = !hasCode;
@@ -9144,6 +9146,41 @@ function bind(){
   document.getElementById('lan-peer-btn-scan')?.addEventListener('click', () => startLanScan('peer'));
   document.getElementById('lan-peer-btn-disconnect')?.addEventListener('click', () => actions.lan?.peerDisconnect?.());
   document.getElementById('lan-peer-btn-send')?.addEventListener('click', () => { void actions.lan?.peerSend?.(); });
+
+  // ── 跨网 ICE / STUN / TURN / 信令配置 ──
+  const hydrateLanNetConfig = () => {
+    const cfg = actions.lan?.getNetworkConfig?.() || { enablePublicStun: true, signalingUrl: '', customIceServers: [] };
+    const stunEl = document.getElementById('lan-net-public-stun');
+    const sigEl = document.getElementById('lan-net-signaling-url');
+    const turnUrlEl = document.getElementById('lan-net-turn-url');
+    const turnUserEl = document.getElementById('lan-net-turn-user');
+    const turnPassEl = document.getElementById('lan-net-turn-pass');
+    if (stunEl) stunEl.checked = cfg.enablePublicStun !== false;
+    if (sigEl) sigEl.value = cfg.signalingUrl || '';
+    const firstTurn = Array.isArray(cfg.customIceServers) ? cfg.customIceServers[0] : null;
+    if (turnUrlEl) turnUrlEl.value = typeof firstTurn?.urls === 'string' ? firstTurn.urls : '';
+    if (turnUserEl) turnUserEl.value = firstTurn?.username || '';
+    if (turnPassEl) turnPassEl.value = firstTurn?.credential || '';
+  };
+  hydrateLanNetConfig();
+  document.getElementById('lan-net-save')?.addEventListener('click', () => {
+    const enablePublicStun = Boolean(document.getElementById('lan-net-public-stun')?.checked);
+    const signalingUrl = String(document.getElementById('lan-net-signaling-url')?.value || '').trim();
+    const turnUrl = String(document.getElementById('lan-net-turn-url')?.value || '').trim();
+    const username = String(document.getElementById('lan-net-turn-user')?.value || '').trim();
+    const credential = String(document.getElementById('lan-net-turn-pass')?.value || '').trim();
+    const customIceServers = turnUrl
+      ? [{ urls: turnUrl, ...(username ? { username } : {}), ...(credential ? { credential } : {}) }]
+      : [];
+    actions.lan?.saveNetworkConfig?.({ enablePublicStun, signalingUrl, customIceServers });
+    hydrateLanNetConfig();
+    toast(t('lan.net.saved'));
+  });
+  document.getElementById('lan-net-reset')?.addEventListener('click', () => {
+    actions.lan?.saveNetworkConfig?.({ enablePublicStun: true, signalingUrl: '', customIceServers: [] });
+    hydrateLanNetConfig();
+    toast(t('lan.net.resetDone'));
+  });
 
   // ── 局域网传统模式（降级） ──
   document.getElementById('lan-btn-generate')?.addEventListener('click',()=>actions.lan?.generate?.());

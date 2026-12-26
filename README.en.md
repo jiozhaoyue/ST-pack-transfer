@@ -27,7 +27,7 @@ All screenshots come from the tutorial demo mode and contain no real data.
 - **Git policy**: per extension, keep full history or manifest only; chart volume accounts for stripped content
 - **Luker engine conversion**: filesystem, PostgreSQL, MySQL and SQLite
 - **One-click auto backup**: manual trigger; automatically pulls from the host, converts and uploads to the cloud, then prunes old snapshots to the retention you set
-- **LAN transfer**: peer connections (pairing code / QR scan, persistent connection, bidirectional task queues) with a single-shot fallback mode; **same L2 subnet only (no external STUN)** — both devices must share one router / Wi-Fi, and a router with AP isolation enabled hides them from each other
+- **Cross-network / LAN P2P transfer**: peer connections (pairing code / QR scan, persistent connection, bidirectional task queues) with a single-shot fallback mode; **public STUN is enabled by default** (Cloudflare / Google, account-free NAT traversal only, zero data relay) for direct cross-network P2P transfers, with in-panel controls to switch back to offline LAN-only mode, configure custom TURN servers, or wire a self-hosted Cloudflare Worker (`tooling/signaling-worker/`) for **6-digit room-code** handshakes
 - **Cloud channel**: S3 / WebDAV upload, listing and snapshot restore; credentials persist, nothing lost on reload
 - **Tutorial demo mode**: standalone placeholder data, zero real writes; "Skip" exits the demo and restores real data
 - **Storage inspector**: usage by category, drill down level by level

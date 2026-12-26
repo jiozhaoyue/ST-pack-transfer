@@ -67,3 +67,54 @@ describe('ST-pack-transfer cross-network WebRTC STUN & signaling', () => {
     expect(updated.answerCode).toBe('SZC1.n.answer');
   });
 });
+
+import fs from 'node:fs';
+import path from 'node:path';
+
+describe('cross-network UI wiring and docs sync', () => {
+  it('exposes STUN/TURN/signaling controls in workbench-template and wires them in panel/view', () => {
+    const root = path.resolve(import.meta.dirname, '..');
+    const tpl = fs.readFileSync(path.join(root, 'src/ui/workbench-template.js'), 'utf8');
+    const panel = fs.readFileSync(path.join(root, 'src/ui/lan-transfer-panel.js'), 'utf8');
+    const view = fs.readFileSync(path.join(root, 'src/ui/workbench-view.js'), 'utf8');
+
+    for (const id of [
+      'lan-net-details',
+      'lan-net-public-stun',
+      'lan-net-signaling-url',
+      'lan-net-turn-url',
+      'lan-net-turn-user',
+      'lan-net-turn-pass',
+      'lan-net-save',
+      'lan-net-reset',
+    ]) {
+      expect(tpl).toContain(`id="${id}"`);
+    }
+    expect(panel).toContain('createSignalingRoom');
+    expect(panel).toContain('fetchSignalingRoom');
+    expect(panel).toContain('submitSignalingAnswer');
+    expect(panel).toContain('saveRtcNetworkConfig');
+    expect(view).toContain('lan-net-save');
+    expect(view).toContain('lan.peer.roomCodeLabel');
+  });
+
+  it('persists custom TURN server and signalingUrl via saveRtcNetworkConfig', () => {
+    const store = new Map();
+    const memStorage = {
+      getItem: (k) => store.get(k) ?? null,
+      setItem: (k, v) => store.set(k, String(v)),
+    };
+    const saved = saveRtcNetworkConfig({
+      enablePublicStun: false,
+      signalingUrl: 'https://sig.example.workers.dev/',
+      customIceServers: [{ urls: 'turn:turn.example.com:3478', username: 'u', credential: 'p' }],
+    }, memStorage);
+    expect(saved.signalingUrl).toBe('https://sig.example.workers.dev');
+    const loaded = readRtcNetworkConfig(memStorage);
+    expect(loaded.enablePublicStun).toBe(false);
+    expect(loaded.signalingUrl).toBe('https://sig.example.workers.dev');
+    expect(resolveRtcIceServers(loaded).iceServers).toEqual([
+      { urls: 'turn:turn.example.com:3478', username: 'u', credential: 'p' },
+    ]);
+  });
+});

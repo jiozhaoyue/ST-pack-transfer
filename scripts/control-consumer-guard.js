@@ -136,6 +136,13 @@ export const CONTROL_CONSUMERS = Object.freeze({
   'lan-peer-btn-copy': 'src/ui/workbench-view.js — 点击复制对等互联码',
   'lan-peer-btn-disconnect': 'src/ui/workbench-view.js — 点击断开对等长连接',
   'lan-peer-btn-send': 'src/ui/workbench-view.js — 点击将勾选数据包加入对等队列发送',
+  'lan-net-public-stun': 'src/ui/workbench-view.js — 读写 actions.lan.saveNetworkConfig({ enablePublicStun }) 控制默认公共 STUN',
+  'lan-net-signaling-url': 'src/ui/workbench-view.js — 读写 actions.lan.saveNetworkConfig({ signalingUrl }) 配置自建 6 位房间码信令 Worker',
+  'lan-net-turn-url': 'src/ui/workbench-view.js — 读写 actions.lan.saveNetworkConfig({ customIceServers }) 配置自定义 TURN 地址',
+  'lan-net-turn-user': 'src/ui/workbench-view.js — 读写 actions.lan.saveNetworkConfig({ customIceServers }) 配置自定义 TURN 用户名',
+  'lan-net-turn-pass': 'src/ui/workbench-view.js — 读写 actions.lan.saveNetworkConfig({ customIceServers }) 配置自定义 TURN 密码',
+  'lan-net-save': 'src/ui/workbench-view.js — 点击持久化跨网 STUN/TURN/信令配置',
+  'lan-net-reset': 'src/ui/workbench-view.js — 点击恢复默认公共 STUN 网络配置',
 });
 
 /** 从模板源码提取全部交互控件 */

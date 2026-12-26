@@ -199,7 +199,7 @@
   "kb.transfer.cloud.title": "Cloud repository",
   "kb.transfer.lan.point.code": "Generate a code for the peer, or scan theirs and reply with the answer code.",
   "kb.transfer.lan.point.noServer": "Codes expire; content never passes a third-party server.",
-  "kb.transfer.lan.point.open": "Both sides must share a network and keep the page open.",
+  "kb.transfer.lan.point.open": "Public STUN is enabled by default for cross-network and LAN P2P (with optional custom TURN and self-hosted 6-digit room signaling); keep both pages open during transfer.",
   "kb.transfer.lan.point.resume": "Fixed-size chunks support resume, pause and cancel.",
   "kb.transfer.lan.summary": "Pairing codes transfer peer to peer without a third-party server.",
   "kb.transfer.lan.title": "LAN transfer",

@@ -22,7 +22,11 @@ import {
   decodePickupCode,
   encodePickupCode,
   readRtcNetworkConfig,
+  saveRtcNetworkConfig,
   resolveRtcIceServers,
+  createSignalingRoom,
+  fetchSignalingRoom,
+  submitSignalingAnswer,
   fileIdentity,
   formatBytes,
   formatRate,
@@ -1841,6 +1845,15 @@ export function mountLanTransferPanel({ view, getSendTargets = null, onReceive =
     toast(msg);
   }
 
+  const ROOM_CODE_RE = /^[A-Z0-9]{4,12}$/i;
+  let roomPollTimer = null;
+  function clearRoomPoll() {
+    if (roomPollTimer) {
+      clearInterval(roomPollTimer);
+      roomPollTimer = null;
+    }
+  }
+
   async function peerGenerate() {
     try {
       /* 2026-11-19：与 generate/applyAnswer/retry/acceptOffer 对齐，补能力门禁——
@@ -1866,6 +1879,35 @@ export function mountLanTransferPanel({ view, getSendTargets = null, onReceive =
         role: 'peer_offer',
         sdp: local.localDescription.sdp,
       }));
+      const netCfg = readRtcNetworkConfig();
+      if (netCfg.signalingUrl) {
+        try {
+          const { roomCode } = await createSignalingRoom(netCfg.signalingUrl, code);
+          setPeer({ code: roomCode, codeKind: 'room', tip: t('lan.peer.roomWaitingTip', { code: roomCode }) });
+          log('INFO', t('lan.log.codeGenerated'));
+          const startedAt = Date.now();
+          clearRoomPoll();
+          roomPollTimer = setInterval(async () => {
+            if (peerPc !== local || Date.now() - startedAt > 600000) {
+              clearRoomPoll();
+              return;
+            }
+            try {
+              const room = await fetchSignalingRoom(netCfg.signalingUrl, roomCode);
+              if (room?.answerCode && peerPc === local) {
+                clearRoomPoll();
+                const ansPayload = await decodePickupCode(room.answerCode);
+                await local.setRemoteDescription({ type: 'answer', sdp: ansPayload.sdp });
+                setPeer({ tip: t('lan.peer.connectingTip') });
+                log('INFO', t('lan.log.connectingPeer'));
+              }
+            } catch { /* retry on next poll */ }
+          }, 2000);
+          return;
+        } catch (sigErr) {
+          log('WARN', String(sigErr?.message || sigErr));
+        }
+      }
       setPeer({ code, codeKind: 'offer', tip: iceDone ? t('lan.peer.codeGeneratedTip') : t('lan.peer.codeGeneratedNoIce') });
       log('INFO', t('lan.log.codeGenerated'));
       if (!iceDone) log('WARN', t('lan.err.iceIncomplete'));
@@ -1885,7 +1927,17 @@ export function mountLanTransferPanel({ view, getSendTargets = null, onReceive =
     }
     try {
       if (!directOrExplain()) return;
-      const payload = await decodePickupCode(text);
+      let joinedRoomCode = '';
+      let effectiveText = text;
+      const netCfg = readRtcNetworkConfig();
+      if (ROOM_CODE_RE.test(text)) {
+        if (!netCfg.signalingUrl) throw new Error(t('lan.err.noSignalingUrl'));
+        joinedRoomCode = text.toUpperCase();
+        const room = await fetchSignalingRoom(netCfg.signalingUrl, joinedRoomCode);
+        if (!room?.offerCode) throw new Error(t('lan.err.badCode'));
+        effectiveText = room.offerCode;
+      }
+      const payload = await decodePickupCode(effectiveText);
       const isOffer = payload.role === 'peer_offer' || payload.role === 'offer';
       const isAnswer = payload.role === 'peer_answer' || payload.role === 'answer';
 
@@ -1905,9 +1957,16 @@ export function mountLanTransferPanel({ view, getSendTargets = null, onReceive =
           role: 'peer_answer',
           sdp: local.localDescription.sdp,
         }));
-        setPeer({ code: answerCode, codeKind: 'answer', tip: t('lan.peer.answerTip') });
-        log('INFO', t('lan.log.answerGenerated'));
-        toast(t('lan.toast.answerGenerated'));
+        if (joinedRoomCode && netCfg.signalingUrl) {
+          await submitSignalingAnswer(netCfg.signalingUrl, joinedRoomCode, answerCode);
+          setPeer({ code: '', codeKind: '', tip: t('lan.peer.roomJoinedTip', { code: joinedRoomCode }) });
+          log('INFO', t('lan.log.connectingPeer'));
+          toast(t('lan.peer.roomJoinedTip', { code: joinedRoomCode }));
+        } else {
+          setPeer({ code: answerCode, codeKind: 'answer', tip: t('lan.peer.answerTip') });
+          log('INFO', t('lan.log.answerGenerated'));
+          toast(t('lan.toast.answerGenerated'));
+        }
       } else if (isAnswer) {
         if (!peerPc) {
           throw new Error(t('lan.err.noPendingSession'));
@@ -2025,6 +2084,7 @@ export function mountLanTransferPanel({ view, getSendTargets = null, onReceive =
   }
 
   function peerDisconnect() {
+    clearRoomPoll();
     stopPeerPing();
     cancelPeerPump();
     try { peerDc?.close(); } catch {}
@@ -2253,5 +2313,7 @@ export function mountLanTransferPanel({ view, getSendTargets = null, onReceive =
   return {
     generate, applyAnswer, acceptOffer, retry, cancel, abandon, destroy,
     peerGenerate, peerConnect, peerDisconnect, peerSend, setMode,
+    getNetworkConfig: () => readRtcNetworkConfig(),
+    saveNetworkConfig: (patch) => saveRtcNetworkConfig(patch),
   };
 }

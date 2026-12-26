@@ -145,6 +145,29 @@ export function getWorkbenchHtml() {
               <span class="lan-mode-hint" id="lan-mode-hint" data-i18n="lan.mode.hintShort"></span>
             </div>
 
+            <!-- Cross-network WebRTC ICE (STUN / TURN) & optional 6-digit room signaling -->
+            <details class="lan-net-details" id="lan-net-details">
+              <summary class="lan-net-summary" data-i18n="lan.net.title"></summary>
+              <div class="lan-net-body">
+                <label class="lan-net-check">
+                  <input type="checkbox" id="lan-net-public-stun" checked>
+                  <span data-i18n="lan.net.publicStun"></span>
+                </label>
+                <div class="lan-net-row">
+                  <input type="url" class="text_pole" id="lan-net-signaling-url" data-i18n-placeholder="lan.net.signalingPlaceholder">
+                </div>
+                <div class="lan-net-turn-grid">
+                  <input type="text" class="text_pole" id="lan-net-turn-url" data-i18n-placeholder="lan.net.turnUrlPlaceholder">
+                  <input type="text" class="text_pole" id="lan-net-turn-user" data-i18n-placeholder="lan.net.turnUserPlaceholder">
+                  <input type="password" class="text_pole" id="lan-net-turn-pass" data-i18n-placeholder="lan.net.turnPassPlaceholder">
+                </div>
+                <div class="lan-net-actions">
+                  <button type="button" class="btn accent" id="lan-net-save" data-i18n="lan.net.save"></button>
+                  <button type="button" class="btn" id="lan-net-reset" data-i18n="lan.net.reset"></button>
+                </div>
+              </div>
+            </details>
+
             <!-- 1. Identity-free universal link panel (single adaptive input) -->
             <div class="lan-peer-container" id="lan-peer-container">
               <!-- Disconnected: separated generated-code card + receipt-only paste input -->

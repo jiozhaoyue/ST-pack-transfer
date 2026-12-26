@@ -521,8 +521,8 @@
         },
         {
           "id": "open",
-          "zh": "两端需在同一网络且页面都保持打开。",
-          "en": "Both sides must share a network and keep the page open."
+          "zh": "默认启用公共 STUN 支持跨公网与局域网直连（可配自定义 TURN 与自建 Worker 6 位房间码），传输期间两端页面需保持打开。",
+          "en": "Public STUN is enabled by default for cross-network and LAN P2P (with optional custom TURN and self-hosted 6-digit room signaling); keep both pages open during transfer."
         },
         {
           "id": "noServer",
