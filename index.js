@@ -4670,7 +4670,7 @@ async function main(root) {
     }
   } catch { /* 只读接缝挂不上不影响主路径 */ }
 
-  view.setHost(hostKey, host.isPlugin ? 'plugin' : 'web');  if (!host.isPlugin && settings.webTheme) {
+  view.setHost(hostKey, host.isPlugin ? 'plugin' : 'web', { plMode: Boolean(host.plMode) });  if (!host.isPlugin && settings.webTheme) {
     try { applyWebTheme(settings.webTheme); } catch { /* 忽略 */ }
   }
   view.applySettings?.(settings);

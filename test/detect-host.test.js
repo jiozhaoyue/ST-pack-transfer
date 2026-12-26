@@ -36,6 +36,7 @@ describe('detectHost 判定矩阵', () => {
     setGlobal('lukerContext', undefined);
     setGlobal('__TAURITAVERN__', undefined);
     setGlobal('__PURE_TAVERN__', undefined);
+    setGlobal('__PURELUKER_SHIM__', undefined);
   });
 
   afterEach(() => {
@@ -47,17 +48,29 @@ describe('detectHost 判定矩阵', () => {
     setGlobal('__PURE_TAVERN__', undefined);
   });
 
-  it('PureLuker: __PURELUKER_SHIM__ + lukerContext + SillyTavern 同时存在 → pl（优先于 luker/st）', () => {
+  it('PureLuker 叠层: __PURELUKER_SHIM__(luker) → platform=luker + plMode=true + overlay=pl', () => {
     setGlobal('__PURELUKER_SHIM__', { targetId: 'luker' });
     setGlobal('lukerContext', { chat: [] });
     setGlobal('SillyTavern', { libs: {}, getContext: () => ({}) });
     installWindow();
     const host = detectHost();
-    expect(host.platform).toBe('pl');
+    expect(host.platform).toBe('luker');
+    expect(host.plMode).toBe(true);
+    expect(host.overlay).toBe('pl');
     expect(host.isPlugin).toBe(true);
     expect(host.confidence).toBe('frontend');
     expect(hostLayoutCode('pl')).toBe('l');
-    delete g.__PURELUKER_SHIM__;
+  });
+
+  it('PureLuker 叠层: __PURELUKER_SHIM__(sillytavern) → platform=st + plMode=true + overlay=pl', () => {
+    setGlobal('__PURELUKER_SHIM__', { targetId: 'sillytavern' });
+    setGlobal('SillyTavern', { libs: {}, getContext: () => ({}) });
+    installWindow();
+    const host = detectHost();
+    expect(host.platform).toBe('st');
+    expect(host.plMode).toBe(true);
+    expect(host.overlay).toBe('pl');
+    expect(host.isPlugin).toBe(true);
   });
 
   it('Luker: 仅 lukerContext 存在 → luker', () => {
@@ -368,9 +381,11 @@ describe('hostHasStorageEngines 宿主多存储后端能力旗标', () => {
   });
 });
 
-describe('verifyHostPlatform PureLuker 保护', () => {
-  it('frontendPlatform=pl 且 /version 返回 Luker 或 1.x ST 兼容体时保持 pl，绝不降级为 st/luker', async () => {
+describe('verifyHostPlatform PureLuker 叠层', () => {
+  it('__PURELUKER_SHIM__ 存在时保留 plMode 叠层标记，底层按 targetId 归一为 luker', async () => {
     const origFetch = globalThis.fetch;
+    const prevShim = globalThis.__PURELUKER_SHIM__;
+    globalThis.__PURELUKER_SHIM__ = { targetId: 'luker' };
     try {
       for (const payload of [
         { version: '1.18.0' },
@@ -379,11 +394,15 @@ describe('verifyHostPlatform PureLuker 保护', () => {
       ]) {
         globalThis.fetch = async () => ({ ok: true, json: async () => payload });
         const res = await verifyHostPlatform('pl');
-        expect(res.platform).toBe('pl');
+        expect(res.platform).toBe('luker');
+        expect(res.plMode).toBe(true);
+        expect(res.overlay).toBe('pl');
         expect(res.verified).toBe(true);
       }
     } finally {
       globalThis.fetch = origFetch;
+      if (prevShim === undefined) delete globalThis.__PURELUKER_SHIM__;
+      else globalThis.__PURELUKER_SHIM__ = prevShim;
     }
   });
 });

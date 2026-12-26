@@ -159,6 +159,7 @@
   #app.app-container .upstream-badge svg{color:var(--muted);flex:0 0 auto}
   #app.app-container .upstream-badge:hover svg{color:var(--accent)}
   #app.app-container .badge b.is-admin{color:var(--accent);margin-left:4px;font-weight:700}
+#app.app-container .badge b.is-pl{display:inline-flex;align-items:center;padding:0 5px;margin-left:5px;border-radius:4px;font-size:10px;line-height:15px;font-weight:700;letter-spacing:.04em;color:#fff;background:var(--accent,#6366f1);vertical-align:middle}
   /* 教程演示模式横幅：始终在页头下方，明示占位数据与退出入口。
      教程蒙层 z-index:95 覆盖全屏，横幅必须在其之上，否则「退出教程」点不到。 */
   #app.app-container .tutorial-banner{position:relative;z-index:96;flex:0 0 auto;display:flex;align-items:center;gap:10px;padding:6px 12px;

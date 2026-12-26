@@ -464,16 +464,49 @@ function registryHit(entry) {
  *
  * @returns {{ platform: 'st'|'luker'|'tt'|'pt'|'standalone', isPlugin: boolean, confidence: 'frontend'|'none' }}
  */
+/** PureLuker 叠层探测：不替换底层宿主码，只作为 pl 模式徽标叠加在 luker 或 st 上。 */
+export function detectPlOverlay() {
+  try {
+    return typeof globalThis.__PURELUKER_SHIM__ !== 'undefined';
+  } catch {
+    return false;
+  }
+}
+
+/** PureLuker 叠层对应的底层宿主码（sillytavern → st，其余默认 luker）。 */
+export function resolvePlBasePlatform() {
+  try {
+    const raw = String(
+      globalThis.__PURELUKER_SHIM__?.targetId
+      ?? globalThis.__PURELUKER_TARGET_ID__
+      ?? 'luker'
+    ).trim().toLowerCase();
+    return (raw === 'sillytavern' || raw === 'st') ? 'st' : 'luker';
+  } catch {
+    return 'luker';
+  }
+}
+
 export function detectHost() {
   if (typeof window === 'undefined') {
-    return { platform: 'standalone', isPlugin: false, confidence: 'none' };
+    return { platform: 'standalone', isPlugin: false, confidence: 'none', plMode: false, overlay: '' };
+  }
+  if (detectPlOverlay()) {
+    return {
+      platform: resolvePlBasePlatform(),
+      isPlugin: true,
+      confidence: 'frontend',
+      plMode: true,
+      overlay: 'pl',
+    };
   }
   for (const entry of HOST_REGISTRY) {
+    if (entry.code === 'pl') continue;
     if (registryHit(entry)) {
-      return { platform: entry.code, isPlugin: true, confidence: 'frontend' };
+      return { platform: entry.code, isPlugin: true, confidence: 'frontend', plMode: false, overlay: '' };
     }
   }
-  return { platform: 'standalone', isPlugin: false, confidence: 'none' };
+  return { platform: 'standalone', isPlugin: false, confidence: 'none', plMode: false, overlay: '' };
 }
 
 /** 宿主原生弹窗标题——插件自身的功能名，非说明性文案（R4）。确认与信息提示共用同一标题 */
@@ -1277,7 +1310,14 @@ export async function verifyHostPlatform(frontendPlatform) {
   } else {
     logger.info(`宿主类型服务端校验一致: ${endpointPlatform} (版本: ${version ?? '未知'})`);
   }
-  return { platform: endpointPlatform, verified: true, version: version || undefined };
+  const plMode = detectPlOverlay();
+  return {
+    platform: endpointPlatform === 'pl' ? resolvePlBasePlatform() : endpointPlatform,
+    verified: true,
+    version: version || undefined,
+    plMode,
+    overlay: plMode ? 'pl' : '',
+  };
 }
 
 /**

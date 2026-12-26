@@ -1213,6 +1213,7 @@ function renderHeader(){
   const h=HOSTS[state.host];
   const isWeb=state.mode==='web';
   document.getElementById('app').dataset.host=state.host;
+  document.getElementById('app').dataset.plMode=state.plMode?'1':'0';
   try { document.documentElement.dataset.host = state.host; } catch {}
   try { if (typeof globalThis !== 'undefined') globalThis.__STPT_HOST__ = state.host; } catch {}
   const icon=document.getElementById('host-badge-icon');
@@ -1227,12 +1228,15 @@ function renderHeader(){
   const badge=document.getElementById('host-badge');
   /* 四个宿主都有登录态，不存在匿名用户：拿不到用户名只可能是还没读到，
      显示「正在读取」占位并继续重试，绝不退化成匿名态文案。 */
+  const plTag = state.plMode ? ' <b class="is-pl" title="PureLuker (PL)">PL</b>' : '';
   const userText = state.extHostUser
-    ? (escapeHtml(state.extHostUser) + (state.extHostAdmin ? ' <b class="is-admin">'+t('extmgr.adminBadge')+'</b>' : ''))
-    : (isWeb ? t('header.web') : t('header.userLoading'));
-  badge.title = state.extHostUser
+    ? (escapeHtml(state.extHostUser) + (state.extHostAdmin ? ' <b class="is-admin">'+t('extmgr.adminBadge')+'</b>' : '') + plTag)
+    : ((isWeb ? t('header.web') : t('header.userLoading')) + plTag);
+  badge.dataset.plMode = state.plMode ? '1' : '0';
+  badge.title = (state.extHostUser
     ? `${state.extHostUser} (${state.extHostAdmin ? t('extmgr.adminBadge') : t('extmgr.userBadgeTitle')})`
-    : (isWeb ? t('header.webTitle') : t('header.userLoadingTitle', { host: h.full }));
+    : (isWeb ? t('header.webTitle') : t('header.userLoadingTitle', { host: h.full })))
+    + (state.plMode ? ' · PL' : '');
   const badgeTxt = document.getElementById('host-badge-text');
   if(badgeTxt) badgeTxt.innerHTML = userText;
   const versionEl = document.getElementById('app-version');
@@ -10565,9 +10569,10 @@ void refreshHostIdentity();
       refreshAutoTarget();
       renderAll();
     },
-    setHost(hostKey, mode) {
+    setHost(hostKey, mode, opts = {}) {
       state.host = hostKey;
       state.mode = mode;
+      state.plMode = Boolean(opts?.plMode);
       /* 形态切换时的初始页签落点归一化（非隐藏控件）：Web 默认落到可用页签；
          宿主页签本身仍渲染 + disabled + 提示，见 renderExtensionView。 */
       if (mode === 'web' && state.extTab === 'host') state.extTab = 'package';
