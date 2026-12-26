@@ -3544,7 +3544,7 @@ function renderActions(){
     const blockedCount = eligibilityHtml && eligibilityHtml.includes('is-blocked');
     const finalRestoreBtn = blockedCount
       ? '<button class="btn accent" id="btn-upload" disabled title="'+escapeHtml(t('restore.incompatible.needConvert'))+'" aria-label="'+escapeHtml(t('restore.incompatible.needConvert'))+'">'+svg('cloud','ico')+t('action.restore')+'</button>'
-        +'<button class="btn" id="btn-goto-import">'+t('restore.gotoImport')+'</button>'
+        +(hasSel?'':'<button class="btn" id="btn-goto-import">'+t('restore.gotoImport')+'</button>')
       : restoreBtn;
     row.innerHTML=taskBtns+selectedLabel+eligibilityHtml
       +(hasSel?'<button class="btn" id="btn-download">'+svg('file','ico')+t('action.download')+'</button>':'')
