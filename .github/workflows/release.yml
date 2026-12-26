@@ -113,19 +113,14 @@ jobs:
         run: |
           set -euo pipefail
           asset="dist-offline/ST-pack-transfer-offline.html"
-
-          if [ "$IS_PRE" = "true" ]; then
-            git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git tag -f "$TAG" "$TARGET_SHA"
-            git push -f origin "refs/tags/$TAG"
-          fi
+          notes="Rolling dev pre-release built from commit ${TARGET_SHA}."
 
           if gh release view "$TAG" >/dev/null 2>&1; then
             echo "Release $TAG 已存在，覆盖 asset 并同步目标提交"
             gh release upload "$TAG" "$asset" --clobber
             if [ "$IS_PRE" = "true" ]; then
-              gh release edit "$TAG" --prerelease --target "$TARGET_SHA" --notes "Rolling dev pre-release built from commit `${TARGET_SHA}`."
+              gh release edit "$TAG" --prerelease --target "$TARGET_SHA" --notes "$notes"
+              gh api --method PATCH "repos/${GITHUB_REPOSITORY}/git/refs/tags/${TAG}" -f sha="${TARGET_SHA}" -F force=true || true
             else
               gh release edit "$TAG" --latest
             fi
@@ -133,7 +128,7 @@ jobs:
             gh release create "$TAG" "$asset" \
               --target "$TARGET_SHA" \
               --title "$TAG" \
-              --notes "Rolling dev pre-release built from commit `${TARGET_SHA}`." \
+              --notes "$notes" \
               --prerelease
           else
             gh release create "$TAG" "$asset" \
@@ -148,8 +143,8 @@ jobs:
             echo "## Release ${{ steps.meta.outputs.tag }}"
             echo ""
             echo "- 通道：${{ steps.meta.outputs.is_pre == 'true' && 'pre-release' || 'latest' }}"
-            echo "- 提交：`${{ steps.meta.outputs.sha }}`"
-            echo "- 产物：`ST-pack-transfer-offline.html`"
+            echo "- 提交：${{ steps.meta.outputs.sha }}"
+            echo "- 产物：ST-pack-transfer-offline.html"
           } >> "$GITHUB_STEP_SUMMARY"
 
   report-back:
