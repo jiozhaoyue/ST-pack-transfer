@@ -521,15 +521,18 @@
         },
         {
           "id": "open",
-          "zh": "默认启用公共 STUN 支持跨公网与局域网直连（可配自定义 TURN 与自建 Worker 6 位房间码），传输期间两端页面需保持打开。",
-          "en": "Public STUN is enabled by default for cross-network and LAN P2P (with optional custom TURN and self-hosted 6-digit room signaling); keep both pages open during transfer."
+          "zh": "面板折叠栏外直接展示当前生效的 STUN 地址，展开可自由增删改、一键清空退回纯离线局域网（零隐式硬编码回退），也可配置自定义 TURN 与自建 Worker 6 位房间码；传输期间两端页面需保持打开。",
+          "en": "Active STUN servers are visibly displayed on the collapsed bar and fully editable (add/edit/clear for pure offline LAN with zero hidden fallback), alongside optional custom TURN and self-hosted 6-digit room signaling; keep both pages open during transfer."
         },
         {
           "id": "noServer",
           "zh": "取件码限时有效，内容不经任何第三方服务器。",
           "en": "Codes expire; content never passes a third-party server."
         }
-      ]
+      ],
+      "uiAnchor": "#lan-net-details",
+      "tutorialGoalId": "transfer",
+      "tutorialStepSel": "#lan-net-details"
     },
     {
       "id": "transfer.cloud",

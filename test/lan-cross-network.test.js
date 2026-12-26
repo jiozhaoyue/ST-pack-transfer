@@ -1,6 +1,10 @@
 import { describe, it, expect, vi } from 'vitest';
+import fs from 'node:fs';
+import path from 'node:path';
 import {
   DEFAULT_PUBLIC_STUN_SERVERS,
+  DEFAULT_PUBLIC_STUN_URLS,
+  parseStunServerList,
   readRtcNetworkConfig,
   saveRtcNetworkConfig,
   resolveRtcIceServers,
@@ -10,30 +14,62 @@ import {
 } from '../src/core/lan-transfer.js';
 
 describe('ST-pack-transfer cross-network WebRTC STUN & signaling', () => {
-  it('enables public STUN servers by default and supports offline LAN-only toggle + custom TURN', () => {
+  it('prefills default STUN visibly and strictly honors empty stunServers with zero hidden fallback', () => {
     const def = resolveRtcIceServers(readRtcNetworkConfig(null));
     expect(def.iceServers.map((s) => s.urls)).toEqual(DEFAULT_PUBLIC_STUN_SERVERS.map((s) => s.urls));
 
+    // Zero hidden fallback when stunServers is explicitly cleared
+    const cleared = resolveRtcIceServers({ stunServers: [], customIceServers: [] });
+    expect(cleared.iceServers).toEqual([]);
+
+    // Custom STUN list overrides defaults completely
+    const customOnly = resolveRtcIceServers({
+      stunServers: ['stun:stun.example.org:3478'],
+      customIceServers: [],
+    });
+    expect(customOnly.iceServers).toEqual([{ urls: 'stun:stun.example.org:3478' }]);
+
+    // Legacy enablePublicStun: false still yields []
     const lanOnly = resolveRtcIceServers({ enablePublicStun: false, customIceServers: [] });
     expect(lanOnly.iceServers).toEqual([]);
 
     const withTurn = resolveRtcIceServers({
-      enablePublicStun: true,
+      stunServers: [...DEFAULT_PUBLIC_STUN_URLS],
       customIceServers: [{ urls: 'turn:turn.example.com:3478', username: 'u', credential: 'p' }],
     });
     expect(withTurn.iceServers).toHaveLength(DEFAULT_PUBLIC_STUN_SERVERS.length + 1);
     expect(withTurn.iceServers.at(-1).urls).toBe('turn:turn.example.com:3478');
   });
 
-  it('persists RTC network config to storage', () => {
+  it('normalizes multi-line STUN input with parseStunServerList', () => {
+    expect(parseStunServerList('stun.cloudflare.com:3478\nstun:stun.l.google.com:19302, stun.cloudflare.com:3478')).toEqual([
+      'stun:stun.cloudflare.com:3478',
+      'stun:stun.l.google.com:19302',
+    ]);
+    expect(parseStunServerList('')).toEqual([]);
+  });
+
+  it('persists RTC network config to storage (including empty stunServers)', () => {
     const map = new Map();
     const storage = {
       getItem: (k) => map.get(k) ?? null,
       setItem: (k, v) => map.set(k, v),
     };
-    saveRtcNetworkConfig({ enablePublicStun: true, signalingUrl: 'https://sig.example.workers.dev/' }, storage);
+    saveRtcNetworkConfig({
+      stunServers: ['stun:stun.custom.test:3478'],
+      signalingUrl: 'https://sig.example.workers.dev/',
+    }, storage);
     expect(readRtcNetworkConfig(storage)).toEqual({
+      stunServers: ['stun:stun.custom.test:3478'],
       enablePublicStun: true,
+      customIceServers: [],
+      signalingUrl: 'https://sig.example.workers.dev',
+    });
+
+    saveRtcNetworkConfig({ stunServers: [] }, storage);
+    expect(readRtcNetworkConfig(storage)).toEqual({
+      stunServers: [],
+      enablePublicStun: false,
       customIceServers: [],
       signalingUrl: 'https://sig.example.workers.dev',
     });
@@ -68,11 +104,8 @@ describe('ST-pack-transfer cross-network WebRTC STUN & signaling', () => {
   });
 });
 
-import fs from 'node:fs';
-import path from 'node:path';
-
 describe('cross-network UI wiring and docs sync', () => {
-  it('exposes STUN/TURN/signaling controls in workbench-template and wires them in panel/view', () => {
+  it('exposes visible STUN/TURN/signaling controls in workbench-template and wires them in panel/view', () => {
     const root = path.resolve(import.meta.dirname, '..');
     const tpl = fs.readFileSync(path.join(root, 'src/ui/workbench-template.js'), 'utf8');
     const panel = fs.readFileSync(path.join(root, 'src/ui/lan-transfer-panel.js'), 'utf8');
@@ -80,12 +113,14 @@ describe('cross-network UI wiring and docs sync', () => {
 
     for (const id of [
       'lan-net-details',
-      'lan-net-public-stun',
+      'lan-net-summary-status',
+      'lan-net-stun-list',
       'lan-net-signaling-url',
       'lan-net-turn-url',
       'lan-net-turn-user',
       'lan-net-turn-pass',
       'lan-net-save',
+      'lan-net-clear-stun',
       'lan-net-reset',
     ]) {
       expect(tpl).toContain(`id="${id}"`);
@@ -95,6 +130,7 @@ describe('cross-network UI wiring and docs sync', () => {
     expect(panel).toContain('submitSignalingAnswer');
     expect(panel).toContain('saveRtcNetworkConfig');
     expect(view).toContain('lan-net-save');
+    expect(view).toContain('lan-net-clear-stun');
     expect(view).toContain('lan.peer.roomCodeLabel');
   });
 
@@ -105,12 +141,13 @@ describe('cross-network UI wiring and docs sync', () => {
       setItem: (k, v) => store.set(k, String(v)),
     };
     const saved = saveRtcNetworkConfig({
-      enablePublicStun: false,
+      stunServers: [],
       signalingUrl: 'https://sig.example.workers.dev/',
       customIceServers: [{ urls: 'turn:turn.example.com:3478', username: 'u', credential: 'p' }],
     }, memStorage);
     expect(saved.signalingUrl).toBe('https://sig.example.workers.dev');
     const loaded = readRtcNetworkConfig(memStorage);
+    expect(loaded.stunServers).toEqual([]);
     expect(loaded.enablePublicStun).toBe(false);
     expect(loaded.signalingUrl).toBe('https://sig.example.workers.dev');
     expect(resolveRtcIceServers(loaded).iceServers).toEqual([

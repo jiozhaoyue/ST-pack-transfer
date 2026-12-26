@@ -277,6 +277,7 @@ const ICO = {
   archive:'<rect x="4" y="5" width="16" height="4" rx="1"/><path d="M6 9h12v10H6z"/><path d="M10 13h4"/>',
   bolt:'<path d="M13 3L5 14h6l-1 7 8-11h-6z"/>',
   lock:'<rect x="6" y="10" width="12" height="9" rx="2"/><path d="M9 10V8a3 3 0 0 1 6 0v2"/>',
+  key:'<circle cx="8.5" cy="12" r="3.5"/><path d="M12 12h8M17 12v3M20 12v2.5"/>',
   shield:'<path d="M12 4l7 3v5c0 4-3 7-7 8-4-1-7-4-7-8V7z"/>',
   folder:'<path d="M4 6h6l2 2h8v11H4z"/>',
   file:'<path d="M7 4h7l4 4v12H7z"/><path d="M14 4v4h4"/>',
@@ -2448,7 +2449,7 @@ function renderChart(){
       volText: multi ? t('chart.volume',{i:v.i,n:v.n}) : t('chart.whole'),
       capText: fmtMB(v.mb),
       totalText: multi ? t('chart.total',{size:pkg.size}) : '',
-      noticeHtml: notice, readonly: pkg.zone==='export',
+      noticeHtml: notice, readonly: false,
       over: !!v.over,
       pkgId: pkg.id,
       manifestCount: (pkg.extManifest||[]).length,
@@ -8641,7 +8642,9 @@ const TUTORIAL_GOALS=[
     id:'transfer', label:'tutorial.goal.transfer', note:'tutorial.goal.transferNote', docPage:'transfer',
     steps:[
       { sel:'#chart-card .view-switch-btn[data-wbview="transfer"]', view:'chart', title:'tutorial.transfer.entry', desc:'tutorial.transfer.entryDesc' },
-      { sel:'#transfer-tabs', view:'cloud', transferTab:'cloud', title:'tutorial.transfer.tabs', desc:'tutorial.transfer.tabsDesc' },
+      { sel:'#transfer-tabs', view:'lan', transferTab:'lan', title:'tutorial.transfer.tabs', desc:'tutorial.transfer.tabsDesc' },
+      { sel:'#lan-peer-unconnected', view:'lan', transferTab:'lan', title:'tutorial.transfer.lanPeer', desc:'tutorial.transfer.lanPeerDesc' },
+      { sel:'#lan-net-details', view:'lan', transferTab:'lan', openLanNet:true, title:'tutorial.transfer.lanNet', desc:'tutorial.transfer.lanNetDesc' },
       { sel:'#cloud-provider-tabs', view:'cloud', transferTab:'cloud', title:'tutorial.transfer.cloud', desc:'tutorial.transfer.cloudDesc' },
       { sel:'#cloud-s3-pane', view:'cloud', transferTab:'cloud', cloudProvider:'s3', title:'tutorial.transfer.cred', desc:'tutorial.transfer.credDesc' },
       { sel:'#webdav-body', view:'cloud', transferTab:'cloud', cloudProvider:'webdav', title:'tutorial.transfer.cred', desc:'tutorial.transfer.credDesc' },
@@ -8662,9 +8665,14 @@ function tutorialPrepareStep(step){
   if(!step) return;
   const view = step.view || tutorialGuessView(step.sel);
   let changed = false;
-  /* 云端凭据步骤必须让迁移面板保持打开；其余步骤先关掉它，免得遮挡目标。 */
-  if(state.transfer.open && view!=='cloud'){ state.transfer.open=false; changed=true; }
-  if(view==='cloud'){
+  /* 迁移面板（局域网 / 云端）步骤必须让迁移面板保持打开；其余步骤先关掉它，免得遮挡目标。 */
+  if(state.transfer.open && view!=='cloud' && view!=='lan'){ state.transfer.open=false; changed=true; }
+  if(view==='lan'){
+    if(!state.transfer.open){ state.transfer.open=true; changed=true; }
+    if(state.transfer.tab!=='lan'){ state.transfer.tab='lan'; changed=true; }
+    const lanNetDetails = document.getElementById('lan-net-details');
+    if(lanNetDetails) lanNetDetails.open = !!step.openLanNet;
+  }else if(view==='cloud'){
     if(!state.transfer.open){ state.transfer.open=true; changed=true; }
     if(state.transfer.tab!=='cloud'){ state.transfer.tab='cloud'; changed=true; }
     if(step.cloudProvider && state.cloud.provider!==step.cloudProvider){
@@ -8694,7 +8702,7 @@ function tutorialPrepareStep(step){
   }
   if(!changed) return;
   syncMainView();
-  if(view==='cloud'){ renderTransfer(); renderLan(); renderCloud(); }
+  if(view==='cloud' || view==='lan'){ renderTransfer(); renderLan(); renderCloud(); }
   if(view==='extension') renderExtensionView();
   if(step.zone || view==='zone'){ renderZones(); renderActions(); }
 }
@@ -9149,15 +9157,34 @@ function bind(){
   document.getElementById('lan-peer-btn-disconnect')?.addEventListener('click', () => actions.lan?.peerDisconnect?.());
   document.getElementById('lan-peer-btn-send')?.addEventListener('click', () => { void actions.lan?.peerSend?.(); });
 
-  // ── 跨网 ICE / STUN / TURN / 信令配置 ──
+  // ── 跨网 ICE / STUN / TURN / 信令配置（所有端点外显可调、零静默假保存） ──
+  const formatStunSummary = (cfg) => {
+    const stuns = Array.isArray(cfg?.stunServers) ? cfg.stunServers : [];
+    const parts = [];
+    if (stuns.length) {
+      parts.push('STUN: ' + stuns.map((u) => String(u).replace(/^stuns?:/i, '')).join(', '));
+    } else {
+      parts.push(t('lan.net.summaryOffline'));
+    }
+    if (cfg?.signalingUrl) parts.push(t('lan.net.summarySignalingOn'));
+    if (Array.isArray(cfg?.customIceServers) && cfg.customIceServers.length) parts.push('TURN');
+    return parts.join(' · ');
+  };
+  const parseStunInput = (raw) => String(raw || '')
+    .split(/[\r\n,;]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
   const hydrateLanNetConfig = () => {
-    const cfg = actions.lan?.getNetworkConfig?.() || { enablePublicStun: true, signalingUrl: '', customIceServers: [] };
-    const stunEl = document.getElementById('lan-net-public-stun');
+    const cfg = actions.lan?.getNetworkConfig?.() || { stunServers: [], signalingUrl: '', customIceServers: [] };
+    const stunEl = document.getElementById('lan-net-stun-list');
+    const summaryEl = document.getElementById('lan-net-summary-status');
     const sigEl = document.getElementById('lan-net-signaling-url');
     const turnUrlEl = document.getElementById('lan-net-turn-url');
     const turnUserEl = document.getElementById('lan-net-turn-user');
     const turnPassEl = document.getElementById('lan-net-turn-pass');
-    if (stunEl) stunEl.checked = cfg.enablePublicStun !== false;
+    const stunList = Array.isArray(cfg.stunServers) ? cfg.stunServers : [];
+    if (stunEl) stunEl.value = stunList.join('\n');
+    if (summaryEl) summaryEl.textContent = formatStunSummary(cfg);
     if (sigEl) sigEl.value = cfg.signalingUrl || '';
     const firstTurn = Array.isArray(cfg.customIceServers) ? cfg.customIceServers[0] : null;
     if (turnUrlEl) turnUrlEl.value = typeof firstTurn?.urls === 'string' ? firstTurn.urls : '';
@@ -9166,7 +9193,7 @@ function bind(){
   };
   hydrateLanNetConfig();
   document.getElementById('lan-net-save')?.addEventListener('click', () => {
-    const enablePublicStun = Boolean(document.getElementById('lan-net-public-stun')?.checked);
+    const stunServers = parseStunInput(document.getElementById('lan-net-stun-list')?.value);
     const signalingUrl = String(document.getElementById('lan-net-signaling-url')?.value || '').trim();
     const turnUrl = String(document.getElementById('lan-net-turn-url')?.value || '').trim();
     const username = String(document.getElementById('lan-net-turn-user')?.value || '').trim();
@@ -9174,12 +9201,33 @@ function bind(){
     const customIceServers = turnUrl
       ? [{ urls: turnUrl, ...(username ? { username } : {}), ...(credential ? { credential } : {}) }]
       : [];
-    actions.lan?.saveNetworkConfig?.({ enablePublicStun, signalingUrl, customIceServers });
+    const saved = actions.lan?.saveNetworkConfig?.({ stunServers, signalingUrl, customIceServers });
+    if (!saved) {
+      toast(t('lan.net.saveFailed'));
+      return;
+    }
     hydrateLanNetConfig();
     toast(t('lan.net.saved'));
   });
+  document.getElementById('lan-net-clear-stun')?.addEventListener('click', () => {
+    const saved = actions.lan?.saveNetworkConfig?.({ stunServers: [] });
+    if (!saved) {
+      toast(t('lan.net.saveFailed'));
+      return;
+    }
+    hydrateLanNetConfig();
+    toast(t('lan.net.clearedDone'));
+  });
   document.getElementById('lan-net-reset')?.addEventListener('click', () => {
-    actions.lan?.saveNetworkConfig?.({ enablePublicStun: true, signalingUrl: '', customIceServers: [] });
+    const saved = actions.lan?.saveNetworkConfig?.({
+      stunServers: ['stun:stun.cloudflare.com:3478', 'stun:stun.l.google.com:19302'],
+      signalingUrl: '',
+      customIceServers: [],
+    });
+    if (!saved) {
+      toast(t('lan.net.saveFailed'));
+      return;
+    }
     hydrateLanNetConfig();
     toast(t('lan.net.resetDone'));
   });

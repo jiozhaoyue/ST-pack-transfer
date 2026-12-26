@@ -64,93 +64,90 @@ export const CATEGORY_LABELS = Object.freeze({
  * 故与常量一起放进本模块。`inspect.js` 再做导出，既有调用点零改动。
  * ==========================================================================*/
 
+// BEGIN GENERATED UPSTREAM_TAXONOMY (do not edit manually; run npm run taxonomy:sync)
+export const UPSTREAM_TAXONOMY = Object.freeze({
+  exactFiles: Object.freeze({
+    "custom_styles.css": "presets",
+    "custom.css": "presets",
+    "macros.json": "settings",
+    "secrets.json": "secrets",
+    "settings.json": "settings",
+    "stats.json": "settings",
+    "tauritavern-settings.json": "settings",
+    "user_data.json": "settings",
+  }),
+  dirPrefixes: Object.freeze([
+    Object.freeze(["public/scripts/extensions/third-party", "globalExtensions"]),
+    Object.freeze(["_tauritavern/extension-sources", "globalExtensions"]),
+    Object.freeze(["extensions/third-party", "globalExtensions"]),
+    Object.freeze(["default_expressions", "assets"]),
+    Object.freeze(["thumbnails/persona", "assets"]),
+    Object.freeze(["KoboldAI Settings", "presets"]),
+    Object.freeze(["thumbnails/avatar", "assets"]),
+    Object.freeze(["NovelAI Settings", "presets"]),
+    Object.freeze(["TextGen Settings", "presets"]),
+    Object.freeze(["OpenAI Settings", "presets"]),
+    Object.freeze(["textgen_presets", "presets"]),
+    Object.freeze(["user/workflows", "assets"]),
+    Object.freeze(["quick_replies", "presets"]),
+    Object.freeze(["quick-replies", "presets"]),
+    Object.freeze(["regex_scripts", "presets"]),
+    Object.freeze(["thumbnails/bg", "assets"]),
+    Object.freeze(["QuickReplies", "presets"]),
+    Object.freeze(["User Avatars", "assets"]),
+    Object.freeze(["backgrounds", "assets"]),
+    Object.freeze(["expressions", "assets"]),
+    Object.freeze(["group chats", "chats"]),
+    Object.freeze(["user/images", "assets"]),
+    Object.freeze(["characters", "characters"]),
+    Object.freeze(["expression", "assets"]),
+    Object.freeze(["extensions", "extensions"]),
+    Object.freeze(["thumbnails", "assets"]),
+    Object.freeze(["user/files", "assets"]),
+    Object.freeze(["user/fonts", "assets"]),
+    Object.freeze(["card-apps", "assets"]),
+    Object.freeze(["reasoning", "presets"]),
+    Object.freeze(["sysprompt", "presets"]),
+    Object.freeze(["instruct", "presets"]),
+    Object.freeze(["movingUI", "presets"]),
+    Object.freeze(["backups", "settings"]),
+    Object.freeze(["context", "presets"]),
+    Object.freeze(["presets", "presets"]),
+    Object.freeze(["scripts", "extensions"]),
+    Object.freeze(["sprites", "assets"]),
+    Object.freeze(["vectors", "vectors"]),
+    Object.freeze(["assets", "assets"]),
+    Object.freeze(["groups", "chats"]),
+    Object.freeze(["sounds", "assets"]),
+    Object.freeze(["speech", "assets"]),
+    Object.freeze(["states", "settings"]),
+    Object.freeze(["themes", "presets"]),
+    Object.freeze(["worlds", "lorebooks"]),
+    Object.freeze(["audio", "assets"]),
+    Object.freeze(["chats", "chats"]),
+    Object.freeze(["regex", "presets"]),
+    Object.freeze(["voice", "assets"]),
+    Object.freeze(["user", "assets"]),
+  ]),
+});
+// END GENERATED UPSTREAM_TAXONOMY
+
 /**
- * 判断指定 hub 路径所属的业务类目（对齐 ST / Luker 标准备份项）。
+ * 判断指定 hub 路径所属的业务类目（严格由上游声明式真源 UPSTREAM_TAXONOMY 驱动，零手写散落规则）。
  * @param {string} hubPath
  * @returns {string|null}
  */
 export function categoryOfHubPath(hubPath) {
-  if (hubPath === 'secrets.json') return CATEGORIES.SECRETS;
-  if (
-    hubPath === 'settings.json'
-    || hubPath === 'tauritavern-settings.json'
-    || hubPath === 'stats.json'
-    || hubPath === 'macros.json'
-    || hubPath === 'user_data.json'
-    || hubPath.startsWith('backups/')
-    || hubPath === 'backups'
-  ) {
-    return CATEGORIES.SETTINGS;
+  if (!hubPath || typeof hubPath !== 'string') return null;
+  const norm = hubPath.replace(/\\/g, '/').replace(/^\/+/, '');
+  if (!norm) return null;
+  if (Object.prototype.hasOwnProperty.call(UPSTREAM_TAXONOMY.exactFiles, norm)) {
+    return UPSTREAM_TAXONOMY.exactFiles[norm];
   }
-  if (hubPath.startsWith('characters/') || hubPath === 'characters') return CATEGORIES.CHARACTERS;
-  if (
-    hubPath.startsWith('chats/')
-    || hubPath === 'chats'
-    || hubPath.startsWith('groups/')
-    || hubPath === 'groups'
-    || hubPath.startsWith('group chats/')
-    || hubPath === 'group chats'
-  ) {
-    return CATEGORIES.CHATS;
-  }
-  if (hubPath.startsWith('worlds/') || hubPath === 'worlds') return CATEGORIES.LOREBOOKS;
-  if (
-    hubPath.startsWith('OpenAI Settings/')
-    || hubPath.startsWith('NovelAI Settings/')
-    || hubPath.startsWith('presets/')
-    || hubPath.startsWith('instruct/')
-    || hubPath.startsWith('context/')
-    || hubPath.startsWith('sysprompt/')
-    || hubPath.startsWith('reasoning/')
-    || hubPath.startsWith('themes/')
-    || hubPath.startsWith('movingUI/')
-    || hubPath.startsWith('QuickReplies/')
-    || hubPath.startsWith('quick-replies/')
-    || hubPath.startsWith('quick_replies/')
-    || hubPath.startsWith('textgen_presets/')
-    || hubPath.startsWith('regex/')
-    || hubPath.startsWith('regex_scripts/')
-    || hubPath === 'custom_styles.css'
-    || hubPath === 'custom.css'
-  ) {
-    return CATEGORIES.PRESETS;
-  }
-  if (
-    hubPath.startsWith('User Avatars/')
-    || hubPath === 'User Avatars'
-    || hubPath.startsWith('backgrounds/')
-    || hubPath === 'backgrounds'
-    || hubPath.startsWith('assets/')
-    || hubPath === 'assets'
-    || hubPath.startsWith('user/')
-    || hubPath === 'user'
-    || hubPath.startsWith('expressions/')
-    || hubPath.startsWith('expression/')
-    || hubPath.startsWith('default_expressions/')
-    || hubPath.startsWith('sprites/')
-    || hubPath.startsWith('speech/')
-    || hubPath.startsWith('audio/')
-    || hubPath.startsWith('sounds/')
-    || hubPath.startsWith('voice/')
-  ) {
-    return CATEGORIES.ASSETS;
-  }
-  if (
-    hubPath.startsWith('extensions/third-party/')
-    || hubPath.startsWith('_tauritavern/extension-sources/')
-    || hubPath.startsWith('public/scripts/extensions/third-party/')
-  ) {
-    return CATEGORIES.GLOBAL_EXTENSIONS;
-  }
-  if (
-    hubPath.startsWith('extensions/')
-    || hubPath === 'extensions'
-    || hubPath.startsWith('scripts/')
-  ) {
-    return CATEGORIES.EXTENSIONS;
-  }
-  if (hubPath.startsWith('vectors/') || hubPath === 'vectors') {
-    return CATEGORIES.VECTORS;
+  for (const [prefix, category] of UPSTREAM_TAXONOMY.dirPrefixes) {
+    if (norm === prefix || norm.startsWith(`${prefix}/`)) {
+      return category;
+    }
   }
   return null;
 }

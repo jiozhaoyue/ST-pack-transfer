@@ -531,7 +531,7 @@ export function probeDirectCapability(env = {}) {
         { id: 'switch-cloud', kind: 'switch', target: 'cloud' },
         { id: 'switch-qr', kind: 'switch', target: 'qr' },
       ],
-      detail: '当前内核缺少 WebRTC，请改用 Chrome / Edge / Firefox 打开，或改走云端仓库与相册扫码传输',
+      detail: '当前内核或浏览器扩展禁用了 WebRTC（请检查如 WebRTC Control 等拦截 WebRTC 的扩展，或改用 Chrome / Edge / Firefox 打开），也可改走云端仓库与相册扫码传输',
     };
   }
   return {
@@ -1053,15 +1053,51 @@ export const DEFAULT_PUBLIC_STUN_SERVERS = Object.freeze([
   Object.freeze({ urls: 'stun:stun.l.google.com:19302' }),
 ]);
 
+export const DEFAULT_PUBLIC_STUN_URLS = Object.freeze(
+  DEFAULT_PUBLIC_STUN_SERVERS.map((s) => s.urls),
+);
+
+/**
+ * 解析并规范化 STUN 地址列表（支持多行/逗号/分号分隔，自动补全 stun: 前缀，去重）。
+ * @param {string|string[]} input
+ * @returns {string[]}
+ */
+export function parseStunServerList(input) {
+  const rawList = Array.isArray(input)
+    ? input
+    : String(input || '').split(/[\r\n,;]+/);
+  const seen = new Set();
+  const out = [];
+  for (const item of rawList) {
+    const trimmed = String(item || '').trim();
+    if (!trimmed) continue;
+    const normalized = /^(stuns?|turns?):/i.test(trimmed) ? trimmed : `stun:${trimmed}`;
+    if (!seen.has(normalized)) {
+      seen.add(normalized);
+      out.push(normalized);
+    }
+  }
+  return out;
+}
+
 export function readRtcNetworkConfig(storage = typeof localStorage !== 'undefined' ? localStorage : null) {
-  const defaults = { enablePublicStun: true, customIceServers: [], signalingUrl: '' };
+  const defaults = {
+    stunServers: [...DEFAULT_PUBLIC_STUN_URLS],
+    enablePublicStun: true,
+    customIceServers: [],
+    signalingUrl: '',
+  };
   if (!storage || typeof storage.getItem !== 'function') return defaults;
   try {
     const raw = storage.getItem(RTC_NET_STORAGE_KEY);
     if (!raw) return defaults;
     const parsed = JSON.parse(raw);
+    const stunServers = Array.isArray(parsed?.stunServers)
+      ? parseStunServerList(parsed.stunServers)
+      : (parsed?.enablePublicStun === false ? [] : [...DEFAULT_PUBLIC_STUN_URLS]);
     return {
-      enablePublicStun: parsed?.enablePublicStun !== false,
+      stunServers,
+      enablePublicStun: stunServers.length > 0,
       customIceServers: Array.isArray(parsed?.customIceServers) ? parsed.customIceServers : [],
       signalingUrl: typeof parsed?.signalingUrl === 'string' ? parsed.signalingUrl.trim().replace(/\/+$/, '') : '',
     };
@@ -1072,8 +1108,19 @@ export function readRtcNetworkConfig(storage = typeof localStorage !== 'undefine
 
 export function saveRtcNetworkConfig(patch = {}, storage = typeof localStorage !== 'undefined' ? localStorage : null) {
   const cur = readRtcNetworkConfig(storage);
+  let stunServers = cur.stunServers;
+  if (Array.isArray(patch.stunServers)) {
+    stunServers = parseStunServerList(patch.stunServers);
+  } else if (typeof patch.stunServers === 'string') {
+    stunServers = parseStunServerList(patch.stunServers);
+  } else if (patch.enablePublicStun === false) {
+    stunServers = [];
+  } else if (patch.enablePublicStun === true && stunServers.length === 0) {
+    stunServers = [...DEFAULT_PUBLIC_STUN_URLS];
+  }
   const next = {
-    enablePublicStun: patch.enablePublicStun ?? cur.enablePublicStun,
+    stunServers,
+    enablePublicStun: stunServers.length > 0,
     customIceServers: Array.isArray(patch.customIceServers) ? patch.customIceServers : cur.customIceServers,
     signalingUrl: typeof patch.signalingUrl === 'string'
       ? patch.signalingUrl.trim().replace(/\/+$/, '')
@@ -1085,12 +1132,20 @@ export function saveRtcNetworkConfig(patch = {}, storage = typeof localStorage !
   return next;
 }
 
+/**
+ * 严格按显式配置解析 WebRTC ICE 服务器列表（零隐式硬编码回退）。
+ * 只要传入 stunServers 数组，哪怕为空 []，也绝不悄悄补回默认 STUN。
+ */
 export function resolveRtcIceServers(cfg = {}) {
   const iceServers = [];
-  if (cfg.enablePublicStun !== false) {
+  if (Array.isArray(cfg?.stunServers)) {
+    for (const url of parseStunServerList(cfg.stunServers)) {
+      iceServers.push({ urls: url });
+    }
+  } else if (cfg?.enablePublicStun !== false && !('stunServers' in (cfg || {}))) {
     for (const s of DEFAULT_PUBLIC_STUN_SERVERS) iceServers.push({ urls: s.urls });
   }
-  if (Array.isArray(cfg.customIceServers)) {
+  if (Array.isArray(cfg?.customIceServers)) {
     for (const entry of cfg.customIceServers) {
       if (entry && entry.urls) iceServers.push(entry);
     }

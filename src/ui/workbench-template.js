@@ -146,13 +146,14 @@ export function getWorkbenchHtml() {
             </div>
 
             <!-- Cross-network WebRTC ICE (STUN / TURN) & optional 6-digit room signaling -->
-            <details class="lan-net-details" id="lan-net-details">
-              <summary class="lan-net-summary" data-i18n="lan.net.title"></summary>
+            <details class="lan-net-details" id="lan-net-details" data-feature-id="transfer.lan">
+              <summary class="lan-net-summary">
+                <span class="lan-net-summary-title" data-i18n="lan.net.title"></span>
+                <span class="lan-net-summary-status" id="lan-net-summary-status"></span>
+              </summary>
               <div class="lan-net-body">
-                <label class="lan-net-check">
-                  <input type="checkbox" id="lan-net-public-stun" checked>
-                  <span data-i18n="lan.net.publicStun"></span>
-                </label>
+                <label class="lan-net-field-label" for="lan-net-stun-list" data-i18n="lan.net.stunListLabel"></label>
+                <textarea class="text_pole lan-net-stun-list" id="lan-net-stun-list" rows="2" spellcheck="false" data-i18n-placeholder="lan.net.stunListPlaceholder"></textarea>
                 <div class="lan-net-row">
                   <input type="url" class="text_pole" id="lan-net-signaling-url" data-i18n-placeholder="lan.net.signalingPlaceholder">
                 </div>
@@ -163,6 +164,7 @@ export function getWorkbenchHtml() {
                 </div>
                 <div class="lan-net-actions">
                   <button type="button" class="btn accent" id="lan-net-save" data-i18n="lan.net.save"></button>
+                  <button type="button" class="btn" id="lan-net-clear-stun" data-i18n="lan.net.clearStun"></button>
                   <button type="button" class="btn" id="lan-net-reset" data-i18n="lan.net.reset"></button>
                 </div>
               </div>

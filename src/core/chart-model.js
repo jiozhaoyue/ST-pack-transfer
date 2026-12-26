@@ -35,10 +35,12 @@ export const CHART_GROUPS = Object.freeze([
   { key: 'characters', label: '角色卡', icon: 'user', suggest: SUGGEST.KEEP },
   { key: 'lorebooks', label: '世界书', icon: 'book', suggest: SUGGEST.KEEP },
   { key: 'attachments', label: '附件', icon: 'folder', suggest: SUGGEST.KEEP },
-  { key: 'presets', label: '预设与设置', icon: 'sliders', suggest: SUGGEST.KEEP },
+  { key: 'presets', label: '预设配置', icon: 'sliders', suggest: SUGGEST.KEEP },
+  { key: 'settings', label: '系统设置', icon: 'gear', suggest: SUGGEST.KEEP },
+  { key: 'secrets', label: 'API 密钥', icon: 'key', suggest: SUGGEST.KEEP },
   { key: 'extensions', label: '扩展', icon: 'puzzle', suggest: SUGGEST.KEEP },
   { key: 'vectors', label: '向量库', icon: 'db', suggest: SUGGEST.OPTIONAL },
-  { key: 'private', label: '私有配置', icon: 'lock', suggest: SUGGEST.KEEP },
+  { key: 'private', label: '宿主私有配置', icon: 'lock', suggest: SUGGEST.KEEP },
   { key: 'backups', label: '备份快照', icon: 'archive', suggest: SUGGEST.DROP },
   { key: 'cache', label: '派生缓存', icon: 'bolt', suggest: SUGGEST.DROP },
   { key: 'native', label: '原生资产', icon: 'shield', suggest: SUGGEST.DROP },
@@ -47,15 +49,15 @@ export const CHART_GROUPS = Object.freeze([
 
 const GROUP_BY_KEY = new Map(CHART_GROUPS.map((g) => [g.key, g]));
 
-/** 类目 → 一级分组 */
+/** 类目 → 一级分组（与上游宿主类目 1:1 对齐，禁止合并预设/设置或把 API 密钥塞入宿主私有配置） */
 const CATEGORY_GROUP = Object.freeze({
   chats: 'chats',
   characters: 'characters',
   lorebooks: 'lorebooks',
   assets: 'attachments',
   presets: 'presets',
-  settings: 'presets',
-  secrets: 'private',
+  settings: 'settings',
+  secrets: 'secrets',
   extensions: 'extensions',
   globalExtensions: 'extensions',
   vectors: 'vectors',
@@ -65,14 +67,14 @@ const CATEGORY_GROUP = Object.freeze({
   other: 'unknown',
 });
 
-/** 宿主私有件判据：Luker 边车、密钥、TT 应用私有目录。 */
+/** 宿主私有件判据：仅限 Luker 边车、TT 应用私有目录与 _compat 隔离区；secrets.json 属于独立 API 密钥，严禁归入私有配置。 */
 export function isPrivateConfigPath(path) {
   const p = String(path || '');
-  const base = p.split('/').pop() || p;
   return p.includes('.luker-state.')
-    || base === 'secrets.json'
     || p.startsWith('_tauritavern/')
-    || p.startsWith('data/_tauritavern/');
+    || p.startsWith('data/_tauritavern/')
+    || p.startsWith('_compat/')
+    || p.includes('/_compat/');
 }
 
 /**
@@ -611,10 +613,10 @@ export function deriveCategorySelection({ nodes = [], isChecked = () => false } 
     if (!group) return false;
     return leavesOf([group]).some((leaf) => isChecked(leaf));
   };
-  const presets = anyChecked('group:presets');
   return {
-    settings: presets,
-    presets,
+    settings: anyChecked('group:settings'),
+    presets: anyChecked('group:presets'),
+    secrets: anyChecked('group:secrets'),
     lorebooks: anyChecked('group:lorebooks'),
     chats: anyChecked('group:chats'),
   };

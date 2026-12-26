@@ -1240,4 +1240,78 @@ export const checks = [
       };
     },
   },
+  {
+    id: 'feature-tutorial-doc-sync',
+    rule: 'R-11',
+    title: '功能面板、交互式教程与中英文档同源校验',
+    run() {
+      const items = [];
+      const tpl = readText('src/ui/workbench-template.js');
+      const view = readText('src/ui/workbench-view.js');
+      const featuresJson = JSON.parse(readText('src/shared/kb/features.json'));
+      const byId = new Map((featuresJson.features || []).map((f) => [f.id, f]));
+      const panelIds = [...tpl.matchAll(/data-feature-id="([^"]+)"/g)].map((m) => m[1]);
+      for (const fid of panelIds) {
+        const feat = byId.get(fid);
+        if (!feat) {
+          items.push({ file: 'src/ui/workbench-template.js', line: 1, text: `data-feature-id="${fid}" 未在 src/shared/kb/features.json 登记` });
+          continue;
+        }
+        if (feat.uiAnchor) {
+          const anchorId = String(feat.uiAnchor).replace(/^#/, '');
+          if (!tpl.includes(`id="${anchorId}"`)) {
+            items.push({ file: 'src/shared/kb/features.json', line: 1, text: `${fid} 的 uiAnchor=${feat.uiAnchor} 在 workbench-template.js 中不存在` });
+          }
+        }
+        if (feat.tutorialStepSel && !view.includes(feat.tutorialStepSel)) {
+          items.push({ file: 'src/ui/workbench-view.js', line: 1, text: `${fid} 缺少对应交互教程步骤 ${feat.tutorialStepSel}` });
+        }
+        if (feat.docSlug) {
+          for (const docRel of [`docs/public/${feat.docSlug}.md`, `docs/public/${feat.docSlug}.en.md`]) {
+            if (!existsSync(path.join(ROOT, docRel))) {
+              items.push({ file: docRel, line: 1, text: `${fid} 关联文档缺失: ${docRel}` });
+            }
+          }
+        }
+      }
+      return {
+        ok: items.length === 0,
+        detail: `已校验 ${panelIds.length} 个带 data-feature-id 的功能面板与教程/中英文档同步`,
+        items,
+      };
+    },
+  },
+  {
+    id: 'upstream-taxonomy-sync',
+    rule: 'R-11',
+    title: '上游资产分类声明式真源同步与反错配门禁',
+    run() {
+      const items = [];
+      const tax = JSON.parse(readText('src/shared/upstream-taxonomy.json'));
+      const catSrc = readText('src/core/categories.js');
+      const chartSrc = readText('src/core/chart-model.js');
+      const chk = execFileSync('node', ['tooling/sync-upstream-taxonomy.mjs', '--check'], { cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+      if (!chk.includes('in sync')) {
+        items.push({ file: 'src/core/categories.js', line: 1, text: 'UPSTREAM_TAXONOMY 与 upstream-taxonomy.json 不同步' });
+      }
+      if (/base\s*===\s*'secrets\.json'/.test(chartSrc)) {
+        items.push({ file: 'src/core/chart-model.js', line: 1, text: '严禁在 isPrivateConfigPath 中将 secrets.json 归入宿主私有配置' });
+      }
+      if (/settings\s*:\s*'presets'/.test(chartSrc)) {
+        items.push({ file: 'src/core/chart-model.js', line: 1, text: '严禁将 settings 与 presets 合并为同一分组' });
+      }
+      if (/secrets\s*:\s*'private'/.test(chartSrc)) {
+        items.push({ file: 'src/core/chart-model.js', line: 1, text: '严禁将 secrets 归入 private 分组' });
+      }
+      if (!catSrc.includes('UPSTREAM_TAXONOMY')) {
+        items.push({ file: 'src/core/categories.js', line: 1, text: 'categories.js 未消费 UPSTREAM_TAXONOMY' });
+      }
+      const dirCount = Object.keys(tax.upstreamDirectories || {}).length;
+      return {
+        ok: items.length === 0,
+        detail: `声明式上游目录 ${dirCount} 项同步一致，secrets/settings/presets 独立分组反错配门禁通过`,
+        items,
+      };
+    },
+  },
 ];

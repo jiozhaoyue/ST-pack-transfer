@@ -702,7 +702,7 @@ async function main(root) {
         : record.origin === ORIGINS.SPLIT_PART ? t('origin.split')
           : zone === 'export' ? t('origin.exportCopy')
             : t('origin.local'),
-      readonly: zone === 'export',
+      readonly: false,
       unrecognized: layout === 'unknown',
       split: 0,
       nodes: state.nodesById.get(record.id) || [],
@@ -4271,6 +4271,8 @@ async function main(root) {
     peerDisconnect: () => lanPanel?.peerDisconnect(),
     peerSend: () => lanPanel?.peerSend(),
     setMode: (mode) => lanPanel?.setMode(mode),
+    getNetworkConfig: () => lanPanel?.getNetworkConfig(),
+    saveNetworkConfig: (patch) => lanPanel?.saveNetworkConfig(patch),
   };
 
   const actions = {

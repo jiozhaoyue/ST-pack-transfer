@@ -78,6 +78,8 @@
     "qa:static": "node tooling/qa-static.mjs",
     "shots:web": "node e2e/standalone/capture-ui-shots.cjs",
     "shots:instances": "node scripts/capture-instance-shots.cjs",
-    "gen-fixtures": "node fixtures/gen.js"
+    "gen-fixtures": "node fixtures/gen.js",
+    "taxonomy:sync": "node tooling/sync-upstream-taxonomy.mjs --write",
+    "taxonomy:check": "node tooling/sync-upstream-taxonomy.mjs --check"
   }
 }

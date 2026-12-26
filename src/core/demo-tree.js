@@ -95,9 +95,20 @@ const DEMO_GROUPS = Object.freeze([
   {
     key: 'presets',
     files: [
-      { path: 'settings.json', category: 'settings', w: 0.4 },
-      { path: 'OpenAI Settings/default.json', category: 'presets', w: 0.35 },
-      { path: 'Themes/dark.json', category: 'presets', w: 0.25 },
+      { path: 'OpenAI Settings/default.json', category: 'presets', w: 0.6 },
+      { path: 'Themes/dark.json', category: 'presets', w: 0.4 },
+    ],
+  },
+  {
+    key: 'settings',
+    files: [
+      { path: 'settings.json', category: 'settings', w: 1 },
+    ],
+  },
+  {
+    key: 'secrets',
+    files: [
+      { path: 'secrets.json', category: 'secrets', w: 1 },
     ],
   },
   {
@@ -118,8 +129,7 @@ const DEMO_GROUPS = Object.freeze([
   {
     key: 'private',
     files: [
-      { path: 'secrets.json', category: 'secrets', w: 0.6 },
-      { path: 'HOST_PRIVATE', category: 'appPrivate', w: 0.4 },
+      { path: 'HOST_PRIVATE', category: 'appPrivate', w: 1 },
     ],
   },
   {
@@ -150,15 +160,15 @@ const DEMO_GROUPS = Object.freeze([
 ]);
 
 /* 组权重：合计 1；有引擎载体时从 chats 让出 0.02。 */
-const GROUP_WEIGHTS = Object.freeze([0.415, 0.20, 0.16, 0.08, 0.05, 0.04, 0.02, 0.02, 0.01, 0, 0.005]);
+const GROUP_WEIGHTS = Object.freeze([0.405, 0.20, 0.16, 0.08, 0.03, 0.02, 0.01, 0.04, 0.02, 0.02, 0.01, 0, 0.005]);
 const ENGINE_WEIGHT = 0.02;
 
 /** 私有配置的真实路径（按宿主）。 */
 function privatePathOf(host) {
   if (host === 'luker') return '.luker-state.json';
   if (host === 'tt') return '_tauritavern/settings.json';
-  if (host === 'pt') return 'modules/secrets/records/store/current.json';
-  return 'secrets.json';
+  if (host === 'pt') return '_compat/pt/meta.json';
+  return '_compat/st/meta.json';
 }
 
 /**
