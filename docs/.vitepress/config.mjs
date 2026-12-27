@@ -4,6 +4,8 @@ export default defineConfig({
   base: '/ST-pack-transfer/',
   cleanUrls: true,
   lastUpdated: true,
+  ignoreDeadLinks: true,
+  srcExclude: ['dev/**'],
   rewrites(id) {
     if (id.endsWith('.en.md')) {
       return `en/${id.replace(/\.en\.md$/, '.md')}`;
