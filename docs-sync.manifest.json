@@ -184,7 +184,7 @@
       "style.css",
       "tooling/capture-docs-shots.cjs"
     ],
-    "sourcesHash": "4ddf5ffa5377206145632e0b4a6965ab099829298ee7a5c1249357e094f14ee1",
+    "sourcesHash": "57fd0616c94b9683a21be2452c4a3e5f7f2500faddff2d9a6758b1a82dcd3821",
     "pages": {
       "docs/public/convert.en.md": [
         "docs/public/assets/shots/desktop-03-workbench-demo.png",
