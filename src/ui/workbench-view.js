@@ -95,6 +95,7 @@ import { loadSettings, saveSettings } from './settings-store.js';
 import { normalizeUpdateInterval, updatePolicyOf, updateBackoffDelay, applyWebTheme } from './settings-panel.js';
 import { createAutoUpdateScheduler } from '../app/auto-update-scheduler.js';
 import { createLanScanController, SCAN_STATES } from './lan-scan-controller.js';
+import { deviceBadgeTone, summarizeImportSources, filterImportsByDevice } from '../core/lan-peer-hub.js';
 import { loadChartPrefs, saveChartPrefs, normalizeChartPrefs } from './chart-prefs.js';
 /* 占位/演示扩展清单从数据文件读取（禁止在 JS 里硬编码仓库清单）。 */
 /* 演示数据必须是纯 ESM（浏览器直装不能 import JSON，见 src/data/demo-extensions.js 头注释）。 */
@@ -457,6 +458,7 @@ for (const [name, res] of Object.entries(initialScanCache.results || {})) {
 
 const state = {
   host:'luker', mode:'plugin', view:'desktop', mainView:'chart', mobileView:'chart', pane:'workbench', zone:'import',
+    importDeviceFilter:'all',
   extTab:'host', extSource:'host', extSelectedPackageId:'', extPolicyOpen:false, extEntries:[], extResults:[], extRunning:false, extInstalled:null, extManifestPrefill:[], extRemoteUrls:{}, extServerOpen:false,
   extScanState: initialScanState, extScanResults: initialScanCache.results || {}, extLastScanAt: initialScanCache.lastScanAt || 0, extScanningBusy:false,
   extReportOpen:false, extInstallOpen:false, extInstallGlobal:false, settingsDraft:null,
@@ -2776,6 +2778,10 @@ function pkgCard(p, opts){
   if(p.zone==='export') badges.push('<span class="pkg-badge lock">'+t('pkg.readonly')+'</span>');
   if(p.autoFlow==='pull') badges.push('<span class="pkg-badge auto" title="'+t('pkg.autoPullHint')+'">⚡ '+t('pkg.autoPull')+'</span>');
   else if(p.autoFlow==='export') badges.push('<span class="pkg-badge auto" title="'+t('pkg.autoExportHint')+'">⚡ '+t('pkg.autoExport')+'</span>');
+  if(p.sourceDeviceId) {
+    const tone = deviceBadgeTone(p.sourceDeviceId);
+    badges.push('<span class="lan-dev-badge tone-'+escapeHtml(tone)+'" title="'+escapeHtml(p.sourceDeviceLabel||p.sourceDeviceId)+'">'+escapeHtml(p.sourceDeviceId)+'</span>');
+  }
   if(p.origin) badges.push('<span class="pkg-badge">'+p.origin+'</span>');
   const estHostMb = realUncompressedMbOf(p);
   const estHostHtml = estHostMb ? '<span class="pkg-est-host" title="'+t('pkg.estHostTitle')+'"><i class="fa-solid fa-hard-drive"></i> '+t('pkg.estHost',{size:fmtMB(estHostMb)})+'</span>' : '';
@@ -2815,7 +2821,11 @@ function renderZones(){
   const body=document.getElementById('zone-body');
   if(!body) return;
   const prevScrollTop = body.scrollTop;
-  const list=visiblePackages(state.zone);
+  const rawList=visiblePackages(state.zone);
+  const importDevSummary = state.zone==='import' ? summarizeImportSources(rawList) : null;
+  const hasLanDevices = Boolean(importDevSummary && importDevSummary.devices.length > 0);
+  if (!hasLanDevices && state.importDeviceFilter !== 'all') state.importDeviceFilter = 'all';
+  const list = (state.zone==='import' && hasLanDevices) ? filterImportsByDevice(rawList, state.importDeviceFilter) : rawList;
   let html='';
   const isTransferView = !!state.transfer.open;
   /* 2026-11-18 用户明令：普通数据包视图完全删除「勾选操作·外框显示」！isTransferView ? t('zones.selTransferHintShort') : t('zones.selDiffHintShort') 中不再输出普通视图外框显示条 */
@@ -2823,6 +2833,17 @@ function renderZones(){
     html += '<div class="zone-top-hint-bar" title="' + escapeHtml(t('zones.selTransferHintFull')) + '">'
       + '<i class="fa-solid fa-cloud-arrow-up" style="margin-right:6px"></i>'
       + '<span>' + escapeHtml(t('zones.selTransferHintShort')) + '</span>'
+      + '</div>';
+  }
+  if(state.zone==='import' && hasLanDevices){
+    html += '<div class="lan-device-filter-bar" role="tablist" aria-label="'+escapeHtml(t('lan.multi.filterLabel'))+'">'
+      + '<button type="button" class="lan-dev-chip'+(state.importDeviceFilter==='all'?' active':'')+'" data-import-dev-filter="all">'+escapeHtml(t('lan.multi.filterAll'))+' ('+importDevSummary.total+')</button>'
+      + (importDevSummary.localCount ? '<button type="button" class="lan-dev-chip'+(state.importDeviceFilter==='local'?' active':'')+'" data-import-dev-filter="local">'+escapeHtml(t('lan.multi.filterLocal'))+' ('+importDevSummary.localCount+')</button>' : '')
+      + importDevSummary.devices.map((d) => {
+          const tone = deviceBadgeTone(d.deviceId);
+          const active = state.importDeviceFilter === d.deviceId ? ' active' : '';
+          return '<button type="button" class="lan-dev-chip'+active+'" data-import-dev-filter="'+escapeHtml(d.deviceId)+'" title="'+escapeHtml(d.label||d.deviceId)+'"><span class="lan-dev-badge tone-'+escapeHtml(tone)+'">'+escapeHtml(d.deviceId)+'</span> ('+d.count+')</button>';
+        }).join('')
       + '</div>';
   }
   const zoneSelButtons = '<div class="ext-sel-group zone-sel-group" title="' + t('zones.selGroupTitle') + '">'
@@ -2882,6 +2903,10 @@ function renderZones(){
   body.querySelector('#dropzone')?.addEventListener('click',()=>{
     actions.uploadRequest?.();
   });
+  body.querySelectorAll('[data-import-dev-filter]').forEach((btn)=>btn.addEventListener('click',()=>{
+    state.importDeviceFilter = btn.dataset.importDevFilter || 'all';
+    renderZones();
+  }));
   fitPackageNames();
 }
 
@@ -6428,6 +6453,58 @@ function renderLan(){
   } else {
     const rttEl = document.getElementById('lan-peer-rtt-text');
     if (rttEl) rttEl.textContent = 'RTT ' + (Number(P.rtt) || 0) + 'ms';
+    if (connEl) {
+      let strip = document.getElementById('lan-multi-peer-strip');
+      if (!strip) {
+        strip = document.createElement('div');
+        strip.id = 'lan-multi-peer-strip';
+        strip.className = 'lan-device-filter-bar';
+        connEl.insertBefore(strip, connEl.firstChild);
+      }
+      strip.replaceChildren();
+      if (P.localDevice?.deviceId) {
+        const selfBadge = document.createElement('span');
+        selfBadge.className = 'lan-dev-badge';
+        selfBadge.textContent = t('lan.multi.thisDevice') + ': ' + P.localDevice.deviceId;
+        strip.appendChild(selfBadge);
+      }
+      const peersList = Array.isArray(P.peers) ? P.peers.filter((x) => x.status === 'connected') : [];
+      peersList.forEach((peer) => {
+        const chip = document.createElement('span');
+        chip.className = 'lan-dev-chip';
+        const badge = document.createElement('span');
+        badge.className = 'lan-dev-badge tone-' + deviceBadgeTone(peer.deviceId);
+        badge.textContent = peer.deviceId;
+        chip.appendChild(badge);
+        const qLen = Array.isArray(peer.queue) ? peer.queue.length : 0;
+        const addBtn = document.createElement('button');
+        addBtn.type = 'button';
+        addBtn.className = 'btn';
+        addBtn.textContent = '+' + (qLen ? ' (' + qLen + ')' : '');
+        addBtn.title = t('lan.multi.assignSelected');
+        addBtn.addEventListener('click', () => {
+          const n = actions.lan?.peerEnqueueSelected?.([peer.deviceId]) || 0;
+          if (n > 0) toast(t('lan.toast.tasksQueued', { n }));
+          else toast(t('lan.toast.selectPacksToSend'));
+        });
+        chip.appendChild(addBtn);
+        const sendOneBtn = document.createElement('button');
+        sendOneBtn.type = 'button';
+        sendOneBtn.className = 'btn';
+        sendOneBtn.textContent = t('action.send');
+        sendOneBtn.addEventListener('click', () => { void actions.lan?.peerSend?.(peer.deviceId); });
+        chip.appendChild(sendOneBtn);
+        strip.appendChild(chip);
+      });
+      if (peersList.length > 1) {
+        const sendAllBtn = document.createElement('button');
+        sendAllBtn.type = 'button';
+        sendAllBtn.className = 'btn primary';
+        sendAllBtn.textContent = t('lan.multi.sendAll');
+        sendAllBtn.addEventListener('click', () => { void actions.lan?.peerSendAll?.(); });
+        strip.appendChild(sendAllBtn);
+      }
+    }
     const selSumEl = document.getElementById('lan-peer-sel-summary');
     if (selSumEl) selSumEl.textContent = lanSummaryText() || t('lan.ovNone');
     const sendBtn = document.getElementById('lan-peer-btn-send');

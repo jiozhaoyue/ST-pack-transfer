@@ -2,7 +2,7 @@ import { defineConfig } from 'vite';
 import vue from '@vitejs/plugin-vue';
 import { execSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
-import { readBaseVersion, resolveBuildVersion } from './scripts/version.mjs';
+import { readBaseVersion, readBundledWhatsNew, resolveBuildVersion } from './scripts/version.mjs';
 
 const pkg = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8'));
 const ROOT = new URL('.', import.meta.url);
@@ -53,6 +53,7 @@ export default defineConfig({
     __APP_VERSION_KIND__: JSON.stringify(buildVersion.kind),
     __APP_CHANGELOG__: JSON.stringify(changelog),
     __APP_TAGS__: JSON.stringify(tagMap),
+    __APP_WHATS_NEW__: JSON.stringify(readBundledWhatsNew(ROOT)),
   },
   worker: {
     format: 'es',

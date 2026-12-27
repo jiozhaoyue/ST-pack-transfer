@@ -1218,6 +1218,36 @@ export default {
   'changelog.fetchingCloud': 'Fetching cloud commits from GitHub...',
   'changelog.fetchCloudFailed': 'Failed to fetch cloud commits',
 
+  /* Post-update "What's New" modal (ported from Luker public/scripts/whats-new.js) */
+  'whatsNew.titleRelease': 'Updated to v{version}',
+  'whatsNew.titleDev': 'Updated to dev build {rev}',
+  'whatsNew.unreleased': 'Unreleased',
+  'whatsNew.recentCommitsBadge': 'Recent commits',
+  'whatsNew.recentCommitsHeading': 'Commits in this update',
+  'whatsNew.emptyRelease': 'ST-pack-transfer has been updated to v{version}.',
+  'whatsNew.emptyDev': 'ST-pack-transfer has been updated to the latest dev build.',
+  'whatsNew.viewFullChangelog': 'View full changelog',
+  'whatsNew.viewCommitDiff': 'View commit diff',
+  'whatsNew.openUpdateCenter': 'Open Update Center',
+  'whatsNew.openAnnouncement': "What's New",
+  'whatsNew.gotIt': 'Got it',
+
+  /* Multi-device P2P hub & import device isolation */
+  'lan.multi.localDevice': 'This device',
+  'lan.multi.connectedCount': '{n} device(s) connected',
+  'lan.multi.noConnected': 'No connected devices',
+  'lan.multi.sendAll': 'Send all queues',
+  'lan.multi.pickTargetsTitle': 'Select target devices',
+  'lan.multi.pickTargetsDesc': 'Selected packs are queued by reference without duplicating blobs',
+  'lan.multi.selectAllTargets': 'Select all connected devices',
+  'lan.multi.queuedToast': 'Queued {packs} pack(s) to {devices} device(s)',
+  'lan.multi.filterLabel': 'Filter imported packages by source device',
+  'lan.multi.thisDevice': 'This device',
+  'lan.multi.assignSelected': 'Queue selected packages (by reference) for this device',
+  'lan.multi.filterAll': 'All sources',
+  'lan.multi.filterLocal': 'Local',
+  'lan.multi.deviceQueueCount': '{n} queued',
+
   /* Update center (2026-12-09: the changelog panel became the update panel).
      Three-ring / status copy / ahead-behind semantics ported from Luker
      public/scripts/update-center.js — see THIRD-PARTY-NOTICES.md. */

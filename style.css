@@ -159,7 +159,7 @@
   #app.app-container .upstream-badge svg{color:var(--muted);flex:0 0 auto}
   #app.app-container .upstream-badge:hover svg{color:var(--accent)}
   #app.app-container .badge b.is-admin{color:var(--accent);margin-left:4px;font-weight:700}
-#app.app-container .badge b.is-pl{display:inline-flex;align-items:center;padding:0 5px;margin-left:5px;border-radius:4px;font-size:10px;line-height:15px;font-weight:700;letter-spacing:.04em;color:#fff;background:var(--accent,#6366f1);vertical-align:middle}
+#app.app-container .badge b.is-pl{display:inline-flex;align-items:center;padding:0 5px;margin-left:5px;border-radius:4px;font-size:10px;line-height:15px;font-weight:700;letter-spacing:.04em;color:var(--on-accent,var(--text));background:var(--accent);vertical-align:middle}
   /* 教程演示模式横幅：始终在页头下方，明示占位数据与退出入口。
      教程蒙层 z-index:95 覆盖全屏，横幅必须在其之上，否则「退出教程」点不到。 */
   #app.app-container .tutorial-banner{position:relative;z-index:96;flex:0 0 auto;display:flex;align-items:center;gap:10px;padding:6px 12px;
@@ -2935,3 +2935,139 @@
 }
 
 
+
+  /* 更新后「更新公告（What's New）」弹窗（完整复刻 Luker public/css/whats-new.css，严格 #app.app-container 作用域） */
+  #app.app-container dialog.wn-dialog{
+    position:fixed;inset:0;margin:auto;width:min(620px,calc(100dvw - 32px));height:fit-content;
+    max-height:min(82dvh,720px);padding:0;border:1px solid var(--outline);border-radius:14px;
+    background:var(--panel);color:var(--text);box-shadow:var(--shadow);
+    display:none;flex-direction:column;overflow:hidden
+  }
+  #app.app-container dialog.wn-dialog[open]{display:flex}
+  #app.app-container dialog.wn-dialog::backdrop{background:rgba(0,0,0,.58);backdrop-filter:blur(2px)}
+  #app.app-container dialog.wn-dialog .wn-head{
+    display:flex;align-items:center;gap:12px;padding:14px 14px 14px 18px;
+    border-bottom:1px solid var(--border);flex:0 0 auto
+  }
+  #app.app-container dialog.wn-dialog .wn-head-badge{
+    display:grid;place-items:center;flex:0 0 auto;width:28px;height:28px;border-radius:8px;
+    background:var(--accent-soft,var(--panel-3));color:var(--accent)
+  }
+  #app.app-container dialog.wn-dialog .wn-head-main{
+    display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;flex:1 1 auto;min-width:0
+  }
+  #app.app-container dialog.wn-dialog .wn-title{
+    flex:0 1 auto;margin:0;font-size:15px;font-weight:650;line-height:1.3;color:var(--text)
+  }
+  #app.app-container dialog.wn-dialog .wn-meta-pills{display:inline-flex;flex-wrap:wrap;align-items:center;gap:6px}
+  #app.app-container dialog.wn-dialog .wn-pill{
+    display:inline-flex;align-items:center;padding:2px 8px;border-radius:999px;
+    border:1px solid var(--border);background:var(--panel-3,transparent);
+    color:var(--text);font-size:11px;font-weight:600;line-height:1.35
+  }
+  #app.app-container dialog.wn-dialog .wn-pill.is-warn{
+    border-color:var(--optional);background:var(--optional-bg,var(--panel-3));color:var(--optional)
+  }
+  #app.app-container dialog.wn-dialog .wn-pill.is-accent{
+    border-color:var(--accent);background:var(--accent-soft,var(--panel-3));color:var(--accent)
+  }
+  #app.app-container dialog.wn-dialog .wn-range-pill{font-family:var(--mono,Consolas,monospace);font-size:11px}
+  #app.app-container dialog.wn-dialog .wn-close-btn{margin-left:auto;flex:0 0 auto}
+  #app.app-container dialog.wn-dialog .wn-body{
+    flex:1 1 auto;min-height:0;overflow-y:auto;padding:16px 18px;
+    display:flex;flex-direction:column;gap:12px
+  }
+  #app.app-container dialog.wn-dialog .wn-version{
+    display:flex;flex-direction:column;gap:10px;padding:13px 15px;border-radius:10px;
+    background:var(--panel-2,transparent);border:1px solid var(--border)
+  }
+  #app.app-container dialog.wn-dialog .wn-version.is-injected{border-color:var(--accent)}
+  #app.app-container dialog.wn-dialog .wn-version-head{
+    display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding-bottom:8px;
+    border-bottom:1px solid var(--border)
+  }
+  #app.app-container dialog.wn-dialog .wn-version-label{
+    font-family:var(--mono,Consolas,monospace);font-size:13px;font-weight:650;color:var(--text)
+  }
+  #app.app-container dialog.wn-dialog .wn-version-date{
+    font-size:11px;color:var(--muted);font-variant-numeric:tabular-nums
+  }
+  #app.app-container dialog.wn-dialog .wn-md{
+    display:flex;flex-direction:column;gap:8px;font-size:12.5px;line-height:1.6;color:var(--text)
+  }
+  #app.app-container dialog.wn-dialog .wn-md h4{
+    margin:4px 0 0;font-size:11.5px;font-weight:650;letter-spacing:.02em;color:var(--muted)
+  }
+  #app.app-container dialog.wn-dialog .wn-md h4:first-child{margin-top:0}
+  #app.app-container dialog.wn-dialog .wn-md p{margin:0;overflow-wrap:anywhere}
+  #app.app-container dialog.wn-dialog .wn-md ul,
+  #app.app-container dialog.wn-dialog .wn-md ol{
+    margin:0;padding-left:18px;display:flex;flex-direction:column;gap:5px
+  }
+  #app.app-container dialog.wn-dialog .wn-md li{overflow-wrap:anywhere}
+  #app.app-container dialog.wn-dialog .wn-md code{
+    padding:1px 5px;border-radius:4px;background:var(--panel-3,transparent);
+    border:1px solid var(--border);color:var(--text);font-family:var(--mono,Consolas,monospace);
+    font-size:11.5px;overflow-wrap:anywhere
+  }
+  #app.app-container dialog.wn-dialog .wn-link{
+    color:var(--accent);font-weight:500;text-decoration:none;overflow-wrap:anywhere
+  }
+  #app.app-container dialog.wn-dialog .wn-link:hover{text-decoration:underline}
+  #app.app-container dialog.wn-dialog .wn-link-btn{
+    border:0;background:transparent;padding:0;color:var(--accent);font-size:12px;
+    font-weight:500;cursor:pointer;text-decoration:none
+  }
+  #app.app-container dialog.wn-dialog .wn-link-btn:hover{text-decoration:underline}
+  #app.app-container dialog.wn-dialog .wn-empty-note{
+    margin:0;padding:6px 2px;font-size:13px;line-height:1.6;color:var(--muted)
+  }
+  #app.app-container dialog.wn-dialog .wn-foot{
+    display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;
+    gap:10px 14px;padding:12px 18px 14px;border-top:1px solid var(--border);flex:0 0 auto
+  }
+  #app.app-container dialog.wn-dialog .wn-foot-left{
+    display:flex;flex-direction:column;gap:6px;min-width:0
+  }
+  #app.app-container dialog.wn-dialog .wn-foot-links{
+    display:inline-flex;flex-wrap:wrap;align-items:center;gap:12px;font-size:12px
+  }
+  #app.app-container dialog.wn-dialog .wn-never{
+    display:inline-flex;align-items:center;gap:6px;font-size:11.5px;color:var(--muted);cursor:pointer
+  }
+  #app.app-container dialog.wn-dialog .wn-got-it{margin-left:auto;padding:6px 16px;font-size:12.5px}
+
+  /* 多设备 P2P 来源设备徽章与导入区筛选条 */
+  #app.app-container .lan-device-filter-bar{
+    display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:4px 0 8px
+  }
+  #app.app-container .lan-dev-chip{
+    display:inline-flex;align-items:center;gap:5px;padding:2px 9px;border-radius:999px;
+    border:1px solid var(--border);background:var(--panel-2,transparent);color:var(--text);
+    font-size:11px;cursor:pointer;line-height:1.4
+  }
+  #app.app-container .lan-dev-chip.active{
+    border-color:var(--accent);background:var(--accent-soft,var(--panel-3));color:var(--accent);font-weight:600
+  }
+  #app.app-container .lan-dev-badge{
+    display:inline-flex;align-items:center;gap:4px;padding:1px 7px;border-radius:999px;
+    border:1px solid var(--border);background:var(--panel-3,transparent);
+    font-family:var(--mono,Consolas,monospace);font-size:10.5px;color:var(--text);white-space:nowrap
+  }
+  #app.app-container .lan-dev-badge.tone-cyan{border-color:#22d3ee;color:#67e8f9}
+  #app.app-container .lan-dev-badge.tone-violet{border-color:#a78bfa;color:#c4b5fd}
+  #app.app-container .lan-dev-badge.tone-amber{border-color:#f59e0b;color:#fcd34d}
+  #app.app-container .lan-dev-badge.tone-emerald{border-color:#34d399;color:#6ee7b7}
+  #app.app-container .lan-dev-badge.tone-rose{border-color:#fb7185;color:#fda4af}
+  #app.app-container .lan-dev-badge.tone-sky{border-color:#38bdf8;color:#7dd3fc}
+
+  @media (max-width:720px){
+    #app.app-container dialog.wn-dialog{
+      width:calc(100dvw - 24px - env(safe-area-inset-left,0px) - env(safe-area-inset-right,0px));
+      max-height:calc(100dvh - 24px - env(safe-area-inset-top,0px) - env(safe-area-inset-bottom,0px))
+    }
+    #app.app-container dialog.wn-dialog .wn-head{padding:12px 10px 12px 14px}
+    #app.app-container dialog.wn-dialog .wn-body{padding:12px 14px}
+    #app.app-container dialog.wn-dialog .wn-version{padding:11px 12px}
+    #app.app-container dialog.wn-dialog .wn-foot{padding:10px 14px 12px}
+  }

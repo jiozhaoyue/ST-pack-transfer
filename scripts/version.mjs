@@ -142,6 +142,35 @@ export const GENERATED_KIND = ${JSON.stringify(info.kind)};
   return target;
 }
 
+
+/** 读取仓库内中英双语结构化更新日志（docs/CHANGELOG.md 与 docs/CHANGELOG.en.md）。 */
+export function readBundledWhatsNew(cwd) {
+  const baseDir = cwd instanceof URL ? path.dirname(new URL("package.json", cwd).pathname) : cwd;
+  const readOne = (rel) => {
+    try {
+      const p = path.join(baseDir, rel);
+      return existsSync(p) ? readFileSync(p, "utf8") : "";
+    } catch {
+      return "";
+    }
+  };
+  return {
+    zh: readOne("docs/CHANGELOG.md"),
+    en: readOne("docs/CHANGELOG.en.md"),
+  };
+}
+
+/** 把双语结构化更新日志写入生成文件（供宿主直装零构建模式直接消费）。 */
+export function writeGeneratedWhatsNew({ cwd }) {
+  const data = readBundledWhatsNew(cwd);
+  const target = path.join(cwd, 'src/core/whats-new.generated.js');
+  const body = '/**\n * 由 scripts/version.mjs 从 docs/CHANGELOG.md 与 docs/CHANGELOG.en.md 自动生成，请勿手改。\n */\n'
+    + 'export const GENERATED_WHATS_NEW_ZH = ' + JSON.stringify(data.zh) + ';\n'
+    + 'export const GENERATED_WHATS_NEW_EN = ' + JSON.stringify(data.en) + ';\n';
+  writeFileSync(target, body, 'utf8');
+  return target;
+}
+
 /** 读取 package.json 的基线版本。 */
 export function readBaseVersion(cwd) {
   try {
@@ -157,6 +186,7 @@ if (process.argv[1] && process.argv[1].endsWith('version.mjs')) {
   const cwd = process.cwd();
   const info = resolveBuildVersion({ cwd, baseVersion: readBaseVersion(cwd) });
   const written = writeGeneratedVersion({ cwd, info });
+  const writtenWn = writeGeneratedWhatsNew({ cwd });
   /* CI 用它决定 Release 的 prerelease 标记与 --latest。 */
   console.log(`version=${info.version}`);
   console.log(`commit=${info.commit}`);
@@ -165,4 +195,5 @@ if (process.argv[1] && process.argv[1].endsWith('version.mjs')) {
   console.log(`generated=${path.relative(cwd, written)}`);
   /* 必须存在，否则后续步骤可能读到上一轮残留。 */
   if (!existsSync(written)) process.exit(1);
+  if (!existsSync(writtenWn)) process.exit(1);
 }

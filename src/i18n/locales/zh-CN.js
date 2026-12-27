@@ -1228,6 +1228,36 @@ export default {
   'changelog.fetchingCloud': '正在从 GitHub 获取云端提交...',
   'changelog.fetchCloudFailed': '获取云端提交失败',
 
+  /* 更新后公告弹窗（What's New，对标 Luker public/scripts/whats-new.js） */
+  'whatsNew.titleRelease': '已更新到 v{version}',
+  'whatsNew.titleDev': '已更新到开发版 {rev}',
+  'whatsNew.unreleased': '未发布',
+  'whatsNew.recentCommitsBadge': '近期提交',
+  'whatsNew.recentCommitsHeading': '本区间主要提交',
+  'whatsNew.emptyRelease': 'ST-pack-transfer 已更新到 v{version}。',
+  'whatsNew.emptyDev': 'ST-pack-transfer 已更新到最新开发版。',
+  'whatsNew.viewFullChangelog': '查看完整更新日志',
+  'whatsNew.viewCommitDiff': '查看提交差异',
+  'whatsNew.openUpdateCenter': '打开更新中心',
+  'whatsNew.openAnnouncement': '更新公告',
+  'whatsNew.gotIt': '知道了',
+
+  /* 多设备 P2P 互联与导入区设备号隔离 */
+  'lan.multi.localDevice': '本机设备号',
+  'lan.multi.connectedCount': '已连 {n} 台设备',
+  'lan.multi.noConnected': '暂无已连接设备',
+  'lan.multi.sendAll': '一键全部互传',
+  'lan.multi.pickTargetsTitle': '选择要分发的目标设备',
+  'lan.multi.pickTargetsDesc': '选中包将按引用加入对应设备待发队列，不复制包体',
+  'lan.multi.selectAllTargets': '全选已连接设备',
+  'lan.multi.queuedToast': '已将 {packs} 个包加入 {devices} 台设备的待发队列',
+  'lan.multi.filterLabel': '按来源设备筛选导入包',
+  'lan.multi.thisDevice': '本机',
+  'lan.multi.assignSelected': '将当前勾选的数据包引用加入该设备发送队列',
+  'lan.multi.filterAll': '全部来源',
+  'lan.multi.filterLocal': '本地',
+  'lan.multi.deviceQueueCount': '待发 {n}',
+
   /* 更新中心（2026-12-09：changelog 面板全面改为更新面板）。
      三档 ring / 状态文案 / 领先落后口径移植自 Luker
      public/scripts/update-center.js，来源见 THIRD-PARTY-NOTICES.md。 */

@@ -43,6 +43,7 @@ import {
 } from '../core/lan-transfer.js';
 import { qr } from './qr.js';
 import { t } from '../i18n/index.js';
+import { createPeerHub, readOrCreateLocalDeviceIdentity } from '../core/lan-peer-hub.js';
 import { withTimeout as coreWithTimeout } from '../core/async-utils.js';
 
 const ICE_TIMEOUT_MS = 6000;
@@ -411,7 +412,11 @@ function durationText(ms) {
   return s ? t('lan.duration.minSec', { m, s }) : t('lan.duration.min', { m });
 }
 
-export function mountLanTransferPanel({ view, getSendTargets = null, onReceive = null } = {}) {
+export function mountLanTransferPanel({ view, getSendTargets = null, getSendTargetsByIds = null, onReceive = null } = {}) {
+  const localDevice = readOrCreateLocalDeviceIdentity();
+  const peerHub = createPeerHub();
+  const peerChannels = new Map();
+
   if (!view || typeof document === 'undefined') return null;
 
   const directEnv = probeDirectEnvironment();
@@ -1109,7 +1114,7 @@ export function mountLanTransferPanel({ view, getSendTargets = null, onReceive =
     closeSession(LEGACY_SESSION_KEY);
 
     try {
-      if (typeof onReceive === 'function') await onReceive(blob, current.name);
+      if (typeof onReceive === 'function') await onReceive(blob, current.name, { deviceId: 'DEV-LEGACY', deviceLabel: 'LAN', receivedAt: Date.now() });
       // 仅在入库成功后才清理半成品：失败时保留 .part 与 partials，供重试续传。
       partials.delete(current.fileId);
       void discardPartial(current.fileId);
@@ -1472,20 +1477,28 @@ export function mountLanTransferPanel({ view, getSendTargets = null, onReceive =
         detail: s.currentReceiving.detail || '',
       };
     }
+    const connectedPeers = peerHub.listPeers().filter((p) => p.status === 'connected');
     setPeer({
-      connected: s.connState === PEER_CONN_STATES.CONNECTED,
+      connected: s.connState === PEER_CONN_STATES.CONNECTED || connectedPeers.length > 0,
       rtt: s.rtt,
       active,
       queue: queueItems,
+      localDevice,
+      peers: peerHub.listPeers(),
     });
   }
 
   function bindPeerChannel(dc) {
     peerDc = dc;
+    let channelDeviceId = 'DEV-' + Math.random().toString(36).slice(2, 6).toUpperCase();
+    let channelDeviceLabel = channelDeviceId;
     dc.binaryType = 'arraybuffer';
     dc.bufferedAmountLowThreshold = LOW_WATER_MARK;
 
     dc.onopen = () => {
+      peerChannels.set(channelDeviceId, { dc, pc: peerPc });
+      peerHub.upsertPeer({ deviceId: channelDeviceId, label: channelDeviceLabel, status: 'connected' });
+      try { dc.send(JSON.stringify({ t: 'hello', deviceId: localDevice.deviceId, deviceLabel: localDevice.label })); } catch {}
       peerManager.setConnState(PEER_CONN_STATES.CONNECTED);
       startPeerPing();
       syncPeerUi();
@@ -1498,9 +1511,13 @@ export function mountLanTransferPanel({ view, getSendTargets = null, onReceive =
     };
 
     dc.onclose = () => {
-      stopPeerPing();
-      cancelPeerPump();
-      peerManager.setConnState(PEER_CONN_STATES.DISCONNECTED);
+      peerChannels.delete(channelDeviceId);
+      peerHub.setPeerStatus(channelDeviceId, 'disconnected');
+      if (peerChannels.size === 0) {
+        stopPeerPing();
+        cancelPeerPump();
+        peerManager.setConnState(PEER_CONN_STATES.DISCONNECTED);
+      }
       syncPeerUi();
       log('WARN', t('lan.log.peerClosed'));
     };
@@ -1535,6 +1552,21 @@ export function mountLanTransferPanel({ view, getSendTargets = null, onReceive =
       let msg = null;
       try { msg = JSON.parse(event.data); } catch { return; }
 
+      if (msg.t === 'hello' && msg.deviceId) {
+        const nextId = String(msg.deviceId).trim();
+        const nextLabel = String(msg.deviceLabel || nextId).trim();
+        if (nextId && nextId !== channelDeviceId) {
+          const prevEntry = peerChannels.get(channelDeviceId);
+          peerChannels.delete(channelDeviceId);
+          peerHub.removePeer(channelDeviceId);
+          channelDeviceId = nextId;
+          if (prevEntry) peerChannels.set(channelDeviceId, prevEntry);
+        }
+        channelDeviceLabel = nextLabel;
+        peerHub.upsertPeer({ deviceId: channelDeviceId, label: channelDeviceLabel, status: 'connected' });
+        syncPeerUi();
+        return;
+      }
       if (msg.t === 'ping') {
         try { dc.send(JSON.stringify({ t: 'pong', ts: msg.ts })); } catch {}
         return;
@@ -1758,7 +1790,7 @@ export function mountLanTransferPanel({ view, getSendTargets = null, onReceive =
             syncPeerUi();
             // 必须先等 onReceive 读完 blob 再删 OPFS .part：blob 可能是懒句柄，提前删除会导致入库失败。
             try {
-              if (typeof onReceive === 'function') await onReceive(blob, current.name);
+              if (typeof onReceive === 'function') await onReceive(blob, current.name, { deviceId: channelDeviceId, deviceLabel: channelDeviceLabel, receivedAt: Date.now() });
               partials.delete(current.fileId);
               void discardPartial(current.fileId);
               const digestLabel = verifyMode === 'over-limit' ? t('lan.detail.digestSkippedOverLimit')
@@ -2093,16 +2125,36 @@ export function mountLanTransferPanel({ view, getSendTargets = null, onReceive =
     });
   }
 
-  function peerDisconnect() {
+  function peerDisconnect(targetDeviceId = '') {
+    if (targetDeviceId && peerChannels.has(targetDeviceId)) {
+      const ch = peerChannels.get(targetDeviceId);
+      peerChannels.delete(targetDeviceId);
+      peerHub.removePeer(targetDeviceId);
+      try { ch?.dc?.close(); } catch {}
+      try { ch?.pc?.close(); } catch {}
+      if (peerChannels.size > 0) {
+        const nextCh = peerChannels.values().next().value;
+        peerDc = nextCh?.dc || null;
+        peerPc = nextCh?.pc || null;
+        syncPeerUi();
+        return;
+      }
+    }
     clearRoomPoll();
     stopPeerPing();
     cancelPeerPump();
+    for (const ch of peerChannels.values()) {
+      try { ch?.dc?.close(); } catch {}
+      try { ch?.pc?.close(); } catch {}
+    }
+    peerChannels.clear();
+    for (const p of peerHub.listPeers()) peerHub.removePeer(p.deviceId);
     try { peerDc?.close(); } catch {}
     try { peerPc?.close(); } catch {}
     peerDc = null;
     peerPc = null;
     peerManager.setConnState(PEER_CONN_STATES.DISCONNECTED);
-    setPeer({ connected: false, code: '', codeKind: '', active: null });
+    setPeer({ connected: false, code: '', codeKind: '', active: null, localDevice, peers: [] });
     log('INFO', t('lan.log.peerDisconnected'));
   }
 
@@ -2265,9 +2317,29 @@ export function mountLanTransferPanel({ view, getSendTargets = null, onReceive =
      旧实现同步取用后直接读 .length ⇒ Promise 无此属性 ⇒ 恒判「未勾选」直接返回，
      且入队时读 pkg.sizeBytes / pkg.blob，而目标是 File（只有 .size）⇒ 双重错配。
      现在 await 后直接以 File 为准，入队与 pumpPeerQueue 的 slice 语义一致。 */
-  async function peerSend() {
+  function enqueueToPeers(deviceIds, pkgIds) {
+    const added = peerHub.enqueuePackages(deviceIds, pkgIds);
+    syncPeerUi();
+    return added;
+  }
+
+  async function peerSendAll() {
+    const connected = peerHub.listPeers().filter((p) => p.status === 'connected');
+    if (!connected.length) return;
+    for (const p of connected) {
+      await peerSend(p.deviceId);
+    }
+  }
+
+  async function peerSend(targetDeviceId = '') {
     if (!directOrExplain()) return;
-    const targets = getSendTargets ? await getSendTargets() : [];
+    if (targetDeviceId && peerChannels.has(targetDeviceId)) {
+      peerDc = peerChannels.get(targetDeviceId).dc;
+    }
+    const queuedIds = targetDeviceId ? peerHub.drainQueue(targetDeviceId) : [];
+    const targets = (queuedIds.length && typeof getSendTargetsByIds === 'function')
+      ? await getSendTargetsByIds(queuedIds)
+      : (getSendTargets ? await getSendTargets() : []);
     if (!targets.length) {
       toast(t('lan.toast.selectPacksToSend'));
       return;
@@ -2330,7 +2402,9 @@ export function mountLanTransferPanel({ view, getSendTargets = null, onReceive =
 
   return {
     generate, applyAnswer, acceptOffer, retry, cancel, abandon, destroy,
-    peerGenerate, peerConnect, peerDisconnect, peerSend, setMode,
+    peerGenerate, peerConnect, peerDisconnect, peerSend, peerSendAll, enqueueToPeers, setMode,
+    getLocalDevice: () => ({ ...localDevice }),
+    listPeers: () => peerHub.listPeers(),
     getNetworkConfig: () => readRtcNetworkConfig(),
     saveNetworkConfig: (patch) => saveRtcNetworkConfig(patch),
   };

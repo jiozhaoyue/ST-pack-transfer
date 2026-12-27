@@ -101,6 +101,17 @@ import { APP_COMMIT, APP_VERSION, APP_VERSION_KIND } from './src/core/app-versio
 import {
   fetchCloudCommits, fetchCloudReleases, fullChangelog, markSeenVersion, paginateChangelog, readSeenVersion, recentChangelog, shouldShowChangelog,
 } from './src/core/changelog.js';
+import {
+  evaluateWhatsNew,
+  markSeenIdentity,
+  readSeenIdentity,
+  resolveBundledChangelog,
+} from './src/core/whats-new.js';
+import { showWhatsNewModal } from './src/ui/whats-new-modal.js';
+import {
+  createPeerHub,
+  readOrCreateLocalDeviceIdentity,
+} from './src/core/lan-peer-hub.js';
 /* 更新中心纯逻辑（移植自 Luker update-center.js / semver.js，来源见 THIRD-PARTY-NOTICES.md）。 */
 import {
   UPDATE_RINGS, CLOUD_COMPARE_LIMIT, compareCommits, describeUpdateStatus, evaluateRingUpdate, footerLinkMeta,
@@ -696,6 +707,8 @@ async function main(root) {
       /** 产物声明的目标布局（转换时写入）；用于区分结构相同但平台不同的 TT / PT 包。 */
       declaredLayout: (record.role === 'output' && record.layout && record.layout !== 'unknown') ? record.layout : '',
       originCode: record.origin,
+      sourceDeviceId: String(record.metadata?.sourceDeviceId || ''),
+      sourceDeviceLabel: String(record.metadata?.sourceDeviceLabel || ''),
       metadata: record.metadata || {},
       autoFlow: String(record.metadata?.autoFlow || ''),
       origin: record.origin === ORIGINS.LAN ? t('origin.remote')
@@ -982,7 +995,7 @@ async function main(root) {
     return `${base} (${Date.now()})${ext}`;
   }
 
-  async function importFiles(files, { remote = false } = {}) {
+  async function importFiles(files, { remote = false, sourceDevice = null } = {}) {
     if (view.isTutorialMode?.()) { view.toast(t('settings.dataImportTutorial')); return 0; }
     logger.debug(`[import] received ${files?.length || 0} file(s) remote=${!!remote}: ${(files || []).map((f) => f?.name).filter(Boolean).join(', ')}`);
     const list = [...(files || [])];
@@ -1017,6 +1030,9 @@ async function main(root) {
           importedAt: Date.now(),
           ...(detectedHandle ? { handle: detectedHandle } : {}),
           ...(remote ? { remote: true } : {}),
+          ...(sourceDevice?.deviceId ? { sourceDeviceId: String(sourceDevice.deviceId) } : {}),
+          ...(sourceDevice?.deviceLabel ? { sourceDeviceLabel: String(sourceDevice.deviceLabel) } : {}),
+          ...(sourceDevice?.receivedAt ? { receivedAt: Number(sourceDevice.receivedAt) } : {}),
         },
       });
       if (!saved) {
@@ -3431,6 +3447,7 @@ async function main(root) {
           + '<button type="button" class="seg-btn' + (source === 'local' ? ' active' : '') + '" data-cl-source="local">' + escapeText(t('changelog.sourceLocal')) + '</button>'
           + '<button type="button" class="seg-btn' + (source === 'cloud' ? ' active' : '') + '" data-cl-source="cloud">' + escapeText(t('changelog.sourceCloud')) + '</button>'
         + '</div>'
+        + '<button type="button" class="btn" id="changelog-open-whats-new">' + escapeText(t('whatsNew.openAnnouncement')) + '</button>'
         + '<button type="button" class="btn" id="changelog-sort-toggle">'
           + escapeText(sortOrder === 'desc' ? t('changelog.sortNewest') : t('changelog.sortOldest'))
         + '</button>'
@@ -3721,6 +3738,7 @@ async function main(root) {
       if (btn) switchSource(btn.dataset.clSource);
     });
 
+    document.getElementById('changelog-open-whats-new')?.addEventListener('click', () => { view.closeModal(); openWhatsNew({ auto: false }); });
     document.getElementById('changelog-sort-toggle')?.addEventListener('click', () => {
       sortOrder = sortOrder === 'desc' ? 'asc' : 'desc';
       updateListDisplay();
@@ -3991,9 +4009,59 @@ async function main(root) {
     }
   }
 
+  function buildCurrentWhatsNewPayload({ force = false } = {}) {
+    const locale = typeof getLocale === 'function' ? getLocale() : 'zh-CN';
+    const changelog = resolveBundledChangelog(locale);
+    const seen = force ? { lastSeenVersion: null, lastSeenRevision: null } : readSeenIdentity();
+    return evaluateWhatsNew({
+      seen,
+      current: {
+        version: APP_VERSION,
+        revision: APP_COMMIT,
+        kind: APP_VERSION_KIND,
+      },
+      changelog,
+      commits: changelogCommits(),
+      enabled: force ? true : settings.showChangelogOnUpdate !== false,
+      commitsHeading: t('whatsNew.recentCommitsHeading'),
+    });
+  }
+
+  function openWhatsNew({ auto = false } = {}) {
+    const { payload, silentSync } = buildCurrentWhatsNewPayload({ force: !auto });
+    if (silentSync && !view.isTutorialMode?.()) {
+      markSeenIdentity(silentSync);
+      return;
+    }
+    if (!payload?.show) return;
+    void showWhatsNewModal(payload, {
+      t,
+      showNeverOption: auto,
+      onAck: ({ disableAuto }) => {
+        if (!view.isTutorialMode?.()) {
+          markSeenIdentity({ version: APP_VERSION, revision: APP_COMMIT });
+        }
+        if (disableAuto) {
+          settings.showChangelogOnUpdate = false;
+          saveSettings(settings);
+          view.applySettings?.(settings);
+        }
+      },
+      onOpenUpdateCenter: () => {
+        openChangelog({ auto: false });
+      },
+    });
+  }
+
   function maybeShowChangelog() {
-    if (!shouldShowChangelog(readSeenVersion(), APP_VERSION, settings.showChangelogOnUpdate)) return;
-    setTimeout(() => openChangelog({ auto: true }), 450);
+    if (!settings.showChangelogOnUpdate) return;
+    const { payload, silentSync } = buildCurrentWhatsNewPayload({ force: false });
+    if (silentSync && !view.isTutorialMode?.()) {
+      markSeenIdentity(silentSync);
+      return;
+    }
+    if (!payload?.show) return;
+    setTimeout(() => openWhatsNew({ auto: true }), 450);
   }
 
   /** 读取当前设置弹窗里的「问题报告」字段（token 从专用 localStorage 读，不进 settings）。 */
@@ -4269,8 +4337,14 @@ async function main(root) {
     abandon: () => lanPanel?.abandon(),
     peerGenerate: () => lanPanel?.peerGenerate(),
     peerConnect: (code) => lanPanel?.peerConnect(code),
-    peerDisconnect: () => lanPanel?.peerDisconnect(),
-    peerSend: () => lanPanel?.peerSend(),
+    peerDisconnect: (deviceId) => lanPanel?.peerDisconnect(deviceId),
+    peerSend: (deviceId) => lanPanel?.peerSend(deviceId),
+    peerEnqueueSelected: (deviceIds) => {
+      const pkgIds = [...(view.getState().selectedPkgs || [])];
+      return lanPanel?.enqueueToPeers?.(deviceIds, pkgIds);
+    },
+    peerSendAll: () => lanPanel?.peerSendAll?.(),
+    getLocalDevice: () => lanPanel?.getLocalDevice?.(),
     setMode: (mode) => lanPanel?.setMode(mode),
     getNetworkConfig: () => lanPanel?.getNetworkConfig(),
     saveNetworkConfig: (patch) => lanPanel?.saveNetworkConfig(patch),
@@ -4580,7 +4654,8 @@ async function main(root) {
         await syncPackages();
         const active = state.packages.find((p) => p.zone === 'import') || state.packages[0];
         if (active) view.setActivePackage(active.id);
-        maybeShowChangelog();
+
+  maybeShowChangelog();
       },
       close: () => {
         const overlay = document.getElementById('st-converter-modal-overlay');
@@ -4709,11 +4784,41 @@ async function main(root) {
   lanPanel = mountLanTransferPanel({
     view,
     getSendTargets,
-    onReceive: async (blob, name) => {
+    getSendTargetsByIds: async (pkgIds) => {
+      const targets = [];
+      for (const id of (pkgIds || [])) {
+        const rec = await getFile(id);
+        if (rec?.blob) targets.push(new File([rec.blob], rec.name || `${id}.zip`, { type: 'application/zip' }));
+      }
+      return targets;
+    },
+    onReceive: async (blob, name, meta = null) => {
       const file = new File([blob], name || `lan-${Date.now()}.zip`, { type: 'application/zip' });
-      await importFiles([file], { remote: true });
+      await importFiles([file], { remote: true, sourceDevice: meta });
     },
   });
+
+  /* 注册为基础设施能力 transfer.pack@1（对齐 tavern-bridge-spec CapabilityBus 契约）。 */
+  try {
+    const capApi = Object.freeze({
+      version: APP_VERSION,
+      commit: APP_COMMIT,
+      getDeviceIdentity: () => lanPanel?.getLocalDevice?.() || readOrCreateLocalDeviceIdentity(),
+      getConnectedDevices: () => (lanPanel?.listPeers?.() || []).filter((p) => p.status === 'connected'),
+      enqueueToDevices: (deviceIds, packIds) => lanPanel?.enqueueToPeers?.(deviceIds, packIds) || 0,
+      sendAllQueued: () => lanPanel?.peerSendAll?.(),
+      openWhatsNew: () => openWhatsNew({ auto: false }),
+      openUpdateCenter: () => openChangelog({ auto: false }),
+    });
+    const bus = globalThis.__HOST_BRIDGE__?.capabilityBus || globalThis.__TAVERN_CAPABILITIES__;
+    if (bus && typeof bus.register === 'function') {
+      bus.register('transfer.pack@1', capApi, { version: APP_VERSION, provider: 'ST-pack-transfer' });
+    } else {
+      const reg = globalThis.__TAVERN_CAPABILITIES_MAP__ || new Map();
+      reg.set('transfer.pack@1', capApi);
+      globalThis.__TAVERN_CAPABILITIES_MAP__ = reg;
+    }
+  } catch { /* ignore */ }
 
   // 检查是否有在刷新前暂存的待安装扩展清单（完全自动化）
   const pendingManifestRaw = typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('stpt.pendingManifestInstall') : null;
