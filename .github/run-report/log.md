@@ -63,10 +63,3 @@
 2026-12-26T17:56:46Z | checks | success | 51985797980 | bbc0db0
 2026-12-26T17:57:28Z | release | success | 51986037704 | bbc0db0
 2026-12-26T18:05:04Z | checks | failure | 51986860629 | 2749882
-2026-12-26T18:22:04Z | checks | failure | 51988983945 | 60c8006
-2026-12-26T18:36:32Z | checks | failure | 51990475549 | 467471c
-2026-12-26T18:41:22Z | checks | failure | 51991294167 | 8558d2d
-2026-12-26T18:50:19Z | checks | failure | 51992356124 | 0ef8bd3
-2026-12-26T18:57:01Z | checks | failure | 51993163405 | d4911aa
-2026-12-26T19:05:33Z | checks | failure | 51994207739 | 9eb5fb2
-2026-12-27T12:48:38Z | checks | failure | 52110706289 | 1495cf4

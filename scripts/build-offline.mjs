@@ -178,7 +178,12 @@ ${escapeScriptBody(js)}
   // （git-viz 仓库链接等运行期拼接），静态正则会把拼接片段当资源引用 ⇒ 先剥离
   // `<script>` 块、只扫真实 markup；JS 里由代码注入的资源引用走人工审计
   //（本仓代码只注入 data:/blob: 与用户点开的超链接，不含自动外链资源）。
-  const markupOnly = html.replace(/<script[\s\S]*?<\/script>/g, '');
+  let markupOnly = html;
+  for (;;) {
+    const next = markupOnly.replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, '');
+    if (next === markupOnly) break;
+    markupOnly = next;
+  }
   const externalRefs = [
     ...[...markupOnly.matchAll(/(?:src|href)\s*=\s*"(?!data:|#)([^"]+)"/g)].map((m) => m[1]),
     ...[...html.matchAll(/url\(\s*['"]?(?!data:)([^'")]+)['"]?\s*\)/g)].map((m) => m[1]),
