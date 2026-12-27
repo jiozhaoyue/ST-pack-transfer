@@ -5,7 +5,7 @@ export default defineConfig({
   cleanUrls: true,
   lastUpdated: true,
   ignoreDeadLinks: true,
-  srcExclude: ['dev/**'],
+  srcExclude: ['dev/**', 'public/**'],
   rewrites(id) {
     if (id.endsWith('.en.md')) {
       return `en/${id.replace(/\.en\.md$/, '.md')}`;
